@@ -1,7 +1,7 @@
 # BLE/HCI Capture Guide — Starmax GTX2 (Runmefit)
 
 ## Environment (verified 2026-07-11)
-- Phone: VendorX Galaxy Z Flip 3 (`REDACTEDSERIAL`, codename `b2q`), Android 15 / SDK 35, **non-rooted**.
+- Phone: <phone-model> (`<device-serial>`, codename `<codename>`), Android 15 / SDK 35, **non-rooted**.
 - Runmefit installed: `com.starmax.runmefit`.
 - Snoop logging: **FULL** (unfiltered) — confirmed via `dumpsys bluetooth_manager` → `sSnoopLogSettingAtEnable = FULL`.
   - Enabled via Developer Options → "Enable Bluetooth HCI snoop log" → **Enabled** (root-only property; set through the privileged Settings app by UI automation, then BT cycled so the stack re-read it at enable time).

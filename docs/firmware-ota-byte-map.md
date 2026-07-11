@@ -94,3 +94,35 @@ The bugreport logcat contains the watch's own Zephyr/`os_ota` console strings �
 - `<ota_fstream>: Error***: OTA package does not match current firmware` and `... The device(%d) does not support this ota-firmware(%d)!` — acceptance is a **device/version compatibility** check, not a cryptographic verify.
 - `Firmware Version: 0x%08x`, `FVER` magic, `os_ota: generate firmware package information`, `os_ota: open firmware partition: start(0x%x) size(%d)`.
 - Partition names seen: `firmware_cur`, `usrdata`/`usrdata2`, `syslog`, `filesystem`, `star_calibration`, `app_list_sort`, plus **`wtm2101_ota`** — a **secondary sensor-MCU (WTM2101)** with its own OTA partition (a separate co-processor image, distinct from the ATS3085 Zephyr app).
+
+---
+
+## 9. Repacker CLIs (`scripts/`)
+
+The byte-map above is implemented as two committed, **stdlib-only** CLIs (`zlib`, `struct`, `json`):
+
+- **`scripts/ota_unpack.py <image.ota> <outdir>`** — verifies both stored CRC-32s and splits the
+  container for inspection: `manifest.json` (all fields + CRC stored-vs-computed + `checksum_A`
+  flagged UNRESOLVED), the outer header (`00_outer_header.bin`), the section-0 header
+  (`01_section0_header.bin`), the editable **`section0_firmware_zephyr.bin`** (the inner
+  `[0x6C : 0x6C+data_len]` region = the "app payload"), and the `section1_sdfs.bin` tail.
+- **`scripts/ota_repack.py <orig.ota> <new-app-payload> <out.ota>`** — splices a new section-0
+  payload into the stock container and fixes the fields **in the correct order**: length fields
+  (`@0x3C`,`@0x40`,`@0x28`,`@0x08`) → inner `data_crc32 @0x38 = zlib.crc32(out[0x6C:0x6C+len])`
+  → outer `payload_crc32 @0x04 = zlib.crc32(out[0x2C:EOF])` **last**. **`checksum_A @0x2C` is left
+  untouched** (§4). Self-consistency of both CRCs is re-verified on the written file.
+
+> **DEFERRED / recovery-gated:** `ota_repack.py` prints a warning banner and produces images for a
+> **deferred, recovery-gated device flash test only — do not flash without a proven unbrick path.**
+> Whether the watch enforces `checksum_A @0x2C` is unknown until that (go/no-go) test.
+
+### Round-trip self-test (verified 2026-07-11, system Python 3.12, stdlib only)
+- **Byte-identical round-trip:** `ota_unpack` the stock `cb05_yhzn01_v1.0.3` image, then
+  `ota_repack` it with the **unchanged** section-0 payload → output is **BYTE-IDENTICAL** to the
+  input (**sha256 `5dac…67cc0` matches exactly**). This proves the CRC recomputation, field
+  handling, and the untouched `@0x2C` exactly reproduce the vendor packer.
+- **Modify path:** flipping one payload byte and repacking changes **exactly three regions** —
+  outer CRC (`0x04–0x07`), inner CRC (`0x38–0x3B`), and the edited payload byte — with both CRCs
+  self-consistent, `@0x2C` preserved, and size unchanged. (Size-changing repacks additionally
+  patch the single-sample-inferred `@0x3C/@0x40/@0x28/@0x08` fields and warn that they're
+  unvalidated until a device-accept test.)
