@@ -194,3 +194,65 @@ structure-equivalent — the extracted tree is byte-identical either way — bec
 markers are optional metadata implied by the file paths. The safety-check warnings were also
 confirmed to fire (e.g. packing a tree with `app_preview.png` removed emits the missing-preview
 warning) and to be suppressible with `--no-verify`.
+
+---
+
+## Dial generator — build a dial from scratch (`scripts/dial_create.py`)
+
+Beyond editing a stock dial, `scripts/dial_create.py` generates a **complete, valid** GTX2 dial
+from a background image + a small layout config. **Requires Pillow** (the only tool here that
+does — it renders glyphs and converts images); packs via `dial_pack.py` (so DEFLATE-9 + slot dir
++ the safety checks all apply). BLE upload is hardware-gated — this is the **creation half**;
+on-device rendering of the generated glyphs is unverified until an upload path exists.
+
+What it does, handling every documented gotcha:
+- writes `dial.json` from the documented vocabulary (466×466, `platform "ats3085s"`, `dial_version 2`);
+- converts the background to a **24-bit** `BG_0565.bmp` (the `_0565` RGB565 target);
+- renders a digit-glyph font per text element (`<Font>/<Font>_0..9_8888.png`, RGBA8888) from a TTF
+  (DejaVuSans-Bold, falling back to Pillow's scalable default);
+- generates **both** previews — `app_preview.png` (466×466 RGBA, with sample values composited) and
+  `preview_0565.bmp` (256×256 24-bit BMP);
+- stages under a numeric **slot dir** (default `1/`) and packs with `dial_pack.py`.
+
+### Config schema (coords in 466×466 space)
+```json
+{
+  "name": "NebulaClock",
+  "background": "bg.png",
+  "dial_type": 1,
+  "elements": [
+    {"type":"time","x":103,"y":175,"color":"#FFFFFF","digit_w":76,"digit_h":116,"gap":30,"colon":true},
+    {"type":"date","x":210,"y":70,"color":"#8FB7FF","digit_w":24,"digit_h":32,"min_numwidth":2},
+    {"type":"steps","x":120,"y":355,"color":"#00E5FF","digit_w":22,"digit_h":30,"max_digits":5},
+    {"type":"heart","x":300,"y":355,"color":"#FF5252","digit_w":22,"digit_h":30,"max_digits":3}
+  ]
+}
+```
+Element `type`s → GTX2 item `type`s: `time` → `hour`+`min` (+ optional `:` colon icon), plus
+`hour`, `min`, `date`, `month`, `steps`→`step`, `heart`, and `icon` (a static user image).
+
+### Usage
+```bash
+python3 scripts/dial_create.py <config.json> <out.bin> [--workdir DIR] [--slot N]
+```
+
+### Worked example (generated + validated 2026-07-11)
+Inputs in `scratch/watchface-format/gen-example/` (`config.json` + a generated `bg.png`) →
+output **`watchfaces/custom/nebula_clock.bin`** (139 KB): a functional digital face — big white
+`HH:MM` with colon, blue date, cyan steps, red heart, over a radial-glow background.
+
+Validation (`dial_unpack.py` + structural diff vs stock `cw07630401`), all **OK**:
+
+| check | result |
+|---|---|
+| parses via `dial_unpack.py` | name `NebulaClock`, 466×466, `ats3085s`, 7 items |
+| top-level manifest keys ⊇ stock | OK (none missing) |
+| widgets / types | `icon`,`text` / `background`,`hour`,`min`,`date`,`step`,`heart`,`other` |
+| all file entries DEFLATE | OK |
+| both previews present | OK |
+| `BG_0565.bmp` / `preview_0565.bmp` are 24-bit BMP | OK (466×466×24 / 256×256×24) |
+| `app_preview.png` is 466×466 RGBA PNG | OK |
+| every referenced glyph (0–9) + picture present | OK (none missing) |
+
+Not verified (hardware-gated): on-watch rendering of the generated glyphs, and device acceptance —
+same upload gap as the rest of the watch-face track (`watchface-format.md` §3).
