@@ -20,3 +20,7 @@ __pycache__/
 
 # Vendor APK (large binary, static-analysis reference)
 /vendor-app/
+
+# Community RE tools (cloned) + downloaded watch-face samples (vendor binaries)
+/tools/
+/watchfaces/
