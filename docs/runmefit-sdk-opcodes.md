@@ -1,3 +1,12 @@
+> 🔒 **PRIVATE RESEARCH ONLY — DO NOT INCLUDE IN, ATTACH TO, OR CITE FROM THE GADGETBRIDGE PR.**
+> This document is derived **verbatim from the proprietary Runmefit iOS SDK headers**. Under
+> Gadgetbridge's clean-room policy (`docs/gadgetbridge-pr-checklist.md` §0.1), anything derived
+> from proprietary / decompiled / leaked sources is **rejected**. Keep this file out of the
+> upstream lineage entirely: its symbol names must never appear in committed code, comments,
+> commit messages, the device-request issue, or any attached capture/notes. The coordinator must
+> be justifiable from our own BLE captures (`docs/decode-notes.md`, `docs/protocol-spec.md`
+> capture examples) alone. Use this file only as a private, offline sanity-check.
+
 # Runmefit / Starmax GTX2 BLE Protocol Reference
 
 **The Rosetta stone for the Starmax GTX2 (Runmefit) BLE protocol.**

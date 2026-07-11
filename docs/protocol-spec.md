@@ -64,33 +64,32 @@ Reassemble by appending `pdu[2:]` of each `0xC3` until the accumulated length re
 declared total (LEN for writes / LEN+2 for reads), then decode. Example: the 0x16 dial-list
 reply (`YHZN_1021@LC.bin`) spans one C1 + one C3.
 
-### 1.4 Wire opcode namespace ≠ SDK REV_TYPE
+### 1.4 Wire opcode namespace
 
-The SDK enum (`0x81` bind, `0x88` set-time, `0xE1` sport-history, …) is a **higher-level
-abstraction and does NOT appear on the wire**. The wire uses a small opcode set (`0x01`–`0x22`)
-and multiplexes features inside protobuf and via the `flag` byte / the `0x0e` category index.
-The table below maps wire opcode → SDK function by decoded behaviour, not by numeric value.
+The wire uses a small opcode set (`0x01`–`0x22`) and multiplexes features inside protobuf and via
+the `flag` byte / the `0x0e` category index. The table below maps each wire opcode → function by
+decoded behaviour from the captures, not by numeric value.
 
 ---
 
 ## 2. Master opcode table (wire opcodes actually observed)
 
-| op | flag | dir | SDK function (by behaviour) | purpose | one real example |
+| op | flag | dir | function (observed behaviour) | purpose | one real example |
 |----|----|-----|------|---------|-------------------|
-| `0x01` | 0 | W+N | `writeDeviceBind` / `readDeviceVersion` | bind + full device descriptor | W:`(empty)` → N: `08 d91f … 18"UC6228CI" …` |
-| `0x02` | 0 | W+N | `writeDeviceDateTime` (0x88) | set date/time (+epoch, tz) | W:`0802121808ea0f1007180b2000281730…` |
-| `0x03` | 0 | W+N | `writeUserInfo`+`SportGoal`+`MessageNotice` bundle | profile, goals, notif toggles | see §3.9 |
-| `0x04` | 0 | W+N | `readMessageNotice` (0x0C) / feature bitmap | boolean toggle bitmap | W:`080110 02` → N:`0801 1002 1801…` |
-| `0x05` | 0 | W+N | `readDeviceState` (0x02) | MAC + fw/version struct | N:`080110021a12aabbccddeeffe80707001800130031002700` |
-| `0x07` | 0 | W+N | `readAlarmClocks`/`writeAlarmClocks` (0x35/0xB5) | **alarm clock get/set** | see §9.3 |
+| `0x01` | 0 | W+N | bind / read device descriptor | bind + full device descriptor | W:`(empty)` → N: `08 d91f … 18"UC6228CI" …` |
+| `0x02` | 0 | W+N | set date/time | set date/time (+epoch, tz) | W:`0802121808ea0f1007180b2000281730…` |
+| `0x03` | 0 | W+N | profile + goals + notif-toggles bundle | profile, goals, notif toggles | see §3.9 |
+| `0x04` | 0 | W+N | feature / notification boolean bitmap | boolean toggle bitmap | W:`080110 02` → N:`0801 1002 1801…` |
+| `0x05` | 0 | W+N | read device state | MAC + fw/version struct | N:`080110021a12aabbccddeeffe80707001800130031002700` |
+| `0x07` | 0 | W+N | alarm clock get/set | **alarm clock get/set** | see §9.3 |
 | `0x0e` | 0 | W+N | `HealthSwitch`/`RealTimeSwitch` config | health-detection master switches | see §5 |
 | `0x0e` | 1 | W+N | **history/health data sync** (0x6x→0xEx family) | binary health records by category | see §6 |
 | `0x10` | 0 | N | (watch→app push/control) | status ping **and** watch-originated controls: **media** (`f1=1`) & **find-phone** (`f1=2`); status `f1=3`/`f1=4` | N:`0803 1009`; media `08 01 10 01`; see §9.4–9.5 |
 | `0x11` | 0 | W+N | notification — **detailed** (title/body) | push rich notification | W:`08011002180620642800 32 1a "<notification title>"` |
-| `0x12` | 0 | W+N | `writeWeather` (0xB9) | push weather (current+hourly+daily) | see §3.7 |
+| `0x12` | 0 | W+N | weather push | push weather (current+hourly+daily) | see §3.7 |
 | `0x13` | 1 | W+N | notification — **summary/count** | push summary line | W:`08021000180220222a0e "<summary text>"` |
-| `0x16` | 0 | W+N | `readDeviceDialInfo` (0xEC) | installed watch-face/resource list | see §3.10 |
-| `0x18` | 0 | W+N | `writeFindDevice` (0x03) | **find-device / ring watch** | W:`08 02 10 01 18 01`=buzz on / `18 00`=off |
+| `0x16` | 0 | W+N | watch-face / resource list | installed watch-face/resource list | see §3.10 |
+| `0x18` | 0 | W+N | find-device / ring watch | **find-device / ring watch** | W:`08 02 10 01 18 01`=buzz on / `18 00`=off |
 | `0x22` | 0 | W+N | generic setting/feature-flag query | read a setting value | W:`0801` → N:`080110 f401` (`f2=244`) |
 
 Still not observed on the C1 channel (see §10): **workout GPS track**, per-app
@@ -160,7 +159,7 @@ Real: `0802121808ea0f1007180b2000281730380540fedec7d20648f408`.
 | field | value | meaning |
 |---|---|---|
 | f1 | 1 | (present flag) |
-| f2 | 2 | app/channel id (likely maps to `STMessageNotice` app enum) |
+| f2 | 2 | app/channel id |
 | f3 | 6 | notification category/icon |
 | f4 | 100 | id/count |
 | f5 | 0 | |
@@ -178,7 +177,7 @@ Note the text field differs from 0x11: **0x13 puts text in f5, 0x11 in f6**. Oth
 
 ### 3.6 (reserved)
 
-### 3.7 Weather push — `0x12` (app→watch; no read counterpart) — `writeWeather`/0xB9
+### 3.7 Weather push — `0x12` (app→watch; no read counterpart)
 366-byte protobuf, fragmented (C1+C3). Top level `f1=2, f2=1, f3 = { forecast }`:
 
 | f3 field | example | meaning |
@@ -187,7 +186,7 @@ Note the text field differs from 0x11: **0x13 puts text in f5, 0x11 in f6**. Oth
 | f2 | 11 | day |
 | f3 | 0 | hour |
 | f4 | 23 | minute (== capture minute; tracks "now") |
-| f5 | 6 | **current condition code** (SDK codes 1–24; 6 = sunny) |
+| f5 | 6 | **current condition code** (observed value 6 = sunny at capture time; full code range not capture-confirmed) |
 | f6 | 31 | **current temp** (°C) |
 | f7 | 22 | (min-ish) |
 | f8 | 31 | temp max |
@@ -220,9 +219,9 @@ Set example (`features2`): `f1=2, f2={profile}, f3={notif toggles}, f4={goals}`.
   **distance goal (m)** · `f6=7, f7=1, f8=0`.
 - **notif toggles** f3: ~12 booleans (per-app notification switches, all 1).
 
-This bundle is where the SDK's `writeUserInfo`/`writeSportGoal`/`writeMessageNotice` land.
+This bundle carries the user profile, sport goals, and notification toggles (all decoded above).
 
-### 3.10 Watch-face / resource list — `0x16` (W+N) — `readDeviceDialInfo`/0xEC
+### 3.10 Watch-face / resource list — `0x16` (W+N)
 Request `f1=0`. Response (fragmented) `f3=6, f4=12, f5=7, f6=1, f8=1`, then **repeated f10 file
 entries** `{f1, f2, f3=size-bytes, f4=filename}`:
 
@@ -273,7 +272,7 @@ later as the user exercises them.
 - **Read**: W `f1=1` → N `f1=1, f2=1,f3=1,f4=1,f5=1,f6=1,f7=1,f9=1` (per-category enabled bits).
 - **Write**: W `f1=2, f2=[ {f1=cat, f2=on} … ]` for categories `0,1,2,3,4,5,7`
   (`0802 1204080010 00 …`) → N `f1=2, f2=273`.
-Categories align with `STHealthSwitch` (HR/BP/SpO2/stress/temp/glucose) + activity; exact
+Categories cover activity/HR, SpO2, sleep, and further health metrics; exact
 cat→metric numbering is pinned only partially (see §6).
 
 ---
@@ -424,13 +423,13 @@ preview:"preview_0565.bmp"}`; the ZIP contains `dial.json`, `file.json`, `BG_056
 - The AGPS almanac (`ephemeris.gnss`, `offEphemeris.agnss`) uses the **same** D1/D2/D4 plane on
   connect — this is decode-notes' "0xD2 bulk", now with its D1/D4 control frames decoded.
 
-*UNRESOLVED:* switching to an ALREADY-installed dial by Id (SDK `SET_Dial_Current`/0xED) was not
+*UNRESOLVED:* switching to an ALREADY-installed dial by Id (opcode undetermined) was not
 exercised (we only installed + auto-applied). Likely a small C1 command carrying the dial Id.
 
 ### 9.2 Find-device (ring/buzz the watch) — NUS C1 `0x18` (phone→watch)
 `f1=2, f2=1, f3 = 1 (start buzz) / 0 (stop)`. Real: `08 02 10 01 18 01` → watch buzzes, acks
-empty; `08 02 10 01 18 00` stops. (SDK `writeFindDevice`/`writeEndFindDevice`, same opcode,
-distinguished by `f3` — this resolves decode-notes open item #5.)
+empty; `08 02 10 01 18 00` stops. (Same opcode for both start and stop, distinguished by `f3` —
+this resolves decode-notes open item #5.)
 
 ### 9.3 Alarm — NUS C1 `0x07` (phone→watch) — RESOLVES the earlier UNRESOLVED
 `f1 = 1 (get) / 2 (set)` · `f2 = alarm count` · `f3 = repeated alarm entry`. Alarm entry
@@ -480,7 +479,7 @@ Exhaustively ruled out across `workout-*` and `final-*`:
   merely accumulates step/HR intervals.
 
 The watch HAS a GPS receiver (AGPS ephemeris is pushed to it), so a track likely exists on-device
-but the **sport-history sync (SDK `ST_History_Sport` 0x61→0xE1) was never triggered** in these
+but the **sport-history sync was never triggered** in these
 captures — the ~30 s workout produced only live-screen metrics, no post-workout upload. **Verdict:
 QUEUE A FRESH CAPTURE** that (a) runs a workout, then (b) explicitly pulls workout history in the
 app (Records/History screen) so the 0x61/0xE1 exchange (likely another `D1`-announced file or a
@@ -496,7 +495,7 @@ new `0x0e`/bulk flow) is on the wire. Until then the trackpoint format is genuin
    app's Records/History screen to force the `0x61/0xE1` pull.
 2. **Blood pressure** category — no BP measurement was ever taken; its 0x0e category (candidate
    cat 1 or 7) is unconfirmed. Capture a manual BP reading.
-3. **Dial switch-to-existing** (SDK `SET_Dial_Current`/0xED by Id) — only install+auto-apply was
+3. **Dial switch-to-existing** (by Id; opcode undetermined) — only install+auto-apply was
    seen (§9.1). Capture: switch between two already-installed faces.
 4. **Exact `0x10` sub-codes** for media (play/pause/next/prev) and find-phone (§9.4–9.5) —
    mechanism known (NUS 0x10), codes tentative. Capture: one action per press.
@@ -510,7 +509,7 @@ new `0x0e`/bulk flow) is on the wire. Until then the trackpoint format is genuin
    tz from f8 UTC-epoch vs f4–f6 local, PDT −7 h here), so f9 is some other constant
    (locale/protocol tag). Meaning undetermined; not blocking (tz is recoverable without it).
 8. **0x22** setting identity; **0x04** bitmap meaning (fields 1–11,22,23,25 booleans — likely
-   `STMessageNotice` app switches).
+   per-app notification switches).
 
 ---
 
@@ -528,8 +527,8 @@ new `0x0e`/bulk flow) is on the wire. Until then the trackpoint format is genuin
    notification (text in f5, flag=1), **`0x12` = weather** (new), `0x03` = profile/goals bundle
    (new), `0x04` = boolean bitmap (new), `0x10` = watch push (new). The `0x0e` block is split
    into flag=0 (protobuf switches) and flag=1 (binary history sync).
-5. Wire opcodes are a small namespace (`0x01`–`0x22`) and do **not** equal the SDK `REV_TYPE`
-   values; SDK history opcodes `0x6x/0xEx` map onto `0x0e` flag=1 + a category index.
+5. Wire opcodes are a small namespace (`0x01`–`0x22`); history/health sync is carried by `0x0e`
+   flag=1 + a category index (not by any separate high-level opcode).
 6. Two more wire opcodes decoded from the phone-batch capture: **`0x07` = alarm**, **`0x18` =
    find-device** (§9). The `0xD1/0xD4` frames are the **bulk-plane control** (file-info announce
    / transfer-complete) that brackets the `0xD2` chunk stream (§9.1) — not "TBD" as

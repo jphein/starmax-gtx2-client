@@ -228,9 +228,9 @@ So our `buildPacket` must additionally: assign a **seq** counter, set **dir**=0x
 | Pagination | self-continue `svc:1191-1203` | replicate if history is paged |
 | Framing | `MoyoungPacketOut/In` | `StarmaxPacketOut/In` + seq/dir/CRC-16/protobuf/0xC3 |
 | Settings | `MoyoungSetting[]` + `onSendConfiguration` `svc:1592` | `StarmaxSetting` keyed on `(opcode, pb-field)`, protobuf encode |
-| Framing payloads | raw byte structs (`toUint24`) | **protobuf** — decode with the RunmefitSDK headers as the schema oracle |
+| Framing payloads | raw byte structs (`toUint24`) | **protobuf** — decode against our capture-derived schemas (`docs/protocol-spec.md`) |
 
-**The biggest conceptual difference:** MoYoung `decode*` methods read fixed byte offsets; ours parse **protobuf messages**. The *persistence* half of every handler is reusable almost verbatim; the *parse* half is replaced by protobuf decoding driven by `runmefit-sdk-opcodes.md` / the RunmefitSDK headers.
+**The biggest conceptual difference:** MoYoung `decode*` methods read fixed byte offsets; ours parse **protobuf messages**. The *persistence* half of every handler is reusable almost verbatim; the *parse* half is replaced by protobuf decoding driven by our decoded capture schemas (`docs/protocol-spec.md`); use any private research notes only as an offline sanity-check, never as the committed source of field names.
 
 ---
 

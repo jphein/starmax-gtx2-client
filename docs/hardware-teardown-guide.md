@@ -10,9 +10,10 @@
 
 ## 0. TL;DR
 - Confirmed silicon (FCC + datasheets): **ATS3085(S4)** main SoC, **XT25F128F-W** 16 MB SPI-NOR, **WTM2101** RISC-V AI co-processor (2nd firmware!), **UC6228CI** charger PMIC, **RYX 432429** 3.8 V/390 mAh LiPo, 466×466 MIPI-DSI panel + I²C touch on 2 FPCs. Board silk **`CB05-MTL MB V1.2`** (= the `cb05` in the OTA name).
-- **No external USB data** (2-pin magnetic charger = power only) → all host-recovery transports live on **internal PCB pads**.
-- The **guaranteed unbrick** is the on-chip **BROM ADFU** mode, and critically it runs **over UART too** (`adfu_txrx=1`), not only USB — so a UART0 pad + the Actions tool is a viable recovery route even though USB D± may not be broken out.
-- Graduated plan **L1→L5** below: teardown → pad-probe → NOR dump → recovery proof → custom-FW. Each stage lists tooling, what it unlocks, and risk to the spare.
+- **PRIMARY recovery + flash = an external SPI programmer on the NOR** (§3): read a **golden.bin** first → custom-flash by writing the modified NOR → **unbrick by writing golden.bin back**. Guaranteed while the flash is reprogrammable, and it **sidesteps BLE-DFU/ADFU and the unresolved `word@0x2C`** (a direct partition write doesn't go through the OTA container).
+- ⚠️ **Package/voltage verdict (§1.1, from FCC Fig 12):** the flash is a **leadless WSON-8 @ 3.3 V**. CH341A (3.3 V) is directly compatible (no level-shifter) — **but a standard SOIC-8 clip CANNOT grip a leadless WSON** (no gull-wing leads to clamp). Access = **chip-off + WSON-8 socket** (primary) or **flying-lead micro-solder** (alt), *not* an in-circuit clip.
+- **No external USB data** (2-pin magnetic charger = power only) → ADFU/SWD transports live on **internal PCB pads**; kept as **fallback**. ADFU usefully runs **over UART too** (`adfu_txrx=1`), not only USB.
+- Graduated plan **L1→L5** below: teardown → pad-probe → NOR dump → restore-proof → custom-FW. Each stage lists tooling, what it unlocks, and risk to the spare.
 
 ---
 
@@ -22,7 +23,7 @@ All chip IDs below are read from the **FCC 2ASAU-GTX2 Internal Photos** (Figs 11
 | Component | Marking (as seen) | Identity | Package | Source |
 |---|---|---|---|---|
 | **Main SoC** | eagle logo · `S4` · `ATS3085` · `ZR62AM0W 37K` | Actions **ATS3085** "Leopard", Cortex-**M33** (Armv8-M). `S4` sub-mark ⇒ likely **ATS3085S4** (matches SDK `ats3085s4_dev_watch_ext_nor` + `soc_boot.h` `is_apm/3085s4`) | QFN, ~ center of PCB | FCC Fig 12/13 `[S,H]`; SKU `[I,M]` |
-| **NOR flash** | `XT25F128F-W` · `2336ASC` | **XTX XT25F128F**, 128 Mbit = **16 MB** SPI-NOR, QuadSPI, W25Q128-pin-compatible | **SOP-8 / SOIC-8 208-mil**, upper-left of SoC | FCC Fig 12 `[S,H]`; datasheet `[S]` |
+| **NOR flash** | `XT25F128F-W` · `2336ASC` | **XTX XT25F128F**, 128 Mbit = **16 MB** SPI-NOR, QuadSPI, 3.3 V, W25Q128 command-compatible | **leadless WSON-8 (~6×5 mm)** — see §1.1; upper-left of SoC | FCC Fig 12 `[S,H]`; datasheet `[S]` |
 | **AI co-proc** | *(not clearly labelled in photos)* | **WTM2101** (Witmem/WITINMEM) computing-in-memory AI SoC: 32-bit **RISC-V** + CIM-NPU + Fbank + 320 KB SRAM; always-on voice/health. **Has its own firmware** (`wtm2101_ota` partition). Min pkg 2.6×3.2 mm | small QFN/LGA near SoC | firmware partition `[S]`; part ID `[I,M]` — not visually confirmed |
 | **Charger/PMIC** | `UC6228CI`, `BP2A579000`, `3304J`×3, `12CA` | Li-ion charger + load switches (`3304J`) | Figs 11 | FCC `[S,H]` |
 | **Battery** | `RYX 432429` `+3.8V 390mAh` `202410 1.482Wh` | LiPo pouch, ~43×24×29, made 2024-10 | Figs 5–7 | FCC `[S,H]` |
@@ -31,6 +32,13 @@ All chip IDs below are read from the **FCC 2ASAU-GTX2 Internal Photos** (Figs 11
 | **Other** | `MIC`, red side crown/button, `B+/B-`, `A+/A-` pads | mic; physical key; battery pads (`B±`); `A±` = 2nd feed (antenna/speaker) `[I]` | edges | FCC `[S]` |
 
 **Board topology (component/top side, Fig 12/13):** ATS3085 center → **XT25F128F immediately upper-left of it** → two display/touch FPCs along the bottom → PMIC/charge cluster + coil on one edge (Fig 11) → `MIC` top → crown/button right → `B+/B-` bottom-left, `A+/A-` left. **A red FCC reviewer arrow on Fig 13 points to an upper-left component/pad cluster** (candidate antenna feed or test points — worth close inspection first). Health/PPG optical sensor sits on the **skin-side (opposite) face**, not shown in these top-side shots. `[S]`
+
+## 1.1 NOR package & voltage verdict — DECISIVE for programmer tooling `[S,H]`
+I zoomed the FCC Fig-12 flash region (600 DPI render) to settle the two questions that decide whether JP's SOIC-8 clip works.
+
+- **Voltage = 3.3 V (2.7–3.6 V).** XTX's product page lists XT25F128F at **2.7–3.6 V**, and the datasheet is titled *"XT25F128F-**W 3.3V** Quad I/O Serial Flash"*. The board marking's `-W` = the **3.3 V family** (a voltage designator, **not** a package code). ⇒ **CH341A @3.3 V is directly compatible — NO level-shifter.** A 1.8 V variant would carry a different designation and is not indicated. `[S,H]`
+- **Package = leadless WSON-8 (~6×5 mm), NOT leaded SOP-8.** In the zoom the `XT25F128F-W / 2336ASC` body shows **no outward gull-wing leads** — contacts terminate flush at the package edge (side-wettable flanks). XTX ships this die as **WSON8 6×5 mm** (order code `…WO…`, e.g. `XT25F128FWOIGT-W`) or SOP-8 (`…SS…`); the photo is unambiguously the **leadless WSON**. `[S,H]`
+  - ⇒ **A standard SOIC-8/SOP-8 clip (Pomona 5250 & clones) CANNOT clamp this chip in-circuit** — there are no protruding leads to grip. This is the key tooling consequence; the dump/restore path (§3) is built around it.
 
 ---
 
@@ -57,41 +65,55 @@ Easiest signals to find: probe directly from the **XT25F128F** pins (§3 pinout)
 
 ---
 
-## 3. NOR dump — read the XT25F128F (16 MB) `[S]`
-Goal: obtain the **complete** on-flash image → resolve `word@0x2C` (byte-map §4), recover `mbrec`/`param`/`nvram`, inspect for a burned **secure-boot/eFuse** state, and get a golden backup before any write.
+## 3. External SPI-programmer dump / restore / flash — PRIMARY recovery + flash path `[S]`
+An external programmer on the XT25F128F is the **guaranteed unbrick and the safest flash route**: read a **golden.bin** before any write; custom-flash by writing the modified NOR; if anything goes bad, write golden.bin back. It bypasses BLE-DFU/ADFU **and** the unresolved `word@0x2C` — a direct partition write reads back the raw image the bootloader expects, not the OTA container.
 
-**XT25F128F SOP-8 / SOIC-8 pinout (standard 25-series, W25Q128-compatible):** `[S — XT25F128F datasheet]`
+**Voltage (§1.1): 3.3 V** → CH341A / FT2232H / Raspberry-Pi SPI at **3.3 V**, driven by `flashrom`. **No level-shifter. Never 5 V.**
+**`flashrom` id:** XT25F128F is recognised by recent flashrom (else force a `W25Q128.V`-class 16 MiB profile with `-c`). Expect **16 MiB = 0x1000000**.
+
+**XT25F128F pin map (die is WSON-8; logical pinout = standard 25-series / W25Q128):** `[S — XT25F128F datasheet]`
 ```
-        ┌─────┐
- CS#  1 │•    │ 8  VCC (2.7–3.6 V)
- SO/IO1 2 │     │ 7  HOLD#/RESET# / IO3
- WP#/IO2 3 │     │ 6  SCLK
- GND   4 │     │ 5  SI/IO0
-        └─────┘
+ 1 CS#      2 SO/IO1     3 WP#/IO2   4 GND
+ 8 VCC 3.3V 7 HOLD#/IO3  6 SCLK      5 SI/IO0
 ```
+(WSON pad order matches SOP-8 logically; a WSON socket presents these on DIP pins.)
 
-### 3.1 In-circuit (preferred first attempt) — SOIC-8 clip
-- **Tooling:** Pomona 5250 SOIC-8 test clip → CH341A (cheap) or a proper 3.3 V programmer (better: FT2232H/`flashrom`, or a Raspberry Pi SPI). Use **3.3 V only**.
-- **Procedure:** clip on with the watch **powered off**; `flashrom -p ch341a_spi -r gtx2_nor_backup.bin` (chip auto-detected as XT25F128F/`W25Q128`-class). Verify size = **16 MiB (0x1000000)** and re-read twice to confirm a stable dump.
-- **Gotcha — bus contention:** the ATS3085 shares the SPI bus and will fight the clip. Mitigate by **holding the SoC in reset** (find RESET/short a known reset pad) or cutting SoC power while back-powering only the NOR via pin 8. If reads are inconsistent, fall back to chip-off.
+### 3.1 Accessing a **WSON-8 leadless** flash — the clip won't grip it
+Because the part is leadless (§1.1), a SOIC-8 clip has nothing to clamp. Pick by risk/ergonomics:
 
-### 3.2 Chip-off (fallback) — hot-air reball/read
-- **Tooling:** hot-air rework (~300 °C, low airflow, flux, Kapton to shield the LiPo/FPCs), tweezers, then read in a SOIC-8 socket adapter on the same programmer.
-- **Risk:** lifting pads / heat damage to neighbours; must re-solder to restore the watch. Only if in-circuit fails.
+| Method | How | Trade-off |
+|---|---|---|
+| **A. Chip-off + WSON-8 socket (PRIMARY, most reliable)** | Hot-air desolder the WSON (~300 °C, low airflow, flux, **Kapton over the LiPo/FPCs**), read/write off-board in a **WSON-8 (6×5) → DIP/SOP-8 adapter socket** on the CH341A, then re-solder. | Zero bus contention, 100 % reliable R/W; invasive — repeated reflow risks pad lift. Best for a one-shot flash + kept golden.bin. |
+| **B. Flying-lead micro-solder (in-circuit)** | Solder thin (AWG34/enamel) wires to the 8 pads (or to flash-net test vias) → programmer; **hold the ATS3085 in reset or isolate flash VCC** to stop the SoC fighting the bus. | Chip stays on; fiddly soldering; contention unless the SoC is quiesced. |
+| **C. WSON pogo/clamshell socket clip** | A **WSON8-specific** spring-pin clamp (not a SOIC clip) if the side flanks are reachable. | Only if such a clamp is on hand; finicky alignment. |
+| **D. JP's SOIC-8 clip** | Works **only** if the board happens to expose a SOP-8-footprint test-pad set on the flash net. | Likely **N/A** for this leadless part — verify at L1/L2, don't count on it. |
 
-**What the dump unlocks:** full `FA EE EB DE`… no — the *on-flash* layout is the **`firmware.xml` partition image** (mbrec@0x0, param, recovery, app, sdfs, nvram) — compare against the OTA container and the SDK map. Diffing on-flash `app` vs the OTA payload can also classify `word@0x2C` and reveal the factory **nvram/calibration** and any eFuse-shadow. `[I,H]`
+### 3.2 DUMP-FIRST discipline (before ANY write)
+1. `flashrom -p ch341a_spi -r golden1.bin`, then again `-r golden2.bin`.
+2. **`cmp golden1.bin golden2.bin` must match** and size = 16 MiB; then `flashrom -v golden1.bin`. Two identical reads = trustworthy dump. Keep **`golden.bin` off-device (multiple copies)** — it is the restore image.
+3. Only after a verified golden.bin exists do you write anything.
+
+### 3.3 Custom flash via the programmer (PRIMARY L5)
+- **Whole-image:** patch the `app` (SYSTEM) region inside the dump, recompute the container/partition CRCs (see `firmware-ota-byte-map.md`), `flashrom -w modified.bin`, verify.
+- **App-only (lower risk):** write just the `fw0_sys` offset range (partition map in `scratch/recovery-research/nebula.md`), leaving mbrec/param/recovery/nvram untouched.
+- Either way this **sidesteps BLE-DFU and `word@0x2C`** entirely.
+
+### 3.4 Unbrick = restore
+`flashrom -w golden.bin` → verify → reassemble. **Guaranteed while the flash is reprogrammable** — this is the safety net that makes L5 acceptable.
+
+**What the dump also unlocks:** the full on-flash **`firmware.xml` partition image** (mbrec@0x0, param, recovery, app, sdfs, nvram), factory **nvram/calibration**, the **secure-boot/eFuse** state, and a content diff that can finally **classify `word@0x2C`**. `[I,H]`
 
 ---
 
-## 4. BROM / ADFU recovery — the guaranteed fallback `[S,H mechanism]`
-The on-chip **mask-ROM (BROM)** always runs first and exposes ROM download launchers (`brom_interface.h`: `p_adfu_launcher` USB, `p_brom_uart_launcher` UART) — these work **even if NOR is blank/corrupt**. This is the silicon-level unbrick guarantee.
+## 4. BROM / ADFU recovery — FALLBACK transport (no chip-off needed) `[S,H mechanism]`
+Secondary to the programmer (§3): useful because it needs **no NOR desolder** and works **even if NOR is blank/corrupt**. The on-chip **mask-ROM (BROM)** always runs first and exposes ROM download launchers (`brom_interface.h`: `p_adfu_launcher` USB, `p_brom_uart_launcher` UART).
 
 - **Entry trigger:** `board.h` `{KEY_ADFU, 0x05}` (ADFU in the key matrix); `bootloader.ini [adfu config] adfu_txrx=1, adfu_gpio=0`. ⇒ ADFU is entered by a **key/GPIO held at power-on** (`adfu_gpio=0` = GPIO0 is the ADFU trigger `[I]`), and can transport over **both USB and UART** (`adfu_txrx=1`). A live UART shell can also force it (`dbg reboot adfu`). `[S,H]`
 - **Transports:**
   - **UART ADFU** (realistic here): UART0 pads (§2.1) @2 Mbaud + the Actions tool speaking the ADFU-UART protocol. Preferred because **USB D± is likely not exposed.**
   - **USB ADFU** (only if D± pads exist, §2.3): device enumerates as Actions VID:PID **`10d6:10d6`**.
 - **Host tools:** Windows **Actions "USB Production Tool" / config-tool** (the LVGL port README flashes an EVB via "hold KEY ADFU → select ADFU0"). Open reference: **`96boards-bubblegum/linaro-adfu-tool`** (sibling Actions SoC; confirms ADFU works with blank/corrupt storage; would need adaptation for ATS3085). `[S]`
-- **What it flashes:** everything (`enable_dfu=true` on all partitions incl. `mbrec`) — i.e. the factory-grade path that can rewrite the whole image, unlike BLE OTA which only touches `app`+resources. **This is what makes L5 safe *iff* L4 is proven first.**
+- **What it flashes:** everything (`enable_dfu=true` on all partitions incl. `mbrec`) — factory-grade, can rewrite the whole image (unlike BLE OTA which only touches `app`+resources). A no-solder alternative recovery/flash route **if** it works on the shipping unit; the **programmer restore (§3.4) remains the primary safety net** since it doesn't depend on ADFU being reachable/unsigned.
 - **Caveat — secure boot:** `p_mbrc_brec_data_check(buf, digital_sign)` shows the BROM *can* require a **signed mbrec** if the secure-boot **eFuse** is burned. Whether the shipping GTX2 burns it is **unknown** (§7) — the NOR dump (§3) + a test read of eFuse state via ADFU would settle it. If fused, ADFU only accepts vendor-signed boot images (app-only reflash still fine; see byte-map — app path is CRC-only). `[S mechanism; I enforcement, M]`
 
 ---
@@ -111,11 +133,11 @@ Each level is a decision gate; do not proceed until the prior level's "unlocks" 
 |---|---|---|---|---|
 | **L1** | **Teardown + photograph + confirm chip IDs.** Pop back cover, lift PCB, high-res macro of both sides; locate ATS3085, XT25F128F, WTM2101 candidate, PMIC, FPCs, crown, pads. | spudger/plastic picks, heat pad (~50 °C) to soften adhesive, tweezers, loupe/USB microscope, camera | Ground-truth board map; find candidate pads (start at the Fig-13 red-arrow cluster) | **LOW** — loses water resistance (reseal gasket); take care near LiPo/FPCs |
 | **L2** | **Test-pad probing.** Trace/confirm UART0 TX/RX (2 Mbaud console), hunt SWDIO/SWCLK, check for USB D± pair, map NOR pins. | multimeter, 3.3 V logic analyzer, 3.3 V USB-UART, fine probes | Live console + crash logs; SWD presence yes/no; confirms USB-data absence | **LOW–MED** — shorting adjacent pads; ESD |
-| **L3** | **NOR dump.** In-circuit SOIC-8 clip (chip-off fallback); read 16 MB ×2, verify. | Pomona 5250 clip + CH341A/`flashrom` (3.3 V); hot-air for chip-off | **Golden backup**; partition map; classify `word@0x2C`; read eFuse/secure-boot state; factory nvram/calibration | **MED** — bus contention, pad lift (chip-off), LiPo heat |
-| **L4** | **Recovery proof.** Enter **ADFU** (key/GPIO0 at power-on) over **UART** (or USB if D± exists); confirm the host tool can re-flash the golden image and the watch boots. *(Prove you can restore BEFORE you break anything.)* | UART0 pads @2 Mbaud + Actions USB Production/config tool (or adapted `linaro-adfu-tool`); optionally SWD | **A proven unbrick path** — the prerequisite for any risky write | **MED–HIGH** — writes flash; but this *is* the safety net. Keep the L3 backup |
-| **L5** | **Custom-FW flash.** Only after L4 proven + `word@0x2C` resolved + **explicit JP go/no-go**. Flash a repacked `FA EE EB DE` app image via BLE OTA, or a full image via ADFU. | repack tooling (byte-map §6) + BLE OTA path, or ADFU | Running custom firmware with a known way back | **HIGH** — brick risk mitigated only by L4; deferred/gated |
+| **L3** | **NOR dump via external programmer.** Access the WSON-8 by **chip-off + WSON socket** (primary) or **flying leads** — **not** a SOIC clip (§3.1). Read golden.bin ×2, `cmp`+verify. | CH341A/FT2232H + `flashrom` @**3.3 V** + **WSON-8→DIP socket** (chip-off) or AWG34 flying leads; hot-air for chip-off | **golden.bin** (= restore image); full partition map; classify `word@0x2C`; read eFuse/secure-boot; factory nvram/calibration | **MED** — chip-off pad-lift / LiPo heat; contention if flying-lead in-circuit |
+| **L4** | **Restore-proof.** Write **golden.bin back** with the programmer and confirm the watch boots — proving unbrick *before* any risky write. (ADFU-over-UART is the no-solder alternative if it works.) | same programmer/socket as L3; or ADFU (§4) | **A proven unbrick path** — prerequisite for any L5 write | **MED** — write is validated against your own golden.bin; keep off-device copies |
+| **L5** | **Custom-FW flash.** Only after L4 proven + **explicit JP go/no-go**. **Primary: write the modified NOR (whole-image or app-offset) directly with the programmer (§3.3)** — sidesteps DFU & `word@0x2C`. Secondary: repacked BLE-OTA / ADFU. | programmer + repack tooling (byte-map); (BLE-OTA needs `word@0x2C` resolved) | Running custom firmware with a proven way back | **HIGH** — brick risk mitigated by the L3/L4 golden.bin restore; deferred/gated |
 
-**Sequencing logic:** L1–L3 are **read-only/non-destructive to firmware** and independently valuable (map + backup + secure-boot answer). L4 is the hinge — it converts "brick = dead" into "brick = re-flash". L5 must never precede a proven L4.
+**Sequencing logic:** L1–L3 are **non-destructive to firmware** and independently valuable (map + golden backup + secure-boot answer). With a programmer, **L4 is nearly free** — reading *and* writing the WSON proves restore inherently. L4 is the hinge that converts "brick = dead" into "brick = re-flash golden.bin"; **L5 must never precede a proven L4.** The direct-programmer L5 path also means `word@0x2C` is **not** on the critical path (it only gates the BLE-OTA container route).
 
 ---
 
@@ -131,7 +153,7 @@ Each level is a decision gate; do not proceed until the prior level's "unlocks" 
 ## 8. Sources
 - **FCC 2ASAU-GTX2** (I inspected the exhibits): index <https://fccid.io/2ASAU-GTX2>; Internal Photos (Figs 1–13, chip IDs) & External Photos (2-pin charger). Local copies: `scratch/recovery-research/fcc/{internal,external,manual}.pdf`.
 - **SDK / boot chain** (Actions leopard): <https://github.com/lvgl/lv_port_actions_technology> — `boards/.../{board.h,board_cfg.h,bootloader.ini,firmware.xml}`, `zephyr/soc/arm/actions/leopard/{brom_interface.h,soc_boot.h,Kconfig.series}`, `application/bt_watch/src/ota_recovery/recovery_main.c`, `zephyr/tools/build_boot_image.py`. Local: `scratch/recovery-research/sdk/`.
-- **XT25F128F datasheet** (pinout/commands): XTX via LCSC <https://datasheet.lcsc.com/lcsc/2207051802_XTX-XT25F128FWOIGT-W_C3202839.pdf>.
+- **XT25F128F** — voltage & package verdict: XTX product page **"电压: 2.7~3.6V"** <https://www.xtxtech.com/en/Products/info.aspx?productModel=XT25F128FWOIGT> (WSON order code `…WO…`; SOP variant `XT25F128FSSHGT-W`); datasheet titled *"XT25F128F-W 3.3V Quad I/O Serial Flash"* (Rev 0.6) via LCSC <https://datasheet.lcsc.com/lcsc/2207051802_XTX-XT25F128FWOIGT-W_C3202839.pdf>; WSON8 6×5 mm packaging confirmed by distributor listings. Package (leadless WSON vs leaded SOP) determined from **FCC Fig 12 zoom** (no gull-wing leads).
 - **WTM2101**: Witmem/WITINMEM CIM AI SoC — <https://verimake.io/2022/03/14/nuclei-help-witinmem-to-release-the-worlds-first-integrated-storage-and-computing-chip-wtm2101/>, tooling <https://github.com/witmem/Algorithms-in-WTM2101>.
 - **ADFU / recovery**: <https://github.com/96boards-bubblegum/linaro-adfu-tool> (mechanism, VID:PID 10d6:10d6); Actions USB Production/config tool (via SDK README).
 - **PSA Certified ATS3085/ATS3089** (M33/TF-M): <https://products.psacertified.org/products/ats3085-ats3089-series>.

@@ -39,20 +39,20 @@ last 2  : CRC-16, little-endian
 ### Opcodes identified so far (byte 5) — request/response echo confirmed
 | opcode | meaning (inferred) | evidence |
 |---|---|---|
-| 0x01 | device info / init | response carries module id ASCII `UC62228CI`, a MAC `000000000000`, capability protobuf |
+| 0x01 | device info / init | response carries module id ASCII `UC62228CI`, a MAC `<watch-mac>`, capability protobuf |
 | 0x02 | **set time** | protobuf year=2026 month=7 day=11 (`08 ea0f 10 07 18 0b …`) |
 | 0x05 | device/state query | response has MAC + small struct |
 | 0x16 | **watch-face / resource file list** | response lists `.bin` names (`YHZN_1021@LC.bin`, `CW07_*.bin`) |
 | 0x22 | setting get/set | short protobuf `08 01 10 f4 01` (=244) |
 | 0x0e | health/settings block | sub-reads `08 00/01/02 10 00 18 00` |
 
-| 0x11 | **notification (app/email, title+body)** | text field (protobuf field 5 = 0x2a): e.g. `How to use ExampleOrg.org:` |
-| 0x12 | **weather** (verified) | city + current temp + condition + 24h hourly + 3-day daily + pressure×100. NOTE: the `Anytown ABC` string is the *weather location*, not a caller-ID (earlier call reading was wrong). |
-| 0x13 | **notification (SMS / messages)** | full SMS text (e.g. `ExampleSender: Your Example benefits…`) and `N new messages` summaries |
+| 0x11 | **notification (app/email, title+body)** | text field (protobuf field 5 = 0x2a): e.g. `<notification title>` |
+| 0x12 | **weather** (verified) | city + current temp + condition + 24h hourly + 3-day daily + pressure×100. NOTE: the `<city>` string is the *weather location*, not a caller-ID (earlier call reading was wrong). |
+| 0x13 | **notification (SMS / messages)** | full SMS text (e.g. `<notification body>`) and `<notification summary>` summaries |
 
 Payload is **protobuf**. Notification text is UTF-8 in protobuf field 5 (`0x2a`). The watch shows only a
 count by its own UI choice — the protocol **does** carry full title/body, so the coordinator can send content.
-Full opcode map across all captures = next step (cross-ref `runmefit-sdk-opcodes.md`).
+Full opcode map across all captures = next step (see `docs/protocol-spec.md` for the capture-decoded map).
 
 > ⚠️ **Privacy:** captures contain real personal data (notification text, account, watch MAC). Sanitize before any public Codeberg issue/PR.
 
@@ -68,7 +68,7 @@ Full opcode map across all captures = next step (cross-ref `runmefit-sdk-opcodes
 - Exact 0xC1 envelope field offsets + CRC algorithm (brute over pcap: CRC16 variants).
 - What the 0xD2 bulk channel carries (AGPS vs resource vs history) — decompress-test (zlib/gzip magic) and correlate with the wave-2 weather/sync timestamps.
 - Notification command: adb shell test notification produced only a **count** on the watch and its marker text is absent from the trace → likely count-only for system apps. **Re-test with a real app notification** to capture a content-bearing notification frame.
-- Map opcodes: HR trigger, SpO2 trigger, set-time, weather push, alarm set, activity/sleep history read (0x61→0xE1 block per SDK).
+- Map opcodes: HR trigger, SpO2 trigger, set-time, weather push, alarm set, activity/sleep history read (via `0x0e` flag=1 per-category sync — see protocol-spec §6).
 
 ## Firmware / OTA (captured + image recovered)
 - **OTA server (public HTTPS, no auth):** `www.runmefit.cn/storage/…`, resources `download.runmefitserver.com/dial/gtx2/gtx2/…`. URLs recovered from bugreport **logcat** (no MITM needed).
