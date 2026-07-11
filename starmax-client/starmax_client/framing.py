@@ -33,6 +33,7 @@ from .crc import crc16_ccitt_false
 
 SOF = 0xC1
 CONT = 0xC3
+MIDDLE = 0xC2  # watch->app middle fragment: payload past a 2-byte [type][seq] header, same as CONT
 DIR_APP_TO_WATCH = 0x01
 DIR_WATCH_TO_APP = 0x00
 PROTO_VER = 0x01
@@ -185,10 +186,12 @@ class Reassembler:
             self._seq = pdu[1]
             self._declared = _declared_total(pdu, self._direction)
             out.extend(self._try_complete())
-        elif pdu[0] == CONT:
+        elif pdu[0] in (CONT, MIDDLE):
             if self._buf is None:
-                raise FrameError("orphan C3 continuation with no open frame")
-            # seq of a C3 matches the C1 seq (watch->app C1 seq already has 0x80 set).
+                raise FrameError("orphan continuation (0xC2/0xC3) with no open frame")
+            # Both 0xC2 (middle) and 0xC3 (last) continuations carry payload past a 2-byte
+            # [type][seq] header (seq matches the open C1 frame). Dropping 0xC2 desyncs any frame
+            # spanning >2 PDUs (e.g. the dial-list reply or a full sleep record) — same fix as GB.
             self._buf.extend(pdu[2:])
             out.extend(self._try_complete())
         else:

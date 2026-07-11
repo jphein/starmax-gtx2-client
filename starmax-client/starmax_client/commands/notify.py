@@ -126,10 +126,13 @@ class ControlKind(enum.Enum):
 
 
 class MediaAction(enum.IntEnum):
-    """0x10 f2 media actions (tentative; protocol-spec §9.4)."""
+    """0x10 f2 media actions — verified on-device (matches the GB coordinator fix, §9.4).
+
+    Two play/pause buttons: f2=1 and a bare frame with no f2 both mean play/pause; f2=2 =
+    previous, f2=3 = next. (The earlier 2=next / 3=previous guess was reversed on real hardware.)"""
     PLAY_PAUSE = 1
-    NEXT = 2
-    PREV = 3
+    PREV = 2
+    NEXT = 3
 
 
 @dataclass
@@ -162,7 +165,14 @@ def parse_control_push(data: bytes) -> ControlPush:
     f2 = fields.get(2)
 
     if f1 == 1:
-        action = MediaAction(f2) if f2 in (a.value for a in MediaAction) else None
+        # Two play/pause buttons: f2=1 and a bare frame with no f2 (parsed as None) both map to
+        # PLAY_PAUSE; f2=2 = PREV, f2=3 = NEXT (matches the GB coordinator's verified mapping).
+        if f2 is None:
+            action = MediaAction.PLAY_PAUSE
+        elif f2 in (a.value for a in MediaAction):
+            action = MediaAction(f2)
+        else:
+            action = None
         return ControlPush(ControlKind.MEDIA, f1, f2, media_action=action, raw=payload)
     if f1 in (2, 4):
         return ControlPush(ControlKind.FIND_PHONE, f1, f2, raw=payload)

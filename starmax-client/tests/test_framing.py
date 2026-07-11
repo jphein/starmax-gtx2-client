@@ -118,6 +118,22 @@ def test_reassemble_real_0x16_c1_plus_c3():
     assert b"YHZN_1021@LC.bin" in fr.payload
 
 
+def test_reassemble_c1_c2_c3_middle_fragment():
+    # The watch splits large frames as C1 (first) -> C2 (middle) -> C3 (last). Dropping the
+    # 0xC2 middle fragment (the bug ported from GB) desynced the stream on any >2-PDU frame
+    # (e.g. the live dial-list reply). Verify all three reassemble to the original frame.
+    frame = build_command(0x16, bytes(range(200)), seq=0x84)
+    mtu = 80
+    step = mtu - 2
+    c1 = frame[:mtu]
+    rest = frame[mtu:]
+    c2 = bytes([framing.MIDDLE, 0x84]) + rest[:step]
+    c3 = bytes([framing.CONT, 0x84]) + rest[step:]
+    r = Reassembler(direction=DIR_APP_TO_WATCH)
+    out = r.feed(c1) + r.feed(c2) + r.feed(c3)
+    assert len(out) == 1 and out[0].raw == frame
+
+
 def test_reassembler_orphan_continuation_raises():
     r = Reassembler()
     with pytest.raises(FrameError):

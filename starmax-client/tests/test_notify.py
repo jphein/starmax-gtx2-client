@@ -14,17 +14,18 @@ from starmax_client.commands import notify as N
 
 
 # --- real captured watch->app 0x10 control pushes (byte-exact vectors) ---------------
-MEDIA_PLAYPAUSE = "c180000100100f00000000080110014c67"   # f1=1 f2=1  media play/pause (§9.4)
-MEDIA_NEXT      = "c180000100100f00000000080110022f57"   # f1=1 f2=2  media next
-MEDIA_PREV      = "c180000100100f00000000080110030e47"   # f1=1 f2=3  media prev
+MEDIA_PLAYPAUSE = "c180000100100f00000000080110014c67"   # f1=1 f2=1     media play/pause (§9.4)
+MEDIA_PLAYPAUSE2 = "c180000100100d000000000801cd09"      # f1=1 (no f2)  the OTHER play/pause button
+MEDIA_PREV      = "c180000100100f00000000080110022f57"   # f1=1 f2=2     media PREVIOUS (verified on-device)
+MEDIA_NEXT      = "c180000100100f00000000080110030e47"   # f1=1 f2=3     media NEXT (verified on-device)
 FIND_PHONE_F2   = "c180000100100f00000000080210027f0e"   # f1=2 f2=2  find-phone (§9.5)
 FIND_PHONE_F4   = "c180000100100d0000000008046859"       # f1=4       find-phone (2-byte payload)
 RECORDS_9       = "c180000100100f00000000080310092488"   # f1=3 f2=9  records-available (§7)
 RECORDS_15      = "c180000100100f000000000803100fe2e8"   # f1=3 f2=15
 RECORDS_8       = "c180000100100f00000000080310080598"   # f1=3 f2=8
 
-ALL_PUSHES = [MEDIA_PLAYPAUSE, MEDIA_NEXT, MEDIA_PREV, FIND_PHONE_F2, FIND_PHONE_F4,
-              RECORDS_9, RECORDS_15, RECORDS_8]
+ALL_PUSHES = [MEDIA_PLAYPAUSE, MEDIA_PLAYPAUSE2, MEDIA_NEXT, MEDIA_PREV, FIND_PHONE_F2,
+              FIND_PHONE_F4, RECORDS_9, RECORDS_15, RECORDS_8]
 
 
 # ---------------------------------------------------------------- byte-exact parse (VERIFIED)
@@ -38,6 +39,7 @@ def test_captured_pushes_pass_crc():
 
 def test_parse_media_pushes():
     for hexstr, action in [(MEDIA_PLAYPAUSE, N.MediaAction.PLAY_PAUSE),
+                           (MEDIA_PLAYPAUSE2, N.MediaAction.PLAY_PAUSE),  # bare frame (no f2)
                            (MEDIA_NEXT, N.MediaAction.NEXT),
                            (MEDIA_PREV, N.MediaAction.PREV)]:
         ev = N.parse_control_push(bytes.fromhex(hexstr))
@@ -59,7 +61,7 @@ def test_parse_records_available():
 def test_parse_accepts_payload_or_frame():
     frame = bytes.fromhex(MEDIA_NEXT)
     payload = framing.parse_frame(frame).payload
-    assert N.parse_control_push(frame).f2 == N.parse_control_push(payload).f2 == 2
+    assert N.parse_control_push(frame).f2 == N.parse_control_push(payload).f2 == 3
 
 
 def test_parse_rejects_wrong_opcode():
