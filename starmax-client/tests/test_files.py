@@ -1,0 +1,172 @@
+"""B4 files.py tests — byte-exact vs captures where they exist, else structural.
+
+Byte-exact ground truth (docs/firmware-dfu.md §B, tests/fixtures.py):
+  * CRC-16/XMODEM check value 0x31C3 for "123456789";
+  * the res.ota D1/D2#0/D4 frames + running-CRC checkpoints vs the REAL image
+    (skipped if firmware/*.ota is absent — it is gitignored);
+  * the 0x16 dial-list reply (DIAL_LIST_C1 + _C3) parsed to its watch-face filenames.
+"""
+import os
+
+import pytest
+
+from starmax_client import framing
+from starmax_client.commands import files as FL
+from starmax_client.protobuf import ProtobufWriter as W, parse as pb_parse
+from tests import fixtures as F
+
+
+def _pb(payload):
+    return {f: v for f, _w, v in pb_parse(payload)}
+
+_IMAGE = os.path.join(os.path.dirname(__file__), "..", "..", "firmware",
+                      "cb05_yhzn01_v1.0.3_20241218_02.ota")
+
+
+# --------------------------------------------------------------- CRC-16/XMODEM
+def test_crc16_xmodem_check_value():
+    # Canonical CRC-16/XMODEM check: crc("123456789") == 0x31C3.
+    assert FL.crc16_xmodem(b"123456789") == 0x31C3
+    assert FL.crc16_xmodem(b"") == 0x0000
+
+
+# --------------------------------------------------------------- bulk plane (byte-exact)
+def test_d3_query_bytes():
+    assert FL.build_d3_query() == bytes.fromhex("d300")
+
+
+def test_d1_announce_res_ota_matches_capture():
+    # docs/firmware-dfu.md §B.2: d1 00 e0c62000 e0c62000 0f "res.ota"\0
+    frame = FL.build_d1_announce("res.ota", 0x20C6E0)
+    assert frame.hex() == "d100" + "e0c62000" + "e0c62000" + "0f" + b"res.ota".hex() + "00"
+
+
+def test_d2_chunk_bytes():
+    assert FL.build_d2_chunk(0, bytes.fromhex("faeeebde")) == bytes.fromhex("d200faeeebde")
+    assert FL.build_d2_chunk(0x105 & 0xFF, b"x") == bytes([0xD2, 0x05]) + b"x"
+    with pytest.raises(ValueError):
+        FL.build_d2_chunk(0, b"\x00" * 235)  # > 234
+
+
+def test_d4_finalize_matches_capture():
+    # §B.2: d4 00 00 0daa0000  (whole-file CRC-16/XMODEM 0xAA0D in a LE u32)
+    assert FL.build_d4_finalize(0xAA0D).hex() == "d400000daa0000"
+
+
+def test_bulk_reply_parsers():
+    # final D2 ack from §B.2: d2 00 00 e0c62000 0daa0000
+    ack = FL.parse_d2_ack(bytes.fromhex("d20000" + "e0c62000" + "0daa0000"))
+    assert ack == {"offset": 0x20C6E0, "crc": 0xAA0D}
+    d3 = FL.parse_d3_reply(bytes.fromhex("d30000" + "00000000" + "00000000"))
+    assert d3 == {"staged_offset": 0, "field2": 0}
+    assert FL.parse_d1_ack(bytes.fromhex("d10000")) is True
+    assert FL.parse_d4_ack(bytes.fromhex("d40000")) is True
+    assert FL.parse_d4_ack(bytes.fromhex("d40001")) is False
+
+
+def test_plan_bulk_transfer_structure():
+    data = bytes(range(256)) * 3  # 768 B -> ceil(768/234)=4 chunks
+    frames = FL.plan_bulk_transfer("test.bin", data)
+    assert frames[0] == FL.build_d3_query()
+    assert frames[1] == FL.build_d1_announce("test.bin", 768)
+    body = frames[2:-1]
+    assert len(body) == 4                                  # 4 D2 chunks
+    assert [f[1] for f in body] == [0, 1, 2, 3]            # incrementing counters
+    assert b"".join(f[2:] for f in body) == data           # payload reconstructs
+    assert frames[-1] == FL.build_d4_finalize(FL.crc16_xmodem(data))
+
+
+# --------------------------------------------------------------- real-image byte-exact
+@pytest.mark.skipif(not os.path.isfile(_IMAGE), reason="gitignored firmware image absent")
+def test_ota_plan_matches_real_image():
+    img = open(_IMAGE, "rb").read()
+    assert len(img) == 2148064
+    # whole-file + windowed running CRCs verified in docs/firmware-dfu.md §B.1
+    assert FL.crc16_xmodem(img) == 0xAA0D
+    assert FL.crc16_xmodem(img[:3510]) == 0xD1F8
+    assert FL.crc16_xmodem(img[:7020]) == 0xB037
+    assert FL.crc16_xmodem(img[:10530]) == 0x59BE
+    frames = FL.plan_ota(img)
+    assert frames[1] == FL.build_d1_announce("res.ota", len(img))   # D1
+    assert frames[2] == FL.build_d2_chunk(0, img[:234])             # chunk #0
+    assert frames[2].hex().startswith("d200faeeebde")              # image header
+    assert frames[-1].hex() == "d400000daa0000"                    # D4
+
+
+# --------------------------------------------------------------- dial list 0x16 (byte-exact)
+def test_dial_list_request_structure():
+    frame = FL.build_dial_list_request(seq=0x30)
+    fr = framing.parse_frame(frame)
+    assert fr.opcode == FL.OP_DIAL_LIST and fr.flag == 0
+    assert _pb(fr.payload) == {1: 0}
+
+
+def test_parse_dial_list_reply_from_capture():
+    # reassemble the captured C1 + C3 fragments, parse the 0x16 reply
+    rasm = framing.Reassembler(direction=framing.DIR_WATCH_TO_APP)
+    out = rasm.feed(bytes.fromhex(F.DIAL_LIST_C1))
+    out += rasm.feed(bytes.fromhex(F.DIAL_LIST_C3))
+    assert len(out) == 1
+    reply = FL.parse_dial_list_reply(out[0].payload)
+    # filenames published in docs/protocol-spec.md §3.10
+    assert reply["count"] >= 7
+    assert "YHZN_1021@LC.bin" in reply["filenames"]
+    assert "num061109_10.bin" in reply["filenames"]
+    assert any(n.startswith("CW06G_187") for n in reply["filenames"])
+
+
+# --------------------------------------------------------------- schema-derived (structural)
+def test_dial_switch_structure():
+    fr = framing.parse_frame(FL.build_dial_switch(5123, color=2, align=1, seq=1))
+    assert fr.opcode == FL.OP_DIAL_SET
+    top = _pb(fr.payload)
+    sub = _pb(top[2])
+    assert top[1] == 2 and sub == {1: 1, 2: 5123, 3: 2, 4: 1}
+
+
+def test_parse_dial_info():
+    from starmax_client.protobuf import ProtobufWriter as W
+    info = W().varint(1, 1).varint(2, 25022).varint(3, 7).varint(4, 0).to_bytes()
+    payload = W().varint(1, 0).message(2, info).to_bytes()
+    d = FL.parse_dial_info(payload)
+    assert d["status"] == 0 and d["infos"][0] == {"selected": 1, "dial_id": 25022,
+                                                   "color": 7, "align": 0}
+
+
+def test_sport_control_and_parse():
+    fr = framing.parse_frame(FL.build_sport_control(sport_type=1, status=FL.SPORT_STATUS_START, seq=2))
+    assert fr.opcode == FL.OP_SPORT
+    assert _pb(fr.payload) == {1: 1, 2: 1}
+    from starmax_client.protobuf import ProtobufWriter as W
+    ss = W().varint(1, 1).varint(2, 2).varint(11, 3600).to_bytes()
+    assert FL.parse_sport_sync(ss)["seconds"] == 3600
+
+
+def test_parse_gps_sync():
+    from starmax_client.protobuf import ProtobufWriter as W
+    ele = W().varint(1, 1).varint(2, 100).varint(3, 116_400_000).varint(4, 39_900_000).to_bytes()
+    payload = W().varint(1, 0).message(2, ele).bool(3, True).to_bytes()
+    g = FL.parse_gps_sync(payload)
+    assert g["has_next"] is True and g["points"][0]["lat"] == 39_900_000
+
+
+def test_nfc_build_and_parse():
+    fr = framing.parse_frame(FL.build_nfc_list_request(card_type=1, seq=3))
+    assert fr.opcode == FL.OP_NFC and _pb(fr.payload) == {1: 1, 2: 0}
+    from starmax_client.protobuf import ProtobufWriter as W
+    card = W().varint(1, 2).string(2, "Metro").to_bytes()
+    payload = W().varint(1, 0).varint(2, 1).message(3, card).to_bytes()
+    info = FL.parse_nfc_card_info(payload)
+    assert info["cards"][0] == {"card_type": 2, "card_name": "Metro"}
+
+
+# --------------------------------------------------------------- CLI contract
+def test_register_and_commands_contract():
+    import argparse
+    assert set(FL.COMMANDS) >= {"dial-list", "dial-switch", "sport-control", "nfc-list"}
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers()
+    FL.register(sub, client=None)  # must not raise; client optional
+    # dry-run of a single-frame command prints hex and exits 0
+    args = p.parse_args(["dial-list", "--dry-run"])
+    assert hasattr(args, "func")

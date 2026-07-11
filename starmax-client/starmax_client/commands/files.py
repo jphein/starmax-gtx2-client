@@ -1,0 +1,394 @@
+"""B4 — dial / file / firmware(OTA) / workout / GPS / NFC / AGPS command surface.
+
+Two wire planes are used by this group (see docs/firmware-dfu.md §A, docs/protocol-spec.md):
+
+* **Control plane** — ``0xC1`` protobuf frames built via :func:`framing.build_command`.
+  Only the **dial/resource list** opcode ``0x16`` is capture-confirmed for this watch
+  (docs/protocol-spec.md §3.10; reply vector in tests/fixtures.py). Dial-switch, sport,
+  GPS and NFC message *layouts* come from the APK schema (docs/apk-protobuf-schema.md,
+  allowed for the standalone client) — but their C1 wire opcodes were **never captured**
+  on this unit (protocol-spec §E), so those builders' opcodes are marked ``[INFERRED]``
+  and the parsers (which need no opcode) are the reliable part.
+
+* **Bulk plane** — ``0xD1/0xD2/0xD3/0xD4`` raw frames (NOT the C1 envelope). This is the
+  generic file-transfer sub-protocol that carries **firmware (`res.ota`)**, **AGPS/EPO
+  (`ephemeris.gnss` / `offEphemeris.agnss`)** and **dial/resource install** — all fully
+  capture-confirmed and byte-exact-tested against the real image (docs/firmware-dfu.md §B).
+
+Every builder returns ready-to-send ``bytes``; every ``parse_*`` takes a payload/frame.
+``[CAP]`` = reproduced against a capture · ``[SCHEMA]`` = APK schema · ``[INFERRED]`` = best
+guess pending a fresh capture.
+
+⚠️ Firmware flashing is DEFERRED / recovery-gated (docs/firmware-dfu.md "VERDICT"). The OTA
+helper builds and *previews* the transfer plan; it never streams to a device from the CLI.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import struct
+from typing import Dict, Iterator, List, Optional, Tuple
+
+from starmax_client import framing
+from starmax_client.protobuf import ProtobufWriter, parse as pb_parse
+
+# =============================================================================
+# CRC-16/XMODEM — the bulk-plane transport checksum (docs/firmware-dfu.md §B.1)
+# poly 0x1021, init 0x0000, no reflection, xorout 0x0000. Check("123456789")==0x31C3.
+# (crc.py ships only CCITT-FALSE/init 0xFFFF; XMODEM is init 0x0000 — kept local here so
+#  the shared core is untouched.)
+# =============================================================================
+def crc16_xmodem(data: bytes) -> int:
+    """CRC-16/XMODEM of ``data`` (16-bit int). Verifies the whole-file D4 check."""
+    crc = 0x0000
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if (crc & 0x8000) else (crc << 1) & 0xFFFF
+    return crc
+
+
+# =============================================================================
+# BULK PLANE — generic file transfer (firmware / AGPS / dial install)  [CAP]
+# =============================================================================
+D1, D2, D3, D4 = 0xD1, 0xD2, 0xD3, 0xD4
+D1_TYPE_FLAG = 0x0F          # constant byte after the two sizes in D1 (§B.1)
+CHUNK_MAX = 234              # D2 payload cap: 236-B ATT value = d2 + ctr + 234 (§B.1)
+
+# Magic filenames the watch dispatches on (docs/firmware-dfu.md §B; APK libapp.so literals).
+FILE_FIRMWARE = "res.ota"
+FILE_AGPS_EPHEMERIS = "ephemeris.gnss"
+FILE_AGPS_OFFLINE = "offEphemeris.agnss"
+
+
+def build_d3_query() -> bytes:
+    """[CAP] Resume/state probe. A->W ``d3 00``; reply parsed by :func:`parse_d3_reply`."""
+    return bytes([D3, 0x00])
+
+
+def build_d1_announce(name: str, size: int, *, field2: Optional[int] = None) -> bytes:
+    """[CAP] Start-of-file: ``d1 00 <u32 size> <u32 field2> 0f <name>\\0`` (§B.1).
+
+    ``field2`` duplicates ``size`` for a from-scratch push (verified for ``res.ota`` and
+    ``ephemeris.gnss``); for a dial install docs/protocol-spec.md §9.1 reports it may carry
+    a checksum instead — pass it explicitly there. Watch acks ``d1 00 00``.
+    """
+    f2 = size if field2 is None else field2
+    return (bytes([D1, 0x00]) + struct.pack("<II", size, f2)
+            + bytes([D1_TYPE_FLAG]) + name.encode("ascii") + b"\x00")
+
+
+def build_d2_chunk(counter: int, payload: bytes) -> bytes:
+    """[CAP] One data chunk: ``d2 <ctr:1> <payload>`` (payload <= 234 B, §B.1)."""
+    if len(payload) > CHUNK_MAX:
+        raise ValueError(f"D2 payload {len(payload)} > {CHUNK_MAX}")
+    return bytes([D2, counter & 0xFF]) + payload
+
+
+def build_d4_finalize(crc16: int) -> bytes:
+    """[CAP] End-of-file: ``d4 00 00 <u32 crc>`` — whole-file CRC-16/XMODEM (§B.1).
+
+    The 16-bit CRC is stored in a little-endian u32 (high half zero): 0xAA0D -> ``0daa0000``.
+    """
+    return bytes([D4, 0x00, 0x00]) + struct.pack("<I", crc16 & 0xFFFF)
+
+
+def plan_bulk_transfer(name: str, data: bytes, *, chunk: int = CHUNK_MAX,
+                       field2: Optional[int] = None) -> List[bytes]:
+    """[CAP] Full A->W frame sequence for a bulk push: ``[D3, D1, D2*, D4]`` (§B.3).
+
+    The D2 counter starts at 0 and wraps at 256; the final D4 carries
+    ``crc16_xmodem(data)``. On the wire the transfer is flow-controlled by the watch's
+    15-chunk D2-acks — pace the D2 writes to :func:`parse_d2_ack` (§B.3), don't blast.
+    """
+    frames: List[bytes] = [build_d3_query(), build_d1_announce(name, len(data), field2=field2)]
+    for i in range(0, len(data), chunk):
+        frames.append(build_d2_chunk((i // chunk) & 0xFF, data[i:i + chunk]))
+    frames.append(build_d4_finalize(crc16_xmodem(data)))
+    return frames
+
+
+def plan_ota(image: bytes) -> List[bytes]:
+    """[CAP] Firmware update = a bulk push of the whole ``FA EE EB DE`` image as ``res.ota``.
+
+    ⚠️ DEFERRED/recovery-gated (docs/firmware-dfu.md VERDICT): use for *preview* only.
+    """
+    return plan_bulk_transfer(FILE_FIRMWARE, image)
+
+
+def plan_agps(ephemeris: bytes, *, offline: bool = False) -> List[bytes]:
+    """[CAP] Push GNSS assistance data (``ephemeris.gnss`` / ``offEphemeris.agnss``)."""
+    return plan_bulk_transfer(FILE_AGPS_OFFLINE if offline else FILE_AGPS_EPHEMERIS, ephemeris)
+
+
+def plan_dial_install(filename: str, data: bytes, *, field2: Optional[int] = None) -> List[bytes]:
+    """[CAP] Install a watch-face/resource ``.bin`` via the bulk plane; auto-activates (§9.1)."""
+    return plan_bulk_transfer(filename, data, field2=field2)
+
+
+# --- bulk-plane reply parsers (watch->app) -----------------------------------
+def _strip_c1(frame: bytes) -> bytes:
+    """Bulk replies are raw (no C1 header). Accept either raw or a parsed .payload."""
+    return frame
+
+
+def parse_d3_reply(frame: bytes) -> Dict[str, int]:
+    """[CAP] ``d3 00 00 <u32 staged_off> <u32 field2>`` -> resume offset (0 = fresh)."""
+    if len(frame) < 11 or frame[0] != D3:
+        raise ValueError("not a D3 reply")
+    staged, field2 = struct.unpack_from("<II", frame, 3)
+    return {"staged_offset": staged, "field2": field2}
+
+
+def parse_d2_ack(frame: bytes) -> Dict[str, int]:
+    """[CAP] ``d2 00 00 <u32 offset> <u32 crc>`` -> windowed progress (§B.1).
+
+    ``crc`` is the running CRC-16/XMODEM of ``image[0:offset]`` (verify against the stream).
+    """
+    if len(frame) < 11 or frame[0] != D2:
+        raise ValueError("not a D2 ack")
+    offset, crc = struct.unpack_from("<II", frame, 3)
+    return {"offset": offset, "crc": crc & 0xFFFF}
+
+
+def parse_d1_ack(frame: bytes) -> bool:
+    """[CAP] Announce accepted iff ``d1 00 00``."""
+    return len(frame) >= 3 and frame[0] == D1 and frame[1] == 0 and frame[2] == 0
+
+
+def parse_d4_ack(frame: bytes) -> bool:
+    """[CAP] Whole-file verify OK iff ``d4 00 00`` (watch then applies + reboots, §B.2)."""
+    return len(frame) >= 3 and frame[0] == D4 and frame[1] == 0 and frame[2] == 0
+
+
+# =============================================================================
+# CONTROL PLANE — dial / resource list, opcode 0x16  [CAP]
+# =============================================================================
+OP_DIAL_LIST = 0x16          # [CAP] watch-face/resource list (docs/protocol-spec.md §3.10)
+
+
+def build_dial_list_request(seq: int = 0) -> bytes:
+    """[CAP] Read the installed dial/resource list (§3.10 step 10: ``f1=0``). flag=0."""
+    payload = ProtobufWriter().varint(1, 0).to_bytes()
+    return framing.build_command(OP_DIAL_LIST, payload, flag=0, seq=seq)
+
+
+def parse_dial_list_reply(payload: bytes) -> Dict[str, object]:
+    """[CAP] Decode the 0x16 reply (§3.10). Repeated field 10 = one entry per resource:
+    ``{f1, f2, f3(size/flags), f4=filename}``. Returns filenames + raw entries.
+
+    Verified byte-exact against tests/fixtures.py DIAL_LIST (watch-face filenames only —
+    the exact set published in docs/protocol-spec.md §3.10).
+    """
+    entries: List[Dict[str, object]] = []
+    for field, wire, val in pb_parse(payload):
+        if field == 10 and wire == 2:  # repeated entry submessage
+            sub = {f: v for f, _w, v in pb_parse(val)}
+            name = sub.get(4, b"")
+            entries.append({
+                "raw": {f: (v.hex() if isinstance(v, (bytes, bytearray)) else v)
+                        for f, v in sub.items()},
+                "filename": name.decode("ascii", "replace") if isinstance(name, (bytes, bytearray)) else None,
+                "size_or_flags": sub.get(3),
+            })
+    top = {f: v for f, _w, v in pb_parse(payload)}
+    return {
+        "count": len(entries),
+        "filenames": [e["filename"] for e in entries if e["filename"]],
+        "entries": entries,
+        "storage_total": top.get(11) if not isinstance(top.get(11), (bytes, bytearray)) else None,
+    }
+
+
+# =============================================================================
+# CONTROL PLANE — dial switch (APK schema Notify.DialInfo)  [SCHEMA / INFERRED opcode]
+# =============================================================================
+# Wire opcode NOT captured on this unit (protocol-spec §E). Schema: Notify.DialInfo
+# {1:isSelected, 2:dialId, 3:dialColor, 4:align}; iOS-SDK analogue SET_Dial_Current=0xED
+# (different framing). Dial id ranges: 1-5000 built-in / 5001-25000 custom / 25001+ market.
+OP_DIAL_SET = 0x16  # [INFERRED] reuse the dial opcode with a set-shaped payload; confirm via pcap.
+
+
+def build_dial_switch(dial_id: int, *, color: int = 0, align: int = 0, seq: int = 0) -> bytes:
+    """[SCHEMA/INFERRED] Switch the active watch face by id (Notify.DialInfo).
+
+    Structurally faithful to the schema; the C1 opcode is a best guess (see OP_DIAL_SET) —
+    prefer ``--dry-run`` and confirm on a fresh capture before trusting on hardware.
+    """
+    info = (ProtobufWriter().varint(1, 1).varint(2, dial_id)
+            .varint(3, color).varint(4, align).to_bytes())
+    payload = ProtobufWriter().varint(1, 2).message(2, info).to_bytes()
+    return framing.build_command(OP_DIAL_SET, payload, flag=0, seq=seq)
+
+
+def parse_dial_info(payload: bytes) -> Dict[str, object]:
+    """[SCHEMA] Decode Notify.DialInfoData {1:status, 2:repeated DialInfo}."""
+    out: Dict[str, object] = {"infos": []}
+    for field, wire, val in pb_parse(payload):
+        if field == 1 and wire == 0:
+            out["status"] = val
+        elif field == 2 and wire == 2:
+            d = {f: v for f, _w, v in pb_parse(val)}
+            out["infos"].append({"selected": d.get(1), "dial_id": d.get(2),
+                                 "color": d.get(3), "align": d.get(4)})
+    return out
+
+
+# =============================================================================
+# CONTROL PLANE — workout / sport + GPS track  (APK schema)  [SCHEMA / INFERRED opcode]
+# =============================================================================
+# protocol-spec §E: no sport/workout/GPS frame was ever observed on this watch (C1, bulk,
+# or 0x0e history). Layouts are from the schema; opcodes are placeholders. Parsers are safe
+# (decode a given payload); request builders carry [INFERRED] opcodes.
+OP_SPORT = 0x1A       # [INFERRED] no capture; placeholder
+OP_GPS = 0x1B         # [INFERRED] no capture; placeholder
+
+SPORT_STATUS_START, SPORT_STATUS_PAUSE, SPORT_STATUS_RESUME, SPORT_STATUS_STOP = 1, 2, 3, 0
+
+
+def build_sport_control(sport_type: int, status: int, *, seq: int = 0) -> bytes:
+    """[SCHEMA/INFERRED] Start/pause/resume/stop a sport session (Notify.SportSyncData
+    {1:sportType, 2:sportStatus, ...}). Opcode INFERRED — dry-run only."""
+    payload = (ProtobufWriter().varint(1, sport_type).varint(2, status).to_bytes())
+    return framing.build_command(OP_SPORT, payload, flag=0, seq=seq)
+
+
+def parse_sport_sync(payload: bytes) -> Dict[str, object]:
+    """[SCHEMA] Notify.SportSyncData: {1:sportType, 2:sportStatus, ... 11:sportSeconds}."""
+    d = {f: v for f, _w, v in pb_parse(payload)}
+    return {"sport_type": d.get(1), "sport_status": d.get(2), "seconds": d.get(11), "raw": d}
+
+
+def parse_sport_history(payload: bytes) -> Dict[str, object]:
+    """[SCHEMA] Notify.SportHistory header: {2:sportLength, 3:currentSportId,
+    4:currentSportDataLength, 13:sportSeconds, ...}."""
+    d = {f: v for f, _w, v in pb_parse(payload)}
+    return {"sport_length": d.get(2), "current_id": d.get(3),
+            "data_length": d.get(4), "seconds": d.get(13), "raw": d}
+
+
+def parse_gps_sync(payload: bytes) -> Dict[str, object]:
+    """[SCHEMA] Notify.GpsSyncContent: {1:status, 2:repeated GpsSyncEle
+    (interval,height,lng,lat), 3:hasNext, 4:notValid}. lat/lng are scaled ints."""
+    out: Dict[str, object] = {"points": []}
+    for field, wire, val in pb_parse(payload):
+        if field == 1 and wire == 0:
+            out["status"] = val
+        elif field == 2 and wire == 2:
+            e = {f: v for f, _w, v in pb_parse(val)}
+            out["points"].append({"interval": e.get(1), "height": e.get(2),
+                                  "lng": e.get(3), "lat": e.get(4)})
+        elif field == 3 and wire == 0:
+            out["has_next"] = bool(val)
+        elif field == 4 and wire == 0:
+            out["not_valid"] = bool(val)
+    return out
+
+
+# =============================================================================
+# CONTROL PLANE — NFC (APK schema Notify.Nfc*)  [SCHEMA / INFERRED opcode]
+# =============================================================================
+OP_NFC = 0x1C  # [INFERRED] no capture; placeholder
+
+
+def build_nfc_list_request(*, card_type: int = 0, seq: int = 0) -> bytes:
+    """[SCHEMA/INFERRED] Request the NFC card list (Notify.NfcCardStatus {1:type,2:status}).
+    Opcode INFERRED — dry-run only."""
+    payload = ProtobufWriter().varint(1, card_type).varint(2, 0).to_bytes()
+    return framing.build_command(OP_NFC, payload, flag=0, seq=seq)
+
+
+def parse_nfc_card_info(payload: bytes) -> Dict[str, object]:
+    """[SCHEMA] Notify.NfcCardInfo {1:status, 2:type, 3:repeated NfcCard(cardType,cardName)}."""
+    out: Dict[str, object] = {"cards": []}
+    for field, wire, val in pb_parse(payload):
+        if field == 1 and wire == 0:
+            out["status"] = val
+        elif field == 2 and wire == 0:
+            out["type"] = val
+        elif field == 3 and wire == 2:
+            c = {f: v for f, _w, v in pb_parse(val)}
+            nm = c.get(2, b"")
+            out["cards"].append({
+                "card_type": c.get(1),
+                "card_name": nm.decode("utf-8", "replace") if isinstance(nm, (bytes, bytearray)) else nm,
+            })
+    return out
+
+
+# =============================================================================
+# CLI wiring — register(subparsers, client) + COMMANDS   (B5 auto-discovers register)
+# =============================================================================
+# name -> frame builder (single-frame commands only; bulk transfers are multi-frame plans).
+COMMANDS: Dict[str, object] = {
+    "dial-list": build_dial_list_request,
+    "dial-switch": build_dial_switch,
+    "sport-control": build_sport_control,
+    "nfc-list": build_nfc_list_request,
+}
+
+
+def _hexdump_plan(frames: List[bytes]) -> None:
+    print(f"bulk transfer plan: {len(frames)} frames "
+          f"(D3 query, D1 announce, {len(frames) - 3} x D2 data, D4 finalize)")
+    print(f"  D3 : {frames[0].hex()}")
+    print(f"  D1 : {frames[1].hex()}")
+    print(f"  D2#0: {frames[2].hex()[:48]}... ({len(frames[2])} B)")
+    print(f"  D4 : {frames[-1].hex()}   (crc16/xmodem of the file)")
+
+
+def register(subparsers, client=None) -> None:
+    """Add this group's subcommands. Every one supports ``--dry-run`` (print hex, no send).
+
+    Bulk/OTA transfers are exposed as *preview-only* plan printers — flashing is deferred and
+    recovery-gated (docs/firmware-dfu.md); the CLI never streams an image to a device.
+    """
+    async def _handler(args) -> int:
+        preview = getattr(args, "_files_preview", None)
+        if preview:
+            path = getattr(args, "image", None) or getattr(args, "path", None)
+            if not path or not os.path.isfile(path):
+                print(f"no such file: {path}")
+                return 1
+            data = open(path, "rb").read()
+            if preview == "ota":
+                _hexdump_plan(plan_ota(data))
+            else:
+                name = getattr(args, "name", None) or os.path.basename(path)
+                _hexdump_plan(plan_bulk_transfer(name, data))
+            print("(preview only — flashing is deferred/recovery-gated; nothing sent)")
+            return 0
+        builder = args._files_builder
+        kwargs = {"dial_id": args.dial_id} if builder is build_dial_switch else {}
+        frame = builder(**kwargs)
+        if getattr(args, "dry_run", False) or client is None:
+            print(frame.hex())
+            return 0
+        await client.send_raw(frame)
+        return 0
+
+    def _add(name, help_):
+        sp = subparsers.add_parser(name, help=help_)
+        sp.add_argument("--dry-run", action="store_true",
+                        help="print the hex frame(s), don't send")
+        sp.set_defaults(func=_handler, _files_builder=None, _files_preview=None)
+        return sp
+
+    _add("dial-list", "read the installed dial/resource list (0x16)").set_defaults(
+        _files_builder=build_dial_list_request)
+
+    sp = _add("dial-switch", "[inferred opcode] switch active watch face by id")
+    sp.add_argument("dial_id", type=int, help="dial id (1-5000 built-in / 5001+ custom)")
+    sp.set_defaults(_files_builder=build_dial_switch)
+
+    _add("nfc-list", "[inferred opcode] request the NFC card list").set_defaults(
+        _files_builder=build_nfc_list_request)
+
+    sp = _add("ota-preview", "PREVIEW ONLY: build the res.ota bulk-transfer plan for a file")
+    sp.add_argument("image", help="path to a FA-EE-EB-DE .ota image")
+    sp.set_defaults(_files_preview="ota")
+
+    sp = _add("send-file", "PREVIEW ONLY: build a generic/dial/AGPS bulk-transfer plan")
+    sp.add_argument("path", help="local file to transfer")
+    sp.add_argument("--name", help="on-watch filename (default = basename)")
+    sp.set_defaults(_files_preview="file")

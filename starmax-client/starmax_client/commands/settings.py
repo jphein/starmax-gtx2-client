@@ -404,6 +404,15 @@ PARSERS = {
     "event-reminders": parse_event_reminders,
 }
 
+# Offline smoke-test overrides (consumed by ``starmax_client.commands.invoke_builder`` / B5's gate)
+# for the builders that take a dataclass or list rather than trivially-synthesizable scalars.
+SMOKE_ARGS = {
+    "user-profile": {"p": UserProfile(height_cm=170, weight_kg=65.0, birth_year=1990)},
+    "alarm-set": {"alarms": [Alarm(index=0, hour=7, minute=0)]},
+    "event-reminders": {"events": [EventReminder(2026, 1, 1, 8, 0, "x")]},
+    "world-clock": {"city_ids": [1, 5]},
+}
+
 
 # --------------------------------------------------------------------------- CLI wiring
 def _mk_handler(build, opcode: int, *, expect_reply: bool = False):

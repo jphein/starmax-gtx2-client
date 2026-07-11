@@ -1,0 +1,365 @@
+"""Health command surface for the Starmax GTX2 (STANDALONE client, Track B / module B1).
+
+Covers the watch's full health domain: per-category detection **switches**, **history sync**,
+**realtime** measurement triggers, and **parsers** for every health reply — HR, SpO2, blood
+pressure, HRV, skin-temperature, respiration, blood-sugar/CGM, ECG, stress/pressure, MET/MAI,
+and female-health.
+
+Provenance / clean-room
+-----------------------
+This is the STANDALONE lane: builders/parsers are derived from the APK protobuf schema
+``docs/apk-protobuf-schema.md`` (package ``com.starmax.bluetoothsdk``, outer message ``Notify``)
+and, where a real frame exists, from the capture-verified ``docs/protocol-spec.md``. It is NOT
+clean-room and must never inform the Gadgetbridge PR.
+
+Each builder's docstring tags its confidence:
+  * ``[CAP]``   — byte-shape confirmed against a real capture frame (protocol-spec §5/§6).
+  * ``[SCHEMA]`` — payload built from the APK schema message; the **wire opcode is UNRESOLVED**
+                   (the feature never appeared in any capture, see gap-analysis §E). These frames
+                   are experimental — prefer ``--dry-run`` until validated on hardware.
+
+Reuses the shared core (``framing`` + ``protobuf``); it does not reimplement either.
+"""
+from __future__ import annotations
+
+import argparse
+from typing import Dict, List, Optional, Sequence
+
+from starmax_client import framing
+from starmax_client.protobuf import ProtobufWriter, parse as pb_parse
+
+# --------------------------------------------------------------------------- opcodes / flags
+OP_HEALTH = 0x0E          # [CAP] health opcode: flag=0 switches, flag=1 history (protocol-spec §5/§6)
+
+FLAG_SWITCH = 0x00        # 0x0e flag=0 — detection switches (protobuf)
+FLAG_HISTORY = 0x01       # 0x0e flag=1 — history/data sync (request protobuf, reply binary)
+
+# History sub-op (flag=1 request f1), protocol-spec §6.1
+SUBOP_DATA = 0            # read a data record
+SUBOP_STATUS = 1          # read config / status
+
+# Health categories on the 0x0e flag=1 channel (protocol-spec §6.3).
+CAT_ACTIVITY_HR = 0       # [CAP] HR + daily activity (steps/cal/dist + intraday HR)   RESOLVED
+CAT_METRIC_A = 1          # UNRESOLVED candidate (stress / skin-temp)
+CAT_SPO2 = 2              # [CAP] blood oxygen                                          RESOLVED
+CAT_UNUSED_3 = 3          # empty in every capture
+CAT_UNUSED_4 = 4          # empty in every capture
+CAT_SLEEP = 5             # [CAP] sleep                                                 RESOLVED
+CAT_METRIC_C = 7          # UNRESOLVED candidate (blood-pressure / temp)
+SWITCH_CATEGORIES = (0, 1, 2, 3, 4, 5, 7)  # the set the vendor app writes on connect (§4 step 16)
+
+# metric -> history category. RESOLVED from captures; others are candidates or genuinely unknown
+# (never triggered in any capture — see gap-analysis §E). Use build_history_sync(category=...) to
+# probe an unmapped metric.
+METRIC_CATEGORY: Dict[str, int] = {
+    "hr": CAT_ACTIVITY_HR,   # RESOLVED (§6.3)
+    "spo2": CAT_SPO2,        # RESOLVED (§6.3)
+    "sleep": CAT_SLEEP,      # RESOLVED (§6.3)
+    "stress": CAT_METRIC_A,  # CANDIDATE — cat 1 unconfirmed
+    "bp": CAT_METRIC_C,      # CANDIDATE — cat 7 unconfirmed; no BP reading ever captured
+}
+# Metrics whose wire category is unknown (schema message exists, never seen on the wire):
+UNMAPPED_METRICS = ("hrv", "temp", "respiration", "blood_sugar", "met", "mai", "ecg", "female_health")
+
+
+# =========================================================================== SWITCHES (0x0e f0)
+def build_health_switch_read(seq: int = 0) -> bytes:
+    """[CAP] Read the per-category health-detection switches. Schema: ``Notify.HealthOpen`` (reply).
+
+    Opcode 0x0e flag=0, payload ``f1=1`` (protocol-spec §5). Byte-exact vs pairing capture
+    (``c1 08 01 01 00 0e 0d 00 00 00 00 08 01``).
+    """
+    payload = ProtobufWriter().varint(1, 1).to_bytes()
+    return framing.build_command(OP_HEALTH, payload, flag=FLAG_SWITCH, seq=seq)
+
+
+def build_health_switch_write(categories: Sequence[int] = SWITCH_CATEGORIES,
+                              value: int = 0, seq: int = 0) -> bytes:
+    """[CAP] Write per-category health-detection switches. Schema: category-indexed switch write.
+
+    Opcode 0x0e flag=0, payload ``f1=2, f2=repeated{ f1=category, f2=value }`` (protocol-spec §5,
+    §4 step 16). The captured connect-time write uses ``value=0`` for categories
+    ``(0,1,2,3,4,5,7)`` — reproduced byte-exact with the defaults. NOTE: the on/off semantics of
+    ``f2`` are UNRESOLVED (the capture shows 0; the vendor may treat non-zero as "enable" — see
+    gap-analysis D8). Pass ``value=1`` to try enabling.
+    """
+    w = ProtobufWriter().varint(1, 2)
+    for cat in categories:
+        w.message(2, ProtobufWriter().varint(1, cat).varint(2, value))
+    return framing.build_command(OP_HEALTH, w.to_bytes(), flag=FLAG_SWITCH, seq=seq)
+
+
+# =========================================================================== HISTORY (0x0e f1)
+def build_history_sync(category: int, *, subop: int = SUBOP_DATA,
+                       offset: int = 0, seq: int = 0) -> bytes:
+    """[CAP] Request one history record. Schema: ``Notify.*History`` (reply is a BINARY record).
+
+    Opcode 0x0e flag=1, payload ``f1=subop, f2=category, f3=offset`` (protocol-spec §6.1).
+    ``subop`` 0=read-data, 1=read-status. Byte-exact vs pairing capture for cat 0 / cat 5.
+    The response is a fixed binary record (no CRC) — decode it with ``starmax_client.records``.
+    """
+    payload = (ProtobufWriter()
+               .varint(1, subop)
+               .varint(2, category)
+               .varint(3, offset)
+               .to_bytes())
+    return framing.build_command(OP_HEALTH, payload, flag=FLAG_HISTORY, seq=seq)
+
+
+def build_history_status(category: int, *, offset: int = 0, seq: int = 0) -> bytes:
+    """[CAP] Read-status variant of :func:`build_history_sync` (``subop=1``, protocol-spec §6.1)."""
+    return build_history_sync(category, subop=SUBOP_STATUS, offset=offset, seq=seq)
+
+
+# Per-metric convenience wrappers over the category channel.
+def build_hr_history(seq: int = 0, **kw) -> bytes:
+    """[CAP] HR / daily-activity history (category 0). Schema: ``Notify.HeartRateHistory``."""
+    return build_history_sync(CAT_ACTIVITY_HR, seq=seq, **kw)
+
+
+def build_spo2_history(seq: int = 0, **kw) -> bytes:
+    """[CAP] SpO2 history (category 2). Schema: ``Notify.BloodOxygenHistory``."""
+    return build_history_sync(CAT_SPO2, seq=seq, **kw)
+
+
+def build_sleep_history(seq: int = 0, **kw) -> bytes:
+    """[CAP] Sleep history (category 5). Schema: ``Notify.SleepHistory``."""
+    return build_history_sync(CAT_SLEEP, seq=seq, **kw)
+
+
+def build_metric_history(metric: str, seq: int = 0, **kw) -> bytes:
+    """History request for a named metric via :data:`METRIC_CATEGORY`.
+
+    ``[CAP]`` for hr/spo2/sleep; ``[SCHEMA]`` candidate for stress(cat1)/bp(cat7); raises for
+    metrics with no known wire category (use :func:`build_history_sync` with an explicit category
+    to probe them — see gap-analysis §E).
+    """
+    if metric not in METRIC_CATEGORY:
+        raise ValueError(
+            f"metric {metric!r} has no known history category "
+            f"(known: {sorted(METRIC_CATEGORY)}; unmapped: {list(UNMAPPED_METRICS)}). "
+            f"Use build_history_sync(category=N) to probe.")
+    return build_history_sync(METRIC_CATEGORY[metric], seq=seq, **kw)
+
+
+# =========================================================================== REALTIME [SCHEMA]
+# The realtime channel never appeared in any capture, so its WIRE OPCODE IS UNRESOLVED. The
+# payloads below faithfully build the APK schema messages; the frame is wrapped with `opcode`
+# (default OP_HEALTH as the best-guess health-domain opcode). Treat as experimental: prefer
+# --dry-run, or override `opcode=` once discovered from a fresh capture.
+def build_realtime_open(*, gsensor: bool = False, steps: bool = False, heart_rate: bool = False,
+                        blood_pressure: bool = False, blood_oxygen: bool = False, temp: bool = False,
+                        blood_sugar: bool = False, opcode: int = OP_HEALTH, seq: int = 0) -> bytes:
+    """[SCHEMA] Enable realtime streaming for the given metrics. Schema: ``Notify.RealTimeOpen``.
+
+    Fields (bool): ``f2=gsensor f3=steps f4=heartRate f5=bloodPressure f6=bloodOxygen f7=temp
+    f8=bloodSugar`` (``f1=status`` omitted on requests). ⚠ wire opcode UNRESOLVED — see module note.
+    """
+    payload = (ProtobufWriter()
+               .bool(2, gsensor).bool(3, steps).bool(4, heart_rate).bool(5, blood_pressure)
+               .bool(6, blood_oxygen).bool(7, temp).bool(8, blood_sugar)
+               .to_bytes())
+    return framing.build_command(opcode, payload, flag=FLAG_SWITCH, seq=seq)
+
+
+def build_realtime_measure(data_type: int, *, opcode: int = OP_HEALTH, seq: int = 0) -> bytes:
+    """[SCHEMA] One-shot realtime measurement trigger. Schema: ``Notify.RealTimeMeasure``.
+
+    Payload ``f1=dataType`` (the ``data`` result field f2 is reply-only). ⚠ wire opcode UNRESOLVED.
+    """
+    payload = ProtobufWriter().varint(1, data_type).to_bytes()
+    return framing.build_command(opcode, payload, flag=FLAG_SWITCH, seq=seq)
+
+
+# =========================================================================== PARSERS
+def _fields(payload: bytes) -> Dict[int, object]:
+    """First value per field number (health replies are non-repeated except the data arrays)."""
+    out: Dict[int, object] = {}
+    for f, _w, v in pb_parse(payload):
+        if f not in out:
+            out[f] = v
+    return out
+
+
+def _history_points(payload: bytes) -> List[Dict[str, int]]:
+    """Decode the repeated ``HistoryData{hour,minute,value}`` entries (field 7 or 8)."""
+    pts: List[Dict[str, int]] = []
+    for f, w, v in pb_parse(payload):
+        if f in (7, 8) and w == 2 and isinstance(v, (bytes, bytearray)):
+            sub = _fields(bytes(v))
+            if 1 in sub or 2 in sub or 3 in sub:
+                pts.append({"hour": sub.get(1, 0), "minute": sub.get(2, 0), "value": sub.get(3, 0)})
+    return pts
+
+
+def parse_history(payload: bytes) -> dict:
+    """Parse a protobuf history reply (shared shape of ``Notify.*History``, schema).
+
+    ``{status, interval, year, month, day, data_length, points:[{hour,minute,value}]}``. Applies to
+    HeartRate/BloodOxygen/Hrv/NightHrv/Pressure/Respiration/Temp/BloodSugar history (schema).
+    NOTE: the captured 0x0e flag=1 replies are BINARY records (use ``starmax_client.records``); this
+    parser is for the schema's protobuf history form.
+    """
+    d = _fields(payload)
+    return {
+        "status": d.get(1, 0), "interval": d.get(2, 0),
+        "year": d.get(3, 0), "month": d.get(4, 0), "day": d.get(5, 0),
+        "data_length": d.get(6, 0), "points": _history_points(payload),
+    }
+
+
+def parse_health_detail(payload: bytes) -> dict:
+    """[SCHEMA] Parse the live snapshot ``Notify.HealthDetail`` (22 fields)."""
+    d = _fields(payload)
+    keys = {1: "status", 2: "total_steps", 3: "total_heat", 4: "total_distance", 5: "total_sleep",
+            6: "total_deep_sleep", 7: "total_light_sleep", 8: "heart_rate", 9: "bp_fz", 10: "bp_ss",
+            11: "blood_oxygen", 12: "pressure", 13: "met", 14: "mai", 15: "temp", 16: "blood_sugar",
+            17: "is_wear", 18: "respiration_rate", 19: "shake_head", 20: "hrv", 21: "hrv_low",
+            22: "hrv_high"}
+    return {name: d.get(num, 0) for num, name in keys.items()}
+
+
+def parse_health_open(payload: bytes) -> dict:
+    """[SCHEMA] Parse the detection-switch state ``Notify.HealthOpen`` (bool per metric)."""
+    d = _fields(payload)
+    keys = {1: "status", 2: "heart_rate", 3: "blood_pressure", 4: "blood_oxygen", 5: "pressure",
+            6: "temp", 7: "blood_sugar", 8: "respiration_rate", 9: "data_length", 10: "hrv_rmssd"}
+    return {name: d.get(num, 0) for num, name in keys.items()}
+
+
+def parse_realtime_data(payload: bytes) -> dict:
+    """[SCHEMA] Parse a streamed ``Notify.RealTimeData`` sample."""
+    d = _fields(payload)
+    keys = {2: "steps", 3: "calories", 4: "distance", 5: "heart_rate", 6: "bp_ss", 7: "bp_fz",
+            8: "blood_oxygen", 9: "temp", 10: "blood_sugar"}
+    out = {name: d.get(num, 0) for num, name in keys.items()}
+    out["gsensors"] = [
+        {"x": s.get(1, 0), "y": s.get(2, 0), "z": s.get(3, 0)}
+        for v in (val for f, w, val in pb_parse(payload) if f == 1 and w == 2)
+        for s in [_fields(bytes(v))]
+    ]
+    return out
+
+
+def parse_health_measure(payload: bytes) -> dict:
+    """[SCHEMA] Parse ``Notify.HealthMeasureData``/``RealTimeMeasure`` (status/type + packed data)."""
+    d = _fields(payload)
+    return {"status": d.get(1, 0), "type": d.get(2, d.get(1, 0)),
+            "data": d.get(3, d.get(2, b""))}
+
+
+def parse_female_health(payload: bytes) -> dict:
+    """[SCHEMA] Parse ``Notify.FemaleHealthData`` (cycle config)."""
+    d = _fields(payload)
+    keys = {1: "status", 2: "number_of_days", 3: "cycle_days", 4: "year", 5: "month", 6: "day",
+            7: "reminder_on"}
+    return {name: d.get(num, 0) for num, name in keys.items()}
+
+
+def parse_ecg(payload: bytes) -> dict:
+    """[SCHEMA] Parse ``Notify.EcgSyncContent`` header (ECG sample array left as packed bytes)."""
+    d = _fields(payload)
+    return {"status": d.get(1, 0), "history_count": d.get(2, 0), "current_index": d.get(3, 0),
+            "data_length": d.get(4, 0), "current_time": d.get(5, 0), "avg_heart_rate": d.get(6, 0),
+            "test_result": d.get(8, 0), "has_next": bool(d.get(10, 0)),
+            "not_valid": bool(d.get(11, 0)), "progress": d.get(12, 0)}
+
+
+# =========================================================================== registry
+# name -> builder callable. Pure (no I/O); consumed by the CLI and B5's smoke test.
+COMMANDS = {
+    "health-switch-read": build_health_switch_read,
+    "health-switch-write": build_health_switch_write,
+    "history-sync": build_history_sync,
+    "history-status": build_history_status,
+    "hr-history": build_hr_history,
+    "spo2-history": build_spo2_history,
+    "sleep-history": build_sleep_history,
+    "realtime-open": build_realtime_open,
+    "realtime-measure": build_realtime_measure,
+}
+
+PARSERS = {
+    "history": parse_history, "health-detail": parse_health_detail,
+    "health-open": parse_health_open, "realtime-data": parse_realtime_data,
+    "health-measure": parse_health_measure, "female-health": parse_female_health, "ecg": parse_ecg,
+}
+
+GROUP = "health"
+
+
+# --------------------------------------------------------------------------- CLI wiring
+def register(subparsers, client=None) -> None:
+    """Add the health subcommands to ``subparsers``. B5 auto-discovers this.
+
+    ``client`` is a connected ``StarmaxClient``-like object (``next_seq``/``request``/``send_raw``);
+    it may be ``None`` at registration time (handlers read it from ``args._client`` if the CLI sets
+    it later). Every subcommand supports ``--dry-run`` (print the hex frame, don't transmit).
+    """
+    def _add(name: str, help_: str) -> argparse.ArgumentParser:
+        sp = subparsers.add_parser(name, help=help_)
+        sp.add_argument("--dry-run", action="store_true", help="print the hex frame, don't send")
+        sp.add_argument("--seq", type=lambda s: int(s, 0), default=0, help="frame seq (default 0)")
+        sp.set_defaults(_client=client)
+        return sp
+
+    sp = _add("health-switch-read", "read per-category health-detection switches [CAP]")
+    sp.set_defaults(func=_mk_handler(lambda a: build_health_switch_read(seq=a.seq),
+                                     OP_HEALTH, expect_reply=True))
+
+    sp = _add("health-switch-write", "write per-category health-detection switches [CAP]")
+    sp.add_argument("--value", type=int, default=0, help="switch value (0=capture default, 1=enable)")
+    sp.add_argument("--categories", default="0,1,2,3,4,5,7", help="comma list of categories")
+    sp.set_defaults(func=_mk_handler(
+        lambda a: build_health_switch_write(
+            [int(x) for x in a.categories.split(",") if x != ""], value=a.value, seq=a.seq),
+        OP_HEALTH))
+
+    sp = _add("history-sync", "request one history record by category [CAP]")
+    sp.add_argument("category", type=int, help="health category (0=HR,2=SpO2,5=sleep; 1/7 candidate)")
+    sp.add_argument("--status", action="store_true", help="read-status (subop 1) instead of data")
+    sp.add_argument("--offset", type=int, default=0)
+    sp.set_defaults(func=_mk_handler(
+        lambda a: build_history_sync(a.category, subop=(SUBOP_STATUS if a.status else SUBOP_DATA),
+                                     offset=a.offset, seq=a.seq),
+        OP_HEALTH))
+
+    for metric, builder in (("hr", build_hr_history), ("spo2", build_spo2_history),
+                            ("sleep", build_sleep_history)):
+        sp = _add(f"{metric}-history", f"{metric} history sync [CAP]")
+        sp.set_defaults(func=_mk_handler(lambda a, b=builder: b(seq=a.seq), OP_HEALTH))
+
+    sp = _add("realtime-open", "enable realtime streaming (SCHEMA-derived, opcode UNRESOLVED)")
+    for m in ("heart-rate", "blood-oxygen", "blood-pressure", "temp", "steps", "gsensor", "blood-sugar"):
+        sp.add_argument(f"--{m}", action="store_true")
+    sp.set_defaults(func=_mk_handler(
+        lambda a: build_realtime_open(
+            heart_rate=a.heart_rate, blood_oxygen=a.blood_oxygen, blood_pressure=a.blood_pressure,
+            temp=a.temp, steps=a.steps, gsensor=a.gsensor, blood_sugar=a.blood_sugar, seq=a.seq),
+        OP_HEALTH))
+
+    sp = _add("realtime-measure", "one-shot realtime measure (SCHEMA-derived, opcode UNRESOLVED)")
+    sp.add_argument("data_type", type=int, help="metric data-type id")
+    sp.set_defaults(func=_mk_handler(lambda a: build_realtime_measure(a.data_type, seq=a.seq),
+                                     OP_HEALTH))
+
+
+def _mk_handler(build, opcode: int, *, expect_reply: bool = False):
+    """Wrap a frame-builder into an async CLI handler honouring ``--dry-run``."""
+    async def handler(args) -> int:
+        frame = build(args)
+        if getattr(args, "dry_run", False):
+            print(frame.hex())
+            return 0
+        client = getattr(args, "_client", None)
+        if client is None:
+            print("no client connected; re-run with --dry-run to preview the frame")
+            return 2
+        if expect_reply:
+            reply = await client.request(frame, opcode, timeout=5.0)
+            print(reply.payload.hex() if reply is not None else "(no reply)")
+        else:
+            await client.send_raw(frame)
+            print(f"sent 0x{opcode:02x} ({len(frame)} bytes)")
+        return 0
+    return handler
