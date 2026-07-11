@@ -149,3 +149,47 @@ def test_build_metric_history_rejects_unmapped():
     with pytest.raises(ValueError):
         health.build_metric_history("hrv")
     assert health.build_metric_history("hr", seq=0x0a).hex() == HIST_CAT0_SEQ0A
+
+
+# ---------------------------------------------------------------- config commands [SCHEMA]
+def test_hr_config_roundtrip():
+    fr = framing.parse_frame(
+        health.build_hr_config(start_hour=6, end_hour=22, period=15, alarm_threshold=120, seq=1),
+        direction=framing.DIR_APP_TO_WATCH)
+    d = health.parse_hr_config(fr.payload)
+    assert d["start_hour"] == 6 and d["end_hour"] == 22
+    assert d["period"] == 15 and d["alarm_threshold"] == 120
+
+
+def test_health_interval_roundtrip():
+    fr = framing.parse_frame(
+        health.build_health_interval(metric_type=2, measure_interval=30, store_interval=5, seq=1),
+        direction=framing.DIR_APP_TO_WATCH)
+    d = health.parse_health_interval(fr.payload)
+    assert d == {"type": 2, "measure_interval": 30, "store_interval": 5}
+
+
+def test_female_health_roundtrip():
+    fr = framing.parse_frame(
+        health.build_female_health(number_of_days=5, cycle_days=28, year=2026, month=7, day=11,
+                                   reminder_on=True, seq=1),
+        direction=framing.DIR_APP_TO_WATCH)
+    d = health.parse_female_health(fr.payload)
+    assert d["number_of_days"] == 5 and d["cycle_days"] == 28
+    assert d["year"] == 2026 and d["reminder_on"] == 1
+
+
+def test_parse_customized_hr():
+    from starmax_client.protobuf import ProtobufWriter
+    payload = ProtobufWriter().varint(1, 0).varint(2, 1).varint(3, 68).to_bytes()
+    assert health.parse_customized_hr(payload)["heart_rate"] == 68
+
+
+def test_every_command_builds_valid_c1_frame():
+    """Mirror B5's dry-run gate: every COMMANDS builder yields a valid C1 frame (SMOKE_ARGS
+    fills required params)."""
+    for name, fn in health.COMMANDS.items():
+        frame = fn(**health.SMOKE_ARGS.get(name, {}))
+        assert frame[0] == framing.SOF, name
+        # parseable as an app->watch frame
+        framing.parse_frame(frame, direction=framing.DIR_APP_TO_WATCH)

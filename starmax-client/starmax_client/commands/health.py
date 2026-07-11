@@ -171,6 +171,52 @@ def build_realtime_measure(data_type: int, *, opcode: int = OP_HEALTH, seq: int 
     return framing.build_command(opcode, payload, flag=FLAG_SWITCH, seq=seq)
 
 
+# =========================================================================== CONFIG [SCHEMA]
+# Per-metric monitoring config. These map to distinct SDK commands (e.g. HR-interval config is
+# SDK 0x31 REV_Interval_HR) but their GTX2 WIRE opcode was never captured — UNRESOLVED, flagged
+# like the realtime block. Payloads are faithful to the schema; prefer --dry-run.
+def build_hr_config(*, start_hour: int = 0, start_minute: int = 0, end_hour: int = 23,
+                    end_minute: int = 59, period: int = 10, alarm_threshold: int = 0,
+                    oxygen_period: int = 0, opcode: int = OP_HEALTH, seq: int = 0) -> bytes:
+    """[SCHEMA] Continuous HR-monitoring config. Schema: ``Notify.HeartRate``.
+
+    ``f2..f8 = startHour, startMinute, endHour, endMinute, period(min), alarmThreshold(bpm,
+    0=off), oxygenPeriod`` (``f1=status`` reply-only). ⚠ wire opcode UNRESOLVED (SDK 0x31).
+    """
+    payload = (ProtobufWriter()
+               .varint(2, start_hour).varint(3, start_minute).varint(4, end_hour)
+               .varint(5, end_minute).varint(6, period).varint(7, alarm_threshold)
+               .varint(8, oxygen_period)
+               .to_bytes())
+    return framing.build_command(opcode, payload, flag=FLAG_SWITCH, seq=seq)
+
+
+def build_health_interval(*, metric_type: int, measure_interval: int, store_interval: int = 0,
+                          opcode: int = OP_HEALTH, seq: int = 0) -> bytes:
+    """[SCHEMA] Auto-measure interval for a metric. Schema: ``Notify.HealthInterval``.
+
+    ``f1=type f2=measureInterval(min) f3=storeInterval``. ⚠ wire opcode UNRESOLVED.
+    """
+    payload = (ProtobufWriter()
+               .varint(1, metric_type).varint(2, measure_interval).varint(3, store_interval)
+               .to_bytes())
+    return framing.build_command(opcode, payload, flag=FLAG_SWITCH, seq=seq)
+
+
+def build_female_health(*, number_of_days: int, cycle_days: int, year: int, month: int, day: int,
+                        reminder_on: bool = False, opcode: int = OP_HEALTH, seq: int = 0) -> bytes:
+    """[SCHEMA] Set the menstrual-cycle config. Schema: ``Notify.FemaleHealthData``.
+
+    ``f2..f7 = numberOfDays, cycleDays, year, month, day, reminderOnOff`` (``f1=status``
+    reply-only). ⚠ wire opcode UNRESOLVED. Pair with :func:`parse_female_health`.
+    """
+    payload = (ProtobufWriter()
+               .varint(2, number_of_days).varint(3, cycle_days).varint(4, year)
+               .varint(5, month).varint(6, day).bool(7, reminder_on)
+               .to_bytes())
+    return framing.build_command(opcode, payload, flag=FLAG_SWITCH, seq=seq)
+
+
 # =========================================================================== PARSERS
 def _fields(payload: bytes) -> Dict[int, object]:
     """First value per field number (health replies are non-repeated except the data arrays)."""
@@ -265,6 +311,26 @@ def parse_ecg(payload: bytes) -> dict:
             "not_valid": bool(d.get(11, 0)), "progress": d.get(12, 0)}
 
 
+def parse_hr_config(payload: bytes) -> dict:
+    """[SCHEMA] Parse an HR-config reply ``Notify.HeartRate``."""
+    d = _fields(payload)
+    keys = {1: "status", 2: "start_hour", 3: "start_minute", 4: "end_hour", 5: "end_minute",
+            6: "period", 7: "alarm_threshold", 8: "oxygen_period"}
+    return {name: d.get(num, 0) for num, name in keys.items()}
+
+
+def parse_health_interval(payload: bytes) -> dict:
+    """[SCHEMA] Parse ``Notify.HealthInterval`` (type / measure / store interval)."""
+    d = _fields(payload)
+    return {"type": d.get(1, 0), "measure_interval": d.get(2, 0), "store_interval": d.get(3, 0)}
+
+
+def parse_customized_hr(payload: bytes) -> dict:
+    """[SCHEMA] Parse ``Notify.CustomizedHeartRateData`` (one-shot HR result)."""
+    d = _fields(payload)
+    return {"status": d.get(1, 0), "return_status": d.get(2, 0), "heart_rate": d.get(3, 0)}
+
+
 # =========================================================================== registry
 # name -> builder callable. Pure (no I/O); consumed by the CLI and B5's smoke test.
 COMMANDS = {
@@ -277,12 +343,25 @@ COMMANDS = {
     "sleep-history": build_sleep_history,
     "realtime-open": build_realtime_open,
     "realtime-measure": build_realtime_measure,
+    "hr-config": build_hr_config,
+    "health-interval": build_health_interval,
+    "female-health-set": build_female_health,
 }
 
 PARSERS = {
     "history": parse_history, "health-detail": parse_health_detail,
     "health-open": parse_health_open, "realtime-data": parse_realtime_data,
     "health-measure": parse_health_measure, "female-health": parse_female_health, "ecg": parse_ecg,
+    "hr-config": parse_hr_config, "health-interval": parse_health_interval,
+    "customized-hr": parse_customized_hr,
+}
+
+# Sample args so B5's dry-run smoke gate can exercise builders with required params.
+SMOKE_ARGS = {
+    "history-sync": {"category": 0}, "history-status": {"category": 0},
+    "realtime-measure": {"data_type": 0},
+    "health-interval": {"metric_type": 0, "measure_interval": 5},
+    "female-health-set": {"number_of_days": 5, "cycle_days": 28, "year": 2026, "month": 7, "day": 11},
 }
 
 GROUP = "health"
@@ -342,6 +421,35 @@ def register(subparsers, client=None) -> None:
     sp.add_argument("data_type", type=int, help="metric data-type id")
     sp.set_defaults(func=_mk_handler(lambda a: build_realtime_measure(a.data_type, seq=a.seq),
                                      OP_HEALTH))
+
+    sp = _add("hr-config", "HR monitoring window/interval/alarm (SCHEMA-derived, opcode UNRESOLVED)")
+    sp.add_argument("--start-hour", type=int, default=0)
+    sp.add_argument("--end-hour", type=int, default=23)
+    sp.add_argument("--period", type=int, default=10, help="measure period, minutes")
+    sp.add_argument("--alarm-threshold", type=int, default=0, help="high-HR alarm bpm (0=off)")
+    sp.set_defaults(func=_mk_handler(
+        lambda a: build_hr_config(start_hour=a.start_hour, end_hour=a.end_hour, period=a.period,
+                                  alarm_threshold=a.alarm_threshold, seq=a.seq), OP_HEALTH))
+
+    sp = _add("health-interval", "per-metric auto-measure interval (SCHEMA-derived, opcode UNRESOLVED)")
+    sp.add_argument("metric_type", type=int, help="metric type id")
+    sp.add_argument("--measure-interval", type=int, default=5, help="minutes")
+    sp.add_argument("--store-interval", type=int, default=0)
+    sp.set_defaults(func=_mk_handler(
+        lambda a: build_health_interval(metric_type=a.metric_type, measure_interval=a.measure_interval,
+                                        store_interval=a.store_interval, seq=a.seq), OP_HEALTH))
+
+    sp = _add("female-health-set", "set menstrual-cycle config (SCHEMA-derived, opcode UNRESOLVED)")
+    sp.add_argument("--days", type=int, required=True, help="period length, days")
+    sp.add_argument("--cycle", type=int, required=True, help="cycle length, days")
+    sp.add_argument("--year", type=int, required=True)
+    sp.add_argument("--month", type=int, required=True)
+    sp.add_argument("--day", type=int, required=True)
+    sp.add_argument("--reminder", action="store_true")
+    sp.set_defaults(func=_mk_handler(
+        lambda a: build_female_health(number_of_days=a.days, cycle_days=a.cycle, year=a.year,
+                                      month=a.month, day=a.day, reminder_on=a.reminder, seq=a.seq),
+        OP_HEALTH))
 
 
 def _mk_handler(build, opcode: int, *, expect_reply: bool = False):
