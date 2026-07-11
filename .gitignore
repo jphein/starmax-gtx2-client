@@ -27,3 +27,6 @@ __pycache__/
 
 # Agent working files / reproducible decoders (outputs promoted to docs/)
 /scratch/
+
+# Standalone Python client venv (bleak)
+/starmax-client/venv/

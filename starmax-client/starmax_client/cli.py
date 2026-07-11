@@ -1,0 +1,224 @@
+"""Command-line interface: python -m starmax_client <subcommand>.
+
+Subcommands: scan, pair, set-time, notify, find, sync-health.
+
+All live subcommands (everything except ``scan``) connect, run the bind handshake, then
+perform the action. Bind is accountless on the BLE channel (see README "Bind / auth").
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import datetime as _dt
+import logging
+import sys
+from typing import Optional
+
+from . import commands as C
+from . import protobuf as pb
+from .framing import Frame
+from .records import parse_health_record_header
+from .transport import DEFAULT_NAME_PREFIX, StarmaxClient, scan
+
+
+# --------------------------------------------------------------------------- helpers
+async def _resolve_address(args) -> Optional[str]:
+    if args.address:
+        return args.address
+    print(f"No --address given; scanning for {DEFAULT_NAME_PREFIX}* ...", file=sys.stderr)
+    found = await scan(timeout=args.scan_timeout)
+    if not found:
+        print("No GTX2 watch found. Is it advertising / in range?", file=sys.stderr)
+        return None
+    name, address, rssi = found[0]
+    print(f"Using {name} [{address}] rssi={rssi}", file=sys.stderr)
+    return address
+
+
+def _describe_bind(fr: Frame) -> None:
+    """Print the useful fields of the 0x01 bind descriptor (§3.1)."""
+    fields = {f: v for f, _w, v in pb.parse(fr.payload)}
+    print("Bound. Device descriptor:")
+    if 18 in fields and isinstance(fields[18], (bytes, bytearray)):
+        try:
+            print(f"  chipset/module : {fields[18].decode('utf-8', 'replace')}")
+        except Exception:
+            pass
+    if 11 in fields and isinstance(fields[11], (bytes, bytearray)):
+        fw = {f: v for f, _w, v in pb.parse(fields[11])}
+        if 1 in fw:
+            print(f"  firmware build : {fw[1]}")
+    if 19 in fields and isinstance(fields[19], (bytes, bytearray)):
+        scr = {f: v for f, _w, v in pb.parse(fields[19])}
+        if 1 in scr and 2 in scr:
+            print(f"  screen         : {scr[1]} x {scr[2]}")
+    if 9 in fields and isinstance(fields[9], (bytes, bytearray)):
+        print(f"  device MAC     : {fields[9].hex(':')}")
+
+
+async def _connect_and_bind(address: str) -> Optional[StarmaxClient]:
+    client = StarmaxClient(address)
+    await client.connect()
+    fr = await client.request(C.build_bind(seq=client.next_seq()), C.OP_BIND, timeout=8.0)
+    if fr is None:
+        print("Bind handshake got no reply (watch may need re-pairing at the OS level).",
+              file=sys.stderr)
+    else:
+        _describe_bind(fr)
+    return client
+
+
+# --------------------------------------------------------------------------- subcommands
+async def cmd_scan(args) -> int:
+    found = await scan(timeout=args.scan_timeout, name_prefix=args.prefix)
+    if not found:
+        print("No matching devices found.")
+        return 1
+    print(f"{'NAME':<20} {'ADDRESS':<20} RSSI")
+    for name, address, rssi in found:
+        print(f"{name:<20} {address:<20} {rssi if rssi is not None else '?'}")
+    return 0
+
+
+async def cmd_pair(args) -> int:
+    address = await _resolve_address(args)
+    if not address:
+        return 1
+    client = await _connect_and_bind(address)
+    await client.disconnect()
+    return 0
+
+
+async def cmd_set_time(args) -> int:
+    address = await _resolve_address(args)
+    if not address:
+        return 1
+    client = await _connect_and_bind(address)
+    when = _dt.datetime.now().astimezone()  # local, timezone-aware
+    ack = await client.request(C.build_set_time(when, seq=client.next_seq()),
+                               C.OP_SET_TIME, timeout=5.0)
+    print(f"Set time to {when.isoformat()} -- {'acked' if ack else 'no ack (may still apply)'}")
+    await client.disconnect()
+    return 0
+
+
+async def cmd_notify(args) -> int:
+    address = await _resolve_address(args)
+    if not address:
+        return 1
+    client = await _connect_and_bind(address)
+    if args.summary:
+        frame = C.build_notification_summary(args.title, seq=client.next_seq())
+    else:
+        frame = C.build_notification_detailed(args.title, args.body or "",
+                                              seq=client.next_seq())
+    await client.send_raw(frame)
+    await asyncio.sleep(0.5)  # let the write flush before disconnecting
+    print(f"Pushed notification: {args.title!r}"
+          + (f" / {args.body!r}" if args.body else ""))
+    await client.disconnect()
+    return 0
+
+
+async def cmd_find(args) -> int:
+    address = await _resolve_address(args)
+    if not address:
+        return 1
+    client = await _connect_and_bind(address)
+    if args.stop:
+        await client.send_raw(C.build_find_device(False, seq=client.next_seq()))
+        print("Sent stop-buzz.")
+    else:
+        await client.send_raw(C.build_find_device(True, seq=client.next_seq()))
+        print(f"Buzzing watch for {args.duration}s ...")
+        await asyncio.sleep(args.duration)
+        await client.send_raw(C.build_find_device(False, seq=client.next_seq()))
+        print("Stopped.")
+    await client.disconnect()
+    return 0
+
+
+async def cmd_sync_health(args) -> int:
+    address = await _resolve_address(args)
+    if not address:
+        return 1
+    client = await _connect_and_bind(address)
+    cats = [args.category] if args.category is not None else list(C.SYNC_CATEGORIES)
+    labels = {0: "activity/HR", 1: "metric-A(?)", 2: "SpO2", 3: "(unused)",
+              4: "(unused)", 5: "sleep", 7: "metric-C(?)"}
+    print(f"{'CAT':<4} {'LABEL':<14} {'DATE':<12} {'BYTES':<6} PRESENT")
+    for cat in cats:
+        fr = await client.request(C.build_health_sync(cat, seq=client.next_seq()),
+                                  C.OP_HEALTH_SYNC, timeout=5.0)
+        if fr is None:
+            print(f"{cat:<4} {labels.get(cat, '?'):<14} {'-':<12} {'-':<6} no-reply")
+            continue
+        h = parse_health_record_header(fr.payload)
+        date = (f"{h.year:04d}-{h.month:02d}-{h.day:02d}"
+                if h.year else "-")
+        print(f"{cat:<4} {labels.get(cat, '?'):<14} {date:<12} {h.length:<6} {h.present}")
+        if args.raw:
+            # Biometric bytes: only dumped on explicit --raw (privacy).
+            print(f"      raw: {fr.payload.hex()}")
+    await client.disconnect()
+    return 0
+
+
+# --------------------------------------------------------------------------- argparse
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="python -m starmax_client",
+                                description="Standalone BLE client for the Starmax GTX2.")
+    p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
+    p.add_argument("--address", help="watch BLE address (skip scan)")
+    p.add_argument("--scan-timeout", type=float, default=8.0, help="scan seconds (default 8)")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    sp = sub.add_parser("scan", help="scan for advertising watches")
+    sp.add_argument("--prefix", default=DEFAULT_NAME_PREFIX,
+                    help=f"name prefix filter (default {DEFAULT_NAME_PREFIX}; '' = all)")
+    sp.set_defaults(func=cmd_scan)
+
+    sp = sub.add_parser("pair", help="connect + bind handshake, print device descriptor")
+    sp.set_defaults(func=cmd_pair)
+
+    sp = sub.add_parser("set-time", help="set the watch clock to now (local tz)")
+    sp.set_defaults(func=cmd_set_time)
+
+    sp = sub.add_parser("notify", help="push a notification")
+    sp.add_argument("title", help="notification title / text")
+    sp.add_argument("--body", help="notification body (0x11 detailed only)")
+    sp.add_argument("--summary", action="store_true",
+                    help="send as 0x13 summary line instead of 0x11 detailed")
+    sp.set_defaults(func=cmd_notify)
+
+    sp = sub.add_parser("find", help="ring/buzz the watch")
+    sp.add_argument("--duration", type=float, default=5.0, help="buzz seconds (default 5)")
+    sp.add_argument("--stop", action="store_true", help="just send stop-buzz")
+    sp.set_defaults(func=cmd_find)
+
+    sp = sub.add_parser("sync-health", help="pull health/history records (dates + sizes)")
+    sp.add_argument("--category", type=int, choices=C.SYNC_CATEGORIES,
+                    help="single category (default: all)")
+    sp.add_argument("--raw", action="store_true",
+                    help="also hex-dump raw record bytes (may include biometrics)")
+    sp.set_defaults(func=cmd_sync_health)
+    return p
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(levelname)s %(name)s: %(message)s")
+    try:
+        return asyncio.run(args.func(args))
+    except KeyboardInterrupt:
+        return 130
+    except Exception as e:  # noqa: BLE001 - surface a clean message, full trace under -v
+        if args.verbose:
+            raise
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,26 @@
+[project]
+name = "starmax-client"
+version = "0.1.0"
+description = "Standalone BLE client for the Starmax GTX2 (Runmefit) smartwatch"
+requires-python = ">=3.10"
+dependencies = ["bleak>=0.22"]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.scripts]
+starmax-client = "starmax_client.cli:main"
+
+[tool.pytest.ini_options]
+# Put the project root on sys.path so `import starmax_client` and `import tests` both work
+# without an install. The whole test suite is offline (no BLE, no bleak import).
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-q"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["starmax_client"]

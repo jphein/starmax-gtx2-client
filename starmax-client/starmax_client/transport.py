@@ -1,0 +1,159 @@
+"""Nordic UART Service (NUS) transport for the GTX2, built on bleak.
+
+    Service : 6E400001-B5A3-F393-E0A9-E50E24DCCA9D
+    Write   : 6E400002-...  (app->watch, Write Without Response)
+    Notify  : 6E400003-...  (watch->app, Handle Value Notification)
+
+Everything here is async. The codec (framing/commands) is transport-independent and fully
+unit-tested offline; this module only moves bytes over BLE and reassembles inbound frames.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Callable, List, Optional, Tuple
+
+from . import framing
+from .framing import Frame
+
+log = logging.getLogger("starmax_client.transport")
+
+NUS_SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9d"
+NUS_WRITE = "6e400002-b5a3-f393-e0a9-e50e24dcca9d"   # app -> watch
+NUS_NOTIFY = "6e400003-b5a3-f393-e0a9-e50e24dcca9d"  # watch -> app
+
+DEFAULT_NAME_PREFIX = "GTX2"
+
+
+class SeqCounter:
+    """8-bit sequence counter for outbound frames (wraps 1..255, skips 0)."""
+
+    def __init__(self, start: int = 1) -> None:
+        self._n = start & 0xFF
+
+    def next(self) -> int:
+        n = self._n
+        self._n = (self._n + 1) & 0xFF
+        if self._n == 0:
+            self._n = 1
+        return n
+
+
+async def scan(timeout: float = 8.0, name_prefix: str = DEFAULT_NAME_PREFIX
+               ) -> List[Tuple[str, str, Optional[int]]]:
+    """Scan for advertising watches. Returns [(name, address, rssi), ...].
+
+    Matches any advertised name starting with ``name_prefix`` (default ``GTX2``). Pass
+    ``name_prefix=""`` to list every device.
+    """
+    from bleak import BleakScanner
+
+    found = await BleakScanner.discover(timeout=timeout, return_adv=True)
+    results: List[Tuple[str, str, Optional[int]]] = []
+    for address, (device, adv) in found.items():
+        name = adv.local_name or device.name or ""
+        if name_prefix and not name.startswith(name_prefix):
+            continue
+        results.append((name, address, getattr(adv, "rssi", None)))
+    results.sort(key=lambda r: (r[2] is None, -(r[2] or 0)))
+    return results
+
+
+class StarmaxClient:
+    """Async BLE session with a GTX2 watch.
+
+    Use as an async context manager::
+
+        async with StarmaxClient(address) as w:
+            await w.bind()
+            await w.set_time()
+    """
+
+    def __init__(self, address: str, *, name_prefix: str = DEFAULT_NAME_PREFIX,
+                 connect_timeout: float = 20.0) -> None:
+        self.address = address
+        self.name_prefix = name_prefix
+        self.connect_timeout = connect_timeout
+        self._client = None
+        self._seq = SeqCounter()
+        self._reasm = framing.Reassembler(direction=framing.DIR_WATCH_TO_APP)
+        self._listeners: List[Callable[[Frame], None]] = []
+        self._inbox: "asyncio.Queue[Frame]" = asyncio.Queue()
+        self._mtu_payload = 20  # conservative until connected
+
+    # ---------------------------------------------------------------- lifecycle
+    async def __aenter__(self) -> "StarmaxClient":
+        await self.connect()
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        await self.disconnect()
+
+    async def connect(self) -> None:
+        from bleak import BleakClient
+
+        self._client = BleakClient(self.address, timeout=self.connect_timeout)
+        await self._client.connect()
+        # ATT MTU minus the 3-byte ATT write header = usable payload per PDU.
+        mtu = getattr(self._client, "mtu_size", 23) or 23
+        self._mtu_payload = max(20, mtu - 3)
+        await self._client.start_notify(NUS_NOTIFY, self._on_notify)
+        log.info("connected to %s (mtu=%d, pdu payload=%d)", self.address, mtu, self._mtu_payload)
+
+    async def disconnect(self) -> None:
+        if self._client is not None:
+            try:
+                await self._client.stop_notify(NUS_NOTIFY)
+            except Exception:
+                pass
+            await self._client.disconnect()
+            self._client = None
+
+    # ---------------------------------------------------------------- inbound
+    def _on_notify(self, _char, data: bytearray) -> None:
+        try:
+            frames = self._reasm.feed(bytes(data))
+        except framing.FrameError as e:
+            log.warning("dropping malformed notification: %s (%s)", e, bytes(data).hex())
+            return
+        for fr in frames:
+            log.debug("recv op=0x%02x flag=%d crc_ok=%s len=%d",
+                      fr.opcode, fr.flag, fr.crc_ok, len(fr.payload))
+            self._inbox.put_nowait(fr)
+            for cb in self._listeners:
+                cb(fr)
+
+    def add_listener(self, cb: Callable[[Frame], None]) -> None:
+        """Register a callback invoked for every fully-reassembled inbound frame."""
+        self._listeners.append(cb)
+
+    # ---------------------------------------------------------------- outbound
+    def next_seq(self) -> int:
+        return self._seq.next()
+
+    async def send_raw(self, frame: bytes) -> None:
+        """Write a pre-built frame, fragmenting into 0xC1/0xC3 PDUs if it exceeds the MTU."""
+        if self._client is None:
+            raise RuntimeError("not connected")
+        for pdu in framing.frame_to_pdus(frame, self._mtu_payload):
+            await self._client.write_gatt_char(NUS_WRITE, pdu, response=False)
+
+    async def request(self, frame: bytes, expect_opcode: int, *, timeout: float = 5.0
+                      ) -> Optional[Frame]:
+        """Send ``frame`` and wait for the next inbound frame with ``expect_opcode``."""
+        # Drain any stale frames so we match this request's reply.
+        while not self._inbox.empty():
+            self._inbox.get_nowait()
+        await self.send_raw(frame)
+        loop = asyncio.get_event_loop()
+        deadline = loop.time() + timeout
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return None
+            try:
+                fr = await asyncio.wait_for(self._inbox.get(), timeout=remaining)
+            except asyncio.TimeoutError:
+                return None
+            if fr.opcode == expect_opcode:
+                return fr

@@ -1,0 +1,215 @@
+"""GTX2 command builders.
+
+Each builder returns a complete app->watch frame (via :func:`framing.build_command`).
+Payload layouts are decoded from real captures (docs/protocol-spec.md); the per-field
+comments cite the section. Field numbers marked "observed constant" are values that were
+identical across every captured frame and whose exact semantics are unresolved -- they are
+reproduced so the watch sees a byte-shape it already accepts.
+"""
+from __future__ import annotations
+
+import datetime as _dt
+from dataclasses import dataclass, field
+from typing import List, Optional, Sequence, Tuple
+
+from . import framing
+from .protobuf import ProtobufWriter
+
+# Wire opcodes (docs/protocol-spec.md §2)
+OP_BIND = 0x01
+OP_SET_TIME = 0x02
+OP_ALARM = 0x07
+OP_HEALTH_SYNC = 0x0E
+OP_NOTIFY_DETAILED = 0x11
+OP_WEATHER = 0x12
+OP_NOTIFY_SUMMARY = 0x13
+OP_FIND_DEVICE = 0x18
+
+# f9 of the set-time payload -- constant 1140 across all captures (§10 item 7).
+_TIME_CONST_F9 = 1140
+
+
+# --------------------------------------------------------------------------- 0x01 bind
+def build_bind(seq: int = 0) -> bytes:
+    """Bind / hello (§3.1, §4). Empty payload -> the 11-byte header-only frame."""
+    return framing.build_command(OP_BIND, b"", flag=0, seq=seq)
+
+
+# --------------------------------------------------------------------------- 0x02 set-time
+def build_set_time(when: _dt.datetime, seq: int = 0) -> bytes:
+    """Set date/time (§3.2).
+
+    ``when`` MUST be timezone-aware: the local wall-clock fields are taken from it and the
+    UTC epoch (f8) from its POSIX timestamp, matching how the app frames the watch's local
+    time plus an absolute epoch. Weekday is Monday=0 (Python ``weekday()``).
+    """
+    if when.tzinfo is None:
+        raise ValueError("set-time requires a timezone-aware datetime")
+    epoch = int(when.timestamp())
+    time_msg = (ProtobufWriter()
+                .varint(1, when.year)
+                .varint(2, when.month)
+                .varint(3, when.day)
+                .varint(4, when.hour)
+                .varint(5, when.minute)
+                .varint(6, when.second)
+                .varint(7, when.weekday())       # Monday=0 (§3.2 f7)
+                .varint(8, epoch)                 # Unix epoch seconds, UTC (§3.2 f8)
+                .varint(9, _TIME_CONST_F9))       # observed constant (§10 item 7)
+    payload = ProtobufWriter().varint(1, 2).message(2, time_msg).to_bytes()
+    return framing.build_command(OP_SET_TIME, payload, flag=0, seq=seq)
+
+
+# --------------------------------------------------------------------------- 0x18 find-device
+def build_find_device(on: bool = True, seq: int = 0) -> bytes:
+    """Ring/buzz the watch (§9.2). f3=1 start, f3=0 stop; same opcode for both."""
+    payload = (ProtobufWriter()
+               .varint(1, 2)
+               .varint(2, 1)
+               .varint(3, 1 if on else 0)
+               .to_bytes())
+    return framing.build_command(OP_FIND_DEVICE, payload, flag=0, seq=seq)
+
+
+# --------------------------------------------------------------------------- 0x11 notification
+def build_notification_detailed(title: str, body: str = "", *, app_id: int = 2,
+                                category: int = 6, count: int = 100, seq: int = 0) -> bytes:
+    """Push a rich notification (§3.4). Title text -> f6, body -> f7 (UTF-8)."""
+    payload = (ProtobufWriter()
+               .varint(1, 1)
+               .varint(2, app_id)         # app/channel id (§3.4 f2)
+               .varint(3, category)       # category/icon (§3.4 f3)
+               .varint(4, count)          # id/count (§3.4 f4)
+               .varint(5, 0)
+               .string(6, title)          # UTF-8 title/text (§3.4 f6)
+               .string(7, body)           # body, empty in the sample (§3.4 f7)
+               .to_bytes())
+    return framing.build_command(OP_NOTIFY_DETAILED, payload, flag=0, seq=seq)
+
+
+# --------------------------------------------------------------------------- 0x13 notification
+def build_notification_summary(text: str, *, count: int = 34, seq: int = 0) -> bytes:
+    """Push a summary/count line (§3.5). Text -> f5. flag=1 (distinct from 0x11)."""
+    payload = (ProtobufWriter()
+               .varint(1, 2)
+               .varint(2, 0)
+               .varint(3, 2)
+               .varint(4, count)          # observed constant 34 (§3.5 f4)
+               .string(5, text)           # UTF-8 summary (§3.5 f5)
+               .string(6, "")             # empty (§3.5 f6)
+               .to_bytes())
+    return framing.build_command(OP_NOTIFY_SUMMARY, payload, flag=1, seq=seq)
+
+
+# --------------------------------------------------------------------------- 0x0e health sync
+SUBOP_READ_DATA = 0
+SUBOP_READ_STATUS = 1
+
+# Health categories (§6.3). RESOLVED where noted; others are candidates.
+CAT_ACTIVITY_HR = 0     # HR / daily activity (steps, cal, dist, intraday HR)  [RESOLVED]
+CAT_METRIC_A = 1        # unresolved (candidate stress/temp)
+CAT_SPO2 = 2            # blood oxygen                                          [RESOLVED]
+CAT_UNUSED_3 = 3        # empty in all captures
+CAT_UNUSED_4 = 4        # empty in all captures
+CAT_SLEEP = 5           # sleep                                                 [RESOLVED]
+CAT_METRIC_C = 7        # unresolved (candidate BP/temp)
+# Categories the app iterates during sync (§4 step 18).
+SYNC_CATEGORIES = (0, 1, 2, 3, 4, 5, 7)
+
+
+def build_health_sync(category: int, *, subop: int = SUBOP_READ_DATA,
+                      offset: int = 0, seq: int = 0) -> bytes:
+    """Request a history/health record (§6.1). flag=1.
+
+    ``subop`` = 0 read-data record, 1 read config/status. ``category`` per §6.3.
+    The request body is protobuf; the *response* is a binary record (no CRC).
+    """
+    payload = (ProtobufWriter()
+               .varint(1, subop)
+               .varint(2, category)
+               .varint(3, offset)
+               .to_bytes())
+    return framing.build_command(OP_HEALTH_SYNC, payload, flag=1, seq=seq)
+
+
+# --------------------------------------------------------------------------- 0x07 alarm
+@dataclass
+class Alarm:
+    """One alarm entry (§9.3). ``weekdays`` = 7 bytes, one per day; all-zero = one-shot."""
+    index: int
+    hour: int
+    minute: int
+    enabled: bool = True
+    weekdays: bytes = b"\x00" * 7
+
+    def to_message(self) -> bytes:
+        if len(self.weekdays) != 7:
+            raise ValueError("weekdays must be exactly 7 bytes")
+        return (ProtobufWriter()
+                .varint(1, self.index)
+                .bool(2, self.enabled)
+                .varint(3, 0)                    # observed constant (§9.3 unresolved)
+                .varint(4, self.hour)            # hour (§9.3 f4)
+                .varint(5, self.minute)          # minute (§9.3 f5)
+                .varint(6, 1)                    # observed constant
+                .bytes(7, self.weekdays)         # weekday-repeat (§9.3 f7)
+                .varint(8, 1)                    # observed constant
+                .varint(9, 4)                    # type ~4 (§9.3 f9)
+                .varint(10, 10)                  # snooze ~10 (§9.3 f10)
+                .to_bytes())
+
+
+def build_alarm_get(seq: int = 0) -> bytes:
+    """Read alarms (§9.3): f1=1 (get), f2=0."""
+    payload = ProtobufWriter().varint(1, 1).varint(2, 0).to_bytes()
+    return framing.build_command(OP_ALARM, payload, flag=0, seq=seq)
+
+
+def build_alarm_set(alarms: Sequence[Alarm], seq: int = 0) -> bytes:
+    """Write alarms (§9.3): f1=2 (set), f2=count, then a repeated f3 entry per alarm."""
+    w = ProtobufWriter().varint(1, 2).varint(2, len(alarms))
+    for a in alarms:
+        w.message(3, a.to_message())
+    return framing.build_command(OP_ALARM, w.to_bytes(), flag=0, seq=seq)
+
+
+# --------------------------------------------------------------------------- 0x12 weather
+@dataclass
+class Weather:
+    """Weather push (§3.7). Fields marked solid in the spec are modelled; several
+    unlabelled sub-fields in the capture are omitted (their semantics are unresolved), so
+    this is a faithful subset -- structurally correct, not yet hardware-verified."""
+    city: str
+    month: int
+    day: int
+    hour: int
+    minute: int
+    condition: int                              # current condition code (§3.7 f5)
+    temp_current: int                           # current temp, C (§3.7 f6)
+    temp_max: int                               # (§3.7 f8)
+    temp_min: int                               # (§3.7 f9)
+    hourly: Sequence[Tuple[int, int]] = ()      # up to 24 x (hi, temp) (§3.7 f11)
+    daily: Sequence[Tuple[int, int, int]] = ()  # up to 3 x (hi, lo, cond) (§3.7 f19)
+    pressure_hpa: float = 1013.25               # -> f22 = hPa*100 (§3.7 f22)
+
+
+def build_weather(weather: Weather, seq: int = 0) -> bytes:
+    """Build a weather push frame (§3.7). Large frames fragment via :func:`frame_to_pdus`."""
+    fc = (ProtobufWriter()
+          .varint(1, weather.month)
+          .varint(2, weather.day)
+          .varint(3, weather.hour)
+          .varint(4, weather.minute)
+          .varint(5, weather.condition)
+          .varint(6, weather.temp_current)
+          .varint(7, weather.temp_min)
+          .varint(8, weather.temp_max)
+          .varint(9, weather.temp_min)
+          .string(10, weather.city))
+    for hi, temp in list(weather.hourly)[:24]:
+        fc.message(11, ProtobufWriter().varint(1, hi).varint(2, temp))
+    for hi, lo, cond in list(weather.daily)[:3]:
+        fc.message(19, ProtobufWriter().varint(1, hi).varint(2, lo).varint(3, cond))
+    fc.varint(22, int(round(weather.pressure_hpa * 100)))
+    payload = ProtobufWriter().varint(1, 2).varint(2, 1).message(3, fc).to_bytes()
+    return framing.build_command(OP_WEATHER, payload, flag=0, seq=seq)
