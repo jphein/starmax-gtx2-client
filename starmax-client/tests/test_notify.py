@@ -164,3 +164,45 @@ def test_enum_cli_parsing():
     N.register(sub, client=None)
     args = p.parse_args(["music", "next", "--dry-run"])
     assert args.action is N.MusicType.NEXT
+
+
+# ---------------------------------------------------------------- GB-coordinator parity (issue #10)
+def _media_action_for(f2):
+    """Build a minimal 0x10 media payload (f1=1 [+ f2]) and return the parsed media_action."""
+    w = pb.ProtobufWriter().varint(1, 1)
+    if f2 is not None:
+        w.varint(2, f2)
+    return N.parse_control_push(w.to_bytes()).media_action
+
+
+def test_media_map_matches_gb_coordinator():
+    """0x10 media map == StarmaxSupport.handleMediaControl (on-device verified):
+    bare frame (no f2) and f2=1 -> PLAYPAUSE; f2=2 -> PREVIOUS; f2=3 -> NEXT; else -> None.
+    GB reads an absent f2 as -1; parse_control_push represents the bare frame as f2=None.
+    Guards against a regression back to the reversed 2=next/3=prev guess."""
+    assert _media_action_for(None) is N.MediaAction.PLAY_PAUSE   # bare frame (GB action -1)
+    assert _media_action_for(1) is N.MediaAction.PLAY_PAUSE
+    assert _media_action_for(2) is N.MediaAction.PREV
+    assert _media_action_for(3) is N.MediaAction.NEXT
+    assert _media_action_for(9) is None                          # unhandled -> None
+    assert (int(N.MediaAction.PREV), int(N.MediaAction.NEXT)) == (2, 3)
+
+
+def test_summary_frame_keeps_trailing_empty_f6():
+    """The real vendor 0x13 frame ends with an empty field 6 (`...2a <text> 32 00`, spec §3.5);
+    the standalone builder reproduces it byte-for-byte. Fidelity guard — NOTE: GB's
+    StarmaxMessages.buildSummaryNotification omits this trailing f6, so it is 2 bytes shorter
+    than the captured frame; the standalone client stays faithful to the capture."""
+    fr = framing.parse_frame(N.build_notification_summary("4 new messages", seq=0))
+    fields = pb.parse(fr.payload)
+    assert (6, 2, b"") in fields                       # field 6, length-delimited, empty
+    assert fr.payload.endswith(bytes([0x32, 0x00]))    # trailing `32 00`
+
+
+def test_detailed_layout_matches_gb_field_map():
+    """0x11 detailed == StarmaxMessages.buildDetailedNotification field map
+    (f1=1, f2=2, f3=6, f4=id/count, f5=0, f6=title, f7=body)."""
+    fr = framing.parse_frame(N.build_notification_detailed("T", "B", count=7, seq=0))
+    f = {k: v for k, _w, v in pb.parse(fr.payload)}
+    assert f[1] == 1 and f[2] == 2 and f[3] == 6 and f[4] == 7 and f[5] == 0
+    assert f[6] == b"T" and f[7] == b"B"
