@@ -81,14 +81,14 @@ The table below maps wire opcode → SDK function by decoded behaviour, not by n
 | `0x02` | 0 | W+N | `writeDeviceDateTime` (0x88) | set date/time (+epoch, tz) | W:`0802121808ea0f1007180b2000281730…` |
 | `0x03` | 0 | W+N | `writeUserInfo`+`SportGoal`+`MessageNotice` bundle | profile, goals, notif toggles | see §3.9 |
 | `0x04` | 0 | W+N | `readMessageNotice` (0x0C) / feature bitmap | boolean toggle bitmap | W:`080110 02` → N:`0801 1002 1801…` |
-| `0x05` | 0 | W+N | `readDeviceState` (0x02) | MAC + fw/version struct | N:`080110021a12000000000000e80707001800130031002700` |
+| `0x05` | 0 | W+N | `readDeviceState` (0x02) | MAC + fw/version struct | N:`080110021a12aabbccddeeffe80707001800130031002700` |
 | `0x07` | 0 | W+N | `readAlarmClocks`/`writeAlarmClocks` (0x35/0xB5) | **alarm clock get/set** | see §9.3 |
 | `0x0e` | 0 | W+N | `HealthSwitch`/`RealTimeSwitch` config | health-detection master switches | see §5 |
 | `0x0e` | 1 | W+N | **history/health data sync** (0x6x→0xEx family) | binary health records by category | see §6 |
 | `0x10` | 0 | N | (watch→app push/control) | status ping **and** watch-originated controls: **media** (`f1=1`) & **find-phone** (`f1=2`); status `f1=3`/`f1=4` | N:`0803 1009`; media `08 01 10 01`; see §9.4–9.5 |
-| `0x11` | 0 | W+N | notification — **detailed** (title/body) | push rich notification | W:`08011002180620642800 32 1a "How to use ExampleOrg.org"` |
+| `0x11` | 0 | W+N | notification — **detailed** (title/body) | push rich notification | W:`08011002180620642800 32 1a "<notification title>"` |
 | `0x12` | 0 | W+N | `writeWeather` (0xB9) | push weather (current+hourly+daily) | see §3.7 |
-| `0x13` | 1 | W+N | notification — **summary/count** | push summary line | W:`08021000180220222a0e "4 new messages"` |
+| `0x13` | 1 | W+N | notification — **summary/count** | push summary line | W:`08021000180220222a0e "<summary text>"` |
 | `0x16` | 0 | W+N | `readDeviceDialInfo` (0xEC) | installed watch-face/resource list | see §3.10 |
 | `0x18` | 0 | W+N | `writeFindDevice` (0x03) | **find-device / ring watch** | W:`08 02 10 01 18 01`=buzz on / `18 00`=off |
 | `0x22` | 0 | W+N | generic setting/feature-flag query | read a setting value | W:`0801` → N:`080110 f401` (`f2=244`) |
@@ -110,14 +110,14 @@ Notation: `fN` = protobuf field N. Values are straight from the capture.
 - **Request** (app→watch): empty payload. Frame `c1 01 01 01 00 01 0b 00 00 00 00 00 00`
   (LEN=11 header-only + two `00` pad bytes — the one command frame that carries a trailer).
 - **Response** (watch→app), 130 B protobuf, CRC ok. Decoded from
-  `08d91f1001200130034a06000000000000…`:
+  `08d91f1001200130034a06aabbccddeeff…`:
 
 | field | value | meaning |
 |---|---|---|
 | f1 | 4057 | protocol / build code |
 | f2,f4,f5 | 1 | capability flags |
 | f6 | 3 | (device class?) |
-| f9 | `000000000000` | **MAC** (also f10, identical) |
+| f9 | `aabbccddeeff` | **MAC** — redacted placeholder (also f10, identical) |
 | f11 | `{f1=3880, f3=56, f10=1}` | **firmware/version block** (fw 3880) |
 | f13 | 1 | |
 | f15 | 108 | |
@@ -127,7 +127,7 @@ Notation: `fN` = protobuf field N. Values are straight from the capture.
 | f19 | `{f1=466, f2=466, f3=233}` | **screen: width 466 × height 466**, f3=233 (radius/DPI) → round AMOLED |
 | f21 | 67 | |
 | f22 | 2 | |
-| f23 | `{f1=0, f2=65, f3=0, f4=0, …}` | serial / build fingerprint |
+| f23 | `{f1=…, f2=…, f3=…, f4=…}` (redacted) | serial / build fingerprint |
 
 Note f11.f1 = 3880 in `pairing`, 3829 in `workout` (build/uptime counter that increments).
 
@@ -150,12 +150,12 @@ Real: `0802121808ea0f1007180b2000281730380540fedec7d20648f408`.
 
 ### 3.3 Device state — `0x05` (W+N)
 - Request `f1=1, f2=0, f3=0`.
-- Response `f1=1, f2=2, f3 = 18 raw bytes` = `000000000000` (MAC) + `e8 07 07 00 18 00 13 00
+- Response `f1=1, f2=2, f3 = 18 raw bytes` = `aabbccddeeff` (MAC) + `e8 07 07 00 18 00 13 00
   31 00 27 00` (six 16-bit LE words: 2024,7,24,19,49,39 — a firmware build stamp; exact field
   split *UNRESOLVED*). A second empty `0x05` frame (seq+3) follows as an end/ack marker.
 
 ### 3.4 Notification — detailed — `0x11` (flag=0, app→watch)
-`08 01 10 02 18 06 20 64 28 00 32 1a "How to use ExampleOrg.org" 3a 00`
+`08 01 10 02 18 06 20 64 28 00 32 1a "<notification title>" 3a 00`
 
 | field | value | meaning |
 |---|---|---|
@@ -164,17 +164,17 @@ Real: `0802121808ea0f1007180b2000281730380540fedec7d20648f408`.
 | f3 | 6 | notification category/icon |
 | f4 | 100 | id/count |
 | f5 | 0 | |
-| f6 | `"How to use ExampleOrg.org"` | **UTF-8 title/text** |
+| f6 | `"<notification title>"` | **UTF-8 title/text** |
 | f7 | (empty) | **body** (empty in sample) |
 
 Confirmed: the protocol carries full UTF-8 content, so a coordinator can push real
 title+body. (The watch's own UI may collapse system notifications to a count.)
 
 ### 3.5 Notification — summary/count — `0x13` (flag=1, app→watch)
-`08 02 10 00 18 02 20 22 2a 0e "4 new messages" 32 00`
-→ `f1=2, f2=0, f3=2, f4=34, f5="4 new messages" (UTF-8 text), f6=(empty)`.
+`08 02 10 00 18 02 20 22 2a 0e "<summary text>" 32 00`
+→ `f1=2, f2=0, f3=2, f4=34, f5="<summary text>" (UTF-8 text), f6=(empty)`.
 Note the text field differs from 0x11: **0x13 puts text in f5, 0x11 in f6**. Other samples in
-`notif-real`: "5 new messages", "Syncing new mail".
+`notif-real`: short status strings.
 
 ### 3.6 (reserved)
 
@@ -192,7 +192,7 @@ Note the text field differs from 0x11: **0x13 puts text in f5, 0x11 in f6**. Oth
 | f7 | 22 | (min-ish) |
 | f8 | 31 | temp max |
 | f9 | 22 | temp min |
-| f10 | `"Anytown ABC"` | **location name** |
+| f10 | `"<city>"` | **location name** |
 | f11 ×24 | `{f1=temp/hi, f2=temp}` | **24-hour hourly forecast** (e.g. 31/21, 31/20, 32/20 …) |
 | f14 | 44 | |
 | f16/f17/f18 | 5/0/5 | |
@@ -213,9 +213,9 @@ read; f2=244 is the returned value. Exact setting identity *UNRESOLVED*.
 ### 3.9 User profile + goals + notif-toggles bundle — `0x03` (W+N)
 Set example (`features2`): `f1=2, f2={profile}, f3={notif toggles}, f4={goals}`.
 
-- **profile** f2: `f1=175` height cm · `f2=7000` weight (raw; ≈70.0 kg, ~0.01 kg units — value
-  changed to 7500≈75 kg between captures) · `f3=0` · `f4=1998` **birth year** (→1930 after edit)
-  · `f5=1` **sex (1=male)** · `f6=1`.
+- **profile** f2: `f1=<height cm>` · `f2=<weight, raw ~0.01 kg units>` · `f3=0` · `f4=<birth
+  year>` · `f5=<sex: 1=male/0=female>` · `f6=1`. (Real captured bio values redacted; the two
+  captures differed, confirming f2=weight and f4=birth-year are the editable fields.)
 - **goals** f4: `f1=30, f2=12, f3=500, f4=8000` **step goal** (→10000 after edit) · `f5=5000`
   **distance goal (m)** · `f6=7, f7=1, f8=0`.
 - **notif toggles** f3: ~12 booleans (per-app notification switches, all 1).
@@ -301,26 +301,29 @@ Shape B (categories 1,2,5,7): 04 00 | 10 <cat> | 20 <u24 valА> | <u32 valB> | <
 
 ### 6.3 Category map (correlated; measured metric where confident)
 
-| cat | plausible metric | evidence |
+| cat | metric | evidence |
 |-----|------------------|----------|
-| 0 | **daily activity** (steps/cal/dist, +intraday HR) | biggest record; grew after workout: bytes `1c000000 44000000` (28/68) `2e000000 47000000` (46/71) intervals; tail `ff00…` HR-invalid markers + values in HR range (see below) |
-| 1 | health metric A (HR-interval or BP) | 41 B record, mostly empty in captures |
-| 2 | health metric B | 41–43 B record |
-| 3 | (empty in captures) | `02 00 10 03` only |
-| 4 | (empty in captures) | `02 00 10 04` only |
-| 5 | **sleep** (largest/most transitions) | 89–98 B record; values `0900 0600 0300` = stage/duration runs |
-| 7 | health metric C | 39 B record |
+| 0 | **HR / daily activity** (steps/cal/dist + intraday HR) | biggest activity record; grows after activity (per-interval u32 counters increment); HR tail = `ff00…` no-sample markers then one byte per HR sample in bpm (real readings redacted) |
+| 1 | health metric A — **UNRESOLVED** (candidate stress/temp) | 41–43 B; captured readings were low (well below HR/SpO2/BP ranges) |
+| 2 | **SpO2 (blood oxygen)** ✓ | features1 manual reading: sample byte = SpO2 % (captured value in normal 90–100 % range, redacted); the only category carrying a 90–100 reading |
+| 3 | (empty in all captures) | `02 00 10 03` only |
+| 4 | (empty in all captures) | `02 00 10 04` only |
+| 5 | **sleep** (largest, most transitions) | 89–144 B; stage/duration runs (`0d`/`0e`/`03` = stages 1–4). A fuller sleep record starts `05 00…` instead of `04 00…` |
+| 7 | health metric C — **UNRESOLVED** (candidate BP/temp) | 39 B, header `…20 21 01 00 15…`, no populated reading captured |
 
-Concrete data-bearing example (cat 0, `features1` f3291): after HR was exercised the tail read
-`… ff 00 ff 00 ff 00 ff 00 | 2e 57 07 4e 0c 4b 05 4e 0f 55` — the `ff` bytes are
-"no-sample" markers and the trailing bytes include values `0x57=87, 0x4e=78, 0x4b=75, 0x55=85`
-which sit squarely in the **plausible HR-bpm range**. The exact per-sample stride
-(interleaved `<minute,value>` vs. packed values) is **UNRESOLVED** — captures are too sparse to
-prove the layout. A controlled test with a known fixed HR/SpO2 reading is required to finish
-cat→metric assignment and the sample encoding.
+**HR (cat 0):** the tail is a run of `ff 00` no-sample markers followed by one byte per HR
+sample (value = bpm). Format: `0xff` = no sample; otherwise a bpm byte. (Captured bpm values are
+biometric → redacted; the byte layout is what matters for implementation.)
 
-SpO2: not isolated to its own populated record in these captures (SpO2 sits in the ~90–100
-range; no such run appears distinctly) → **UNRESOLVED**, likely one of cat 1/2/7.
+**SpO2 (cat 2) — RESOLVED:** the manual SpO2 test lands in **cat 2** — the only category whose
+sample byte held a value in the 90–100 range (a normal SpO2 %; captured value redacted). Record
+shape (sample byte shown as synthetic `<spo2>`):
+`04 00 10 02 | 20 <u24> | <u32 count> | <yr:u16LE> mm dd | … | 02 00 <u32 nsamp> | … <spo2>`.
+
+Still open: exact **per-sample stride** for the HR series (interleaved `<offset,value>` vs.
+packed), and the metric identity of **cat 1 / cat 7**. **Blood pressure was never measured** in
+any capture (no systolic/diastolic ~120/80 pair appears), so BP's category is unconfirmed —
+needs a capture with a BP reading.
 
 ---
 
@@ -341,19 +344,19 @@ opcode** on `0x0026`/`0x0028`. Calls are delivered over **classic-Bluetooth Hand
 (HFP) via RFCOMM**, with the watch as HF/headset (HS) and the phone as Audio Gateway (AG).
 Verified in `call-012300-*`: across the entire ring window (frames 23840–24160, 18:19:30–48
 PDT) there are **zero** NUS frames — the watch rings purely from HFP. No caller number/text
-ever appears in the NUS stream. (The "Anytown ABC" strings are all `0x12` weather; weather area
+ever appears in the NUS stream. (The "<city>" strings are all `0x12` weather; weather area
 530 = the CA locale, unrelated to the caller.)
 
 **SLC setup** (once, on link): standard HFP — `AT+BRSF`, `AT+BAC`, `AT+CIND=?`/`AT+CIND?`,
 `AT+CMER=3,0,0,1`, `AT+CHLD=?`, **`AT+CLIP=1`** (enable caller-ID), **`AT+CCWA=1`**
-(call-waiting), `AT+COPS`, `AT+CGMI`→`vendorX`, `AT+CGMM`→`SM-XXXXX0`. Indicator order from
+(call-waiting), `AT+COPS`, `AT+CGMI`→`<phone-vendor>`, `AT+CGMM`→`<phone-model>`. Indicator order from
 `+CIND=?`: **1=call, 2=callsetup, 3=service, 4=signal, 5=roam, 6=battchg, 7=callheld**.
 
 **Incoming-call sequence** (AG→HF, unsolicited):
 ```
 +CIEV: 2,1     callsetup=1 (incoming)                 → watch starts ringing
 RING                                                   ┐ repeats ~every 5 s
-+CLIP: "+15550000000",145,,,"John Q Doe"             ┘ (4 RING/+CLIP pairs captured)
++CLIP: "+1XXXXXXXXXX",145,,,"<caller name>"             ┘ (4 RING/+CLIP pairs captured)
 +CIEV: 1,1     call=1 (answered / active)
 +CIEV: 2,0     callsetup=0
 +CIEV: 1,0     call=0 (ended)
@@ -361,12 +364,12 @@ RING                                                   ┐ repeats ~every 5 s
 The watch issues `AT+CLCC` (list current calls) as HS during the ring.
 
 **Caller-ID IS fully recoverable** from the `+CLIP` unsolicited result:
-- **number** = `+15550000000` (type **145** = international, `+` prefix)
-- **name/alpha** = `"John Q Doe"` (present → a *saved* contact, not an unknown number)
+- **number** = `+1XXXXXXXXXX` (type **145** = international, `+` prefix)
+- **name/alpha** = `"<caller name>"` (present → a *saved* contact, not an unknown number)
 
 (The number was missed in an earlier byte-grep only because tshark dissects HFP text into
 `bthfp.*` fields, so the ASCII digits never appear in the `btatt`/`btspp`/`data.data` fields —
-an extraction artifact, not real absence. It is plainly present as `"+15550000000"`.)
+an extraction artifact, not real absence. It is plainly present as `"+1XXXXXXXXXX"`.)
 
 **Answer / reject** (HF→AG, standard HFP): `ATA` = answer, `AT+CHUP` = hang up / reject,
 `AT+CHLD=<n>` = hold/swap (watch advertised `+CHLD: (0,1,1x,2,2x,3)`). `AT+CHUP` observed at
@@ -462,26 +465,52 @@ Type Input, Protocol Code Mouse `0x02`, Button Right = 1), 3 press/release pairs
 18:42:34–40. Not NUS, not AVRCP, not a consumer/volume key. Android's HID stack delivers the
 event; only 6 `bthid` frames exist. The coordinator does not implement this.
 
+### 9.7 Workout GPS track + summary — NOT synced over BLE in any capture (needs fresh capture)
+Exhaustively ruled out across `workout-*` and `final-*`:
+- **Not on C1**: a broad scan (every C1 payload, scales 1e5/1e6/1e7, LE/BE signed+unsigned +
+  float32) finds no lat/lon near the workout location.
+- **Not in the bulk plane**: the only `D1` file-info announces in any capture are `ephemeris.gnss`,
+  `offEphemeris.agnss` (AGPS), `custom_id_25022.bin` (dial), and `res.ota` (firmware, size
+  `0x0020c6e0` = 2,148,064 B — matches decode-notes). **No workout/track/sport file is ever
+  announced.** All `D2` chunks in `workout-*` (457 frames) belong to the AGPS ephemeris uploads.
+  (The many ~39.6/−121 "hits" in the D2 scan are the AGPS almanac's own coarse-position data,
+  which the phone pushes TO the watch — not a track FROM it.)
+- **Not in 0x0e history**: request categories are only `0,1,2,3,4,5,7`; none is a sport/track
+  category, and no `0xE1`-style summary (duration/type/distance/speed/pace) record appears. cat 0
+  merely accumulates step/HR intervals.
+
+The watch HAS a GPS receiver (AGPS ephemeris is pushed to it), so a track likely exists on-device
+but the **sport-history sync (SDK `ST_History_Sport` 0x61→0xE1) was never triggered** in these
+captures — the ~30 s workout produced only live-screen metrics, no post-workout upload. **Verdict:
+QUEUE A FRESH CAPTURE** that (a) runs a workout, then (b) explicitly pulls workout history in the
+app (Records/History screen) so the 0x61/0xE1 exchange (likely another `D1`-announced file or a
+new `0x0e`/bulk flow) is on the wire. Until then the trackpoint format is genuinely undetermined.
+
 ---
 
-## 10. UNRESOLVED (needs a targeted capture)
+## 10. UNRESOLVED
 
-1. **Dial switch-to-existing** (SDK `SET_Dial_Current`/0xED by Id) — only install+auto-apply was
-   captured (§9.1); switching between already-installed faces was not exercised. Also
-   **find-phone / media exact action codes** on `0x10` are tentative (§9.4–9.5) — need
-   single-action captures. *(Alarm and find-device: now RESOLVED — §9.3 / §9.2.)*
-2. **Workout GPS track** — no scaled lat/lon (Anytown ABC ≈ 39.26, −121.02) exists anywhere in
-   the C1 channel (scanned 1e5/1e6/1e7 scales, LE/BE, signed/unsigned). GPS track and live
-   sport metrics go via the **0xD2 bulk channel** or are phone-side; only the daily-activity
-   (cat 0) and sleep (cat 5) records update post-workout. No `0xE1`-style sport record on C1.
-3. **Health-record sample stride** and full **cat→metric map** (§6.3): HR range confirmed in
-   cat 0; SpO2/BP/stress/temp categories not individually proven.
-4. **Time f9=1140** timezone/DST units.
-5. **0x22** setting identity; **0x04** exact bitmap meaning (fields 1–11,22,23,25 = booleans —
-   probably `STMessageNotice` app switches, unconfirmed). (`0x10` push is now understood as the
-   watch→phone control channel — §9.4–9.5.)
-6. **contacts**, **DND**, **sedentary/drink reminders**, per-app **notification-switch write** —
-   not exercised in any capture.
+**Needs a FRESH capture (data genuinely absent from all current traces):**
+1. **Workout GPS track + summary** — proven absent from C1, the bulk plane, and 0x0e history
+   (§9.7). The sport-history sync was never triggered. Capture: run a workout, then open the
+   app's Records/History screen to force the `0x61/0xE1` pull.
+2. **Blood pressure** category — no BP measurement was ever taken; its 0x0e category (candidate
+   cat 1 or 7) is unconfirmed. Capture a manual BP reading.
+3. **Dial switch-to-existing** (SDK `SET_Dial_Current`/0xED by Id) — only install+auto-apply was
+   seen (§9.1). Capture: switch between two already-installed faces.
+4. **Exact `0x10` sub-codes** for media (play/pause/next/prev) and find-phone (§9.4–9.5) —
+   mechanism known (NUS 0x10), codes tentative. Capture: one action per press.
+5. **contacts**, **DND**, **sedentary/drink reminders**, per-app **notification-switch write** —
+   not exercised.
+
+**Resolvable from existing data but not yet pinned (lower value):**
+6. **HR per-sample stride** and **cat 1 / cat 7** metric identity (§6.3). *(HR=cat0, SpO2=cat2,
+   sleep=cat5 are now RESOLVED.)*
+7. **Time f9 = 1140** — constant across all captures; not the timezone carrier (the watch derives
+   tz from f8 UTC-epoch vs f4–f6 local, PDT −7 h here), so f9 is some other constant
+   (locale/protocol tag). Meaning undetermined; not blocking (tz is recoverable without it).
+8. **0x22** setting identity; **0x04** bitmap meaning (fields 1–11,22,23,25 booleans — likely
+   `STMessageNotice` app switches).
 
 ---
 
