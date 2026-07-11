@@ -102,6 +102,15 @@ class StarmaxClient:
         device = await BleakScanner.find_device_by_address(self.address, timeout=self.connect_timeout)
         self._client = BleakClient(device or self.address, timeout=self.connect_timeout)
         await self._client.connect()
+        # Negotiate the ATT MTU (the GB coordinator does requestMtu(247)). BlueZ auto-negotiates on
+        # the link, but bleak reports the 23-byte default until _acquire_mtu() is called — so
+        # outbound frames were fragmenting at the 20-byte floor. Fetch the real MTU so large frames
+        # (set-time, the 0x03 profile, weather) go out in far fewer fragments. Best-effort: the
+        # method is BlueZ-backend-specific, and the default MTU still works if it's unavailable.
+        try:
+            await self._client._acquire_mtu()
+        except Exception:  # noqa: BLE001 - MTU acquisition is best-effort
+            pass
         # ATT MTU minus the 3-byte ATT write header = usable payload per PDU.
         mtu = getattr(self._client, "mtu_size", 23) or 23
         self._mtu_payload = max(20, mtu - 3)
