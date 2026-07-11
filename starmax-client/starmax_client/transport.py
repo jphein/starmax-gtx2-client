@@ -94,9 +94,13 @@ class StarmaxClient:
         await self.disconnect()
 
     async def connect(self) -> None:
-        from bleak import BleakClient
+        from bleak import BleakClient, BleakScanner
 
-        self._client = BleakClient(self.address, timeout=self.connect_timeout)
+        # Resolve the address to a BLEDevice via a short scan first — on BlueZ, connecting to a
+        # freshly-resolved device is far more reliable than a bare address string (avoids the
+        # "Device ... not found" error when it is not already in the adapter cache).
+        device = await BleakScanner.find_device_by_address(self.address, timeout=self.connect_timeout)
+        self._client = BleakClient(device or self.address, timeout=self.connect_timeout)
         await self._client.connect()
         # ATT MTU minus the 3-byte ATT write header = usable payload per PDU.
         mtu = getattr(self._client, "mtu_size", 23) or 23

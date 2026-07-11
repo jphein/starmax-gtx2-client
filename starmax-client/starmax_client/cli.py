@@ -91,6 +91,44 @@ async def cmd_pair(args) -> int:
     return 0
 
 
+# Full vendor bind-setup handshake (captured, byte-faithful): the sequence that takes a fresh /
+# factory-reset watch OFF its "pair with the app" screen. Mirrors the GB coordinator's
+# initializeDevice. The 0x01 bind is sent by _connect_and_bind; set-time is inserted live.
+_ACTIVATE_QUERIES = [
+    (0x22, "0801"),          # setting query
+    (0x05, "080110001800"),  # device-state query
+    (0x16, "0800"),          # dial / resource-list query
+]
+_ACTIVATE_FINALIZE = [
+    (0x0e, "0801"),          # health-detection switch read (flag 0)
+    (0x0e, "0802120408001001120408011001120408021001120408031001120408041001120408051001120408071001"),  # switch write
+    (0x04, "08011002"),      # preferences
+    (0x03, "0801"),          # user-profile read
+    (0x03, "0802120f08af0110cc3a1800208a0f280130011a180802100118012001280230013801400148015001600168012213081e100c18f40320904e288827300738014000"),  # user-profile push (finalizer)
+]
+
+
+async def cmd_activate(args) -> int:
+    """Connect + run the FULL setup handshake so a fresh watch leaves its pairing screen (§4)."""
+    address = await _resolve_address(args)
+    if not address:
+        return 1
+    client = await _connect_and_bind(address)  # connect + 0x01 bind (+ descriptor)
+    for op, ph in _ACTIVATE_QUERIES:
+        await client.send_raw(framing.build_command(op, bytes.fromhex(ph), flag=0, seq=client.next_seq()))
+        await asyncio.sleep(0.15)
+    await client.send_raw(C.build_set_time(_dt.datetime.now().astimezone(), seq=client.next_seq()))
+    await asyncio.sleep(0.15)
+    for op, ph in _ACTIVATE_FINALIZE:
+        await client.send_raw(framing.build_command(op, bytes.fromhex(ph), flag=0, seq=client.next_seq()))
+        await asyncio.sleep(0.15)
+    print("Sent full activation handshake (0x22/0x05/0x16 -> set-time -> 0x0e -> 0x04 -> 0x03 profile).")
+    print("The watch should now leave its 'pair with the app' screen.")
+    await asyncio.sleep(0.5)
+    await client.disconnect()
+    return 0
+
+
 async def cmd_set_time(args) -> int:
     address = await _resolve_address(args)
     if not address:
@@ -202,6 +240,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("pair", help="connect + bind handshake, print device descriptor")
     sp.set_defaults(func=cmd_pair)
+
+    sp = sub.add_parser("activate",
+                        help="connect + FULL setup handshake (takes a fresh watch off its pairing screen)")
+    sp.set_defaults(func=cmd_activate)
 
     sp = sub.add_parser("set-time", help="set the watch clock to now (local tz)")
     sp.set_defaults(func=cmd_set_time)
