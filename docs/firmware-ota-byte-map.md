@@ -1,7 +1,7 @@
 # FA EE EB DE OTA container — byte-map & repack spec
 
 **Agent:** Nebula · **Date:** 2026-07-11 · **Mode:** read-only (file analysed with Python; nothing flashed/modified)
-**Sample:** `firmware/cb05_yhzn01_v1.0.3_20241218_02.ota` — size **2,148,064 = 0x20C6E0** (single sample; formulae marked `[1-sample]` need a 2nd image to lock)
+**Sample:** `firmware/cb05_yhzn01_v1.0.3_20241218_02.ota` — size **2,148,064 = 0x20C6E0**. **Only one firmware version is published for this device** (v1.0.3; see §8), so single-sample formulae below cannot yet be diff-hardened.
 **Method:** `scratch/firmware-research/{crc_probe,inner_probe,word2c_probe}.py` (re-runnable). All multi-byte fields **little-endian**.
 **Legend:** `[C]` CONFIRMED (CRC brute-reproduced / arithmetic-exact) · `[E]` empirical single-sample · `[?]` unresolved
 
@@ -50,8 +50,15 @@ Outer `file_count=1`; the multi-section structure lives one layer down. `app.bin
 | 0x6C | — | **DATA** | — | inner image begins here **[C]** |
 
 ## 4. Unresolved field `word@0x2C = 0xA578875A`  `[?]`
-Ruled out (none reproduce it): zlib-CRC32 **and** Actions additive-sum (`sum(u32)` and `0xFFFFFFFF-sum`) over — inner data `[0x6C:IDE]`, `[0x6C:content_end]`, `[0x6C:EOF]`; the 64-B descriptor `[0x2C:0x6C]` / `[0x30:0x6C]`; descriptor+data `[0x2C:IDE]`; data+descriptor; self-zeroed descriptor+data (0x2C and/or 0x38 fields zeroed); and simple transforms of `data_crc32` (`~`, `^0xFFFFFFFF`). It is a distinct value, so it covers a range/data I haven't hit.
-Most likely a secondary section checksum or build ID. **Not** a signature (32-bit; format is otherwise all-CRC). Close it by: (a) a device-accept test with only `@0x38`+`@0x04` updated, or (b) more offline RE across a 2nd firmware sample.
+**Offline resolution exhausted** — none of the following reproduce it:
+- **zlib-CRC32 AND Actions additive-sum** (`sum(u32)`, `0xFFFFFFFF-sum`) over: inner data `[0x6C:IDE]`, `[0x6C:content_end]`, `[0x6C:EOF]`; 64-B descriptor `[0x2C:0x6C]`/`[0x30:0x6C]`; descriptor+data `[0x2C:IDE]`; data+descriptor; self-zeroed descriptor+data (0x2C and/or 0x38 zeroed).
+- Transforms of `data_crc32`: `~`, `^0xFFFFFFFF`.
+- **String/identity hashes** (crc32): `"cb05_yhzn01"`, `"cb05_yhzn01_v1.0.3_20241218_02"`, `"cb05_yhzn01_v1.0.3"`, `"zephyr.bin"`, `"firmware/zephyr.bin"`, `"v1.0.3"`, `"1.0.3"`, `"20241218"`, `"cb05"`, `"yhzn01"`.
+- **Composite ranges**: name+data, data+name, len[8]+data, name-field(0x4C:0x6C)+data.
+- **Range sweeps**: inner-data END swept `IDE-256 … IDE+12000` (step 4); START swept `0x2C…0x6C` (step 4) with end=IDE. No hit.
+
+The **2nd-sample diff** that would classify it (varies-with-content ⇒ checksum, vs fixed ⇒ ID/magic) is **not possible** — only one firmware version exists (§8). Conclusion: not a stock CRC-32 / additive-sum of any obvious range or identity string. Candidates remaining: non-standard CRC poly/init, packed CRC-16 pair, Fletcher/custom, or a non-derived value (build ID / timestamp / nonce). **Not** a cryptographic signature (single 32-bit word; every other field is CRC).
+**Only remaining resolution path: a device-accept test** — repack with only `@0x38`+`@0x04` recomputed, `@0x2C` left as-is; watch accepts ⇒ not enforced ⇒ blind repack is deterministic. **This test is DEFERRED / off-limits** (brick risk; explicit user go/no-go required). Until then `@0x2C` stays open.
 
 ## 5. INNER section 1 — "sdfs.bin", 32-byte dir-entry @`0x20A260`
 `name[12]="sdfs.bin"` · `+0x0C=0x00000002` (type?) · `+0x10=0x00002480` (size≈9 KB tail) · `+0x14=0` · `+0x18=0x49DE21BB` · `+0x1C=0x99C13D1A` (checksum-ish). **Different descriptor shape than section 0** (name-first, 32 B) — vendor quirk; resembles Actions `ota_dir_entry`. Not app-relevant; documented for completeness.
@@ -69,5 +76,21 @@ Order matters: inner CRC (@0x38) → checksum_A (@0x2C) → outer CRC (@0x04), b
 
 ## 7. Confidence
 - Two image-gating CRC-32 ranges: **CONFIRMED** (brute-reproduced). Container is **checksum-only, unsigned, unencrypted** — reinforces the DFU verdict.
-- Field semantics (`total_size`, `version/flags`, `data_len_2`, section-1 layout): single-sample inference — verify against a 2nd image before trusting the formulae.
-- `checksum_A@0x2C`: **unresolved** — the one gap before a fully deterministic blind repack.
+- Field semantics (`total_size`, `version/flags`, `data_len_2`, section-1 layout): single-sample inference. **Cannot be diff-hardened — only v1.0.3 is published (§8).** Treat formulae as best-effort until a 2nd build appears.
+- `checksum_A@0x2C`: **unresolved**, offline avenues exhausted (§4); the one gap before a fully deterministic blind repack. Resolvable only by a (deferred) device-accept test.
+
+## 8. Second-sample investigation (2026-07-11) — READ-ONLY, no flash
+Goal was to obtain a 2nd `cb05_yhzn01` OTA and diff it to classify `word@0x2C` and harden §2/§3/§5 formulae. **Result: no 2nd sample obtainable.**
+- **Firmware update-check API response** (captured in `bugreport-fw-complete` / `-final` logcat) offers exactly one build:
+  `{"version":"1.0.3","force_update":true,"bin_url":"https://www.runmefit.cn/storage/20241219/706156b895d12202c13aefbb1ac0b632_cb05_yhzn01_v1.0.3_20241218_02.ota"}` (title `AYAYHKJ`).
+- That URL is **byte-identical** to our local copy (HTTP 200, `content-length: 2148064`, `last-modified: Thu, 19 Dec 2024`, `etag "67638b75-20c6e0"`).
+- **No other `.ota` URL or `v1.0.x` token** appears in any of the 9 bugreport captures. Storage paths are MD5-hash-prefixed (`706156…_`), so alternate versions aren't guessable.
+- **Dial CDN** `download.runmefitserver.com/dial/gtx2/gtx2/*.bin` are **ZIP archives** (`PK\x03\x04`, watchface resources) — *not* `FA EE EB DE` containers, so they can't classify `word@0x2C`. `YHZN_1021` → 404 HTML.
+- Conclusion: `word@0x2C` + single-sample formulae stay open pending either a future v1.0.4+ release or the deferred device-accept test.
+
+### 8.1 Corroborating watch-side OTA strings (from logcat, reinforce §7)
+The bugreport logcat contains the watch's own Zephyr/`os_ota` console strings — all consistent with **checksum-only, no crypto signature**:
+- `os_ota: Error***: firmware partition signature is 0x%04x` — a **16-bit** partition *magic/signature word* (not an RSA/ECDSA signature; only 4 hex digits).
+- `<ota_fstream>: Error***: OTA package does not match current firmware` and `... The device(%d) does not support this ota-firmware(%d)!` — acceptance is a **device/version compatibility** check, not a cryptographic verify.
+- `Firmware Version: 0x%08x`, `FVER` magic, `os_ota: generate firmware package information`, `os_ota: open firmware partition: start(0x%x) size(%d)`.
+- Partition names seen: `firmware_cur`, `usrdata`/`usrdata2`, `syslog`, `filesystem`, `star_calibration`, `app_list_sort`, plus **`wtm2101_ota`** — a **secondary sensor-MCU (WTM2101)** with its own OTA partition (a separate co-processor image, distinct from the ATS3085 Zephyr app).
