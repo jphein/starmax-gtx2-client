@@ -173,30 +173,39 @@ def build_dial_list_request(seq: int = 0) -> bytes:
     return framing.build_command(OP_DIAL_LIST, payload, flag=0, seq=seq)
 
 
-def parse_dial_list_reply(payload: bytes) -> Dict[str, object]:
-    """[CAP] Decode the 0x16 reply (§3.10). Repeated field 10 = one entry per resource:
-    ``{f1, f2, f3(size/flags), f4=filename}``. Returns filenames + raw entries.
+def _ascii(v) -> Optional[str]:
+    return v.decode("ascii", "replace") if isinstance(v, (bytes, bytearray)) else None
 
-    Verified byte-exact against tests/fixtures.py DIAL_LIST (watch-face filenames only —
-    the exact set published in docs/protocol-spec.md §3.10).
+
+def parse_dial_list_reply(payload: bytes) -> Dict[str, object]:
+    """[CAP] Decode the 0x16 dial/resource-inventory reply (§3.10).
+
+    Repeated field 10 = one installed resource: ``{1:group, 2:slot, 3:size, 4:filename}``.
+    Top level also carries **active dial** (f14 = filename) and **storage** (f11 total,
+    f12 used, bytes) — the same installed/active/storage triple the GB coordinator surfaces
+    from 0x16 (issue #10). Verified against tests/fixtures.py DIAL_LIST (byte-exact reassembly
+    of the captured C1+C3 reply; filename set published in docs/protocol-spec.md §3.10).
     """
     entries: List[Dict[str, object]] = []
+    top: Dict[int, object] = {}
     for field, wire, val in pb_parse(payload):
         if field == 10 and wire == 2:  # repeated entry submessage
             sub = {f: v for f, _w, v in pb_parse(val)}
-            name = sub.get(4, b"")
             entries.append({
-                "raw": {f: (v.hex() if isinstance(v, (bytes, bytearray)) else v)
-                        for f, v in sub.items()},
-                "filename": name.decode("ascii", "replace") if isinstance(name, (bytes, bytearray)) else None,
-                "size_or_flags": sub.get(3),
+                "group": sub.get(1),
+                "slot": sub.get(2),
+                "size": sub.get(3),
+                "filename": _ascii(sub.get(4)),
             })
-    top = {f: v for f, _w, v in pb_parse(payload)}
+        else:
+            top[field] = val  # last-wins for scalar header fields
     return {
         "count": len(entries),
         "filenames": [e["filename"] for e in entries if e["filename"]],
         "entries": entries,
-        "storage_total": top.get(11) if not isinstance(top.get(11), (bytes, bytearray)) else None,
+        "active_dial": _ascii(top.get(14)),                     # f14 = current face (§3.10)
+        "storage_total": top.get(11) if isinstance(top.get(11), int) else None,
+        "storage_used": top.get(12) if isinstance(top.get(12), int) else None,
     }
 
 

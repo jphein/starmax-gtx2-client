@@ -101,18 +101,68 @@ def test_dial_list_request_structure():
     assert _pb(fr.payload) == {1: 0}
 
 
+# the canonical reassembled 0x16 reply = C1 + C3-payload (240 + 15 = 255 bytes)
+_DIAL_FRAME = bytes.fromhex(F.DIAL_LIST_C1) + bytes.fromhex(F.DIAL_LIST_C3)[2:]
+
+
 def test_parse_dial_list_reply_from_capture():
-    # reassemble the captured C1 + C3 fragments, parse the 0x16 reply
+    # reassemble the captured C1 + C3 fragments, parse the 0x16 inventory reply
     rasm = framing.Reassembler(direction=framing.DIR_WATCH_TO_APP)
     out = rasm.feed(bytes.fromhex(F.DIAL_LIST_C1))
     out += rasm.feed(bytes.fromhex(F.DIAL_LIST_C3))
-    assert len(out) == 1
+    assert len(out) == 1 and out[0].raw == _DIAL_FRAME
     reply = FL.parse_dial_list_reply(out[0].payload)
-    # filenames published in docs/protocol-spec.md §3.10
-    assert reply["count"] >= 7
+    # installed set (filenames published in docs/protocol-spec.md §3.10)
+    assert reply["count"] == 7
     assert "YHZN_1021@LC.bin" in reply["filenames"]
     assert "num061109_10.bin" in reply["filenames"]
     assert any(n.startswith("CW06G_187") for n in reply["filenames"])
+    # active dial + storage (the installed/active/storage triple, issue #10)
+    assert reply["active_dial"] == "YHZN_1021@LC.bin"
+    assert reply["storage_total"] == 3145728 and reply["storage_used"] == 2457600
+    e0 = reply["entries"][0]
+    assert e0["slot"] == 1 and e0["size"] == 262144 and e0["filename"] == "YHZN_1021@LC.bin"
+
+
+def _refragment(frame: bytes, mtu: int, seq: int) -> list:
+    """Re-split a whole watch->app frame into wire PDUs like the watch does at ``mtu``:
+    C1 first, 0xC2 middles, 0xC3 last (payload past a 2-byte [type][seq] header)."""
+    pdus = [frame[:mtu]]
+    rest, step = frame[mtu:], mtu - 2
+    chunks = [rest[i:i + step] for i in range(0, len(rest), step)]
+    for i, ch in enumerate(chunks):
+        typ = framing.CONT if i == len(chunks) - 1 else framing.MIDDLE  # last=C3 middles=C2
+        pdus.append(bytes([typ, seq]) + ch)
+    return pdus
+
+
+def test_dial_list_low_mtu_reassembly():
+    # Issue #14: at the low default ATT MTU the 0x16 reply spans C1 + C2* + C3; the pre-fix
+    # reassembler choked on 0xC2 ("orphan C3"). Confirm the 0xC2 fix (framing 871de53) +
+    # MTU handling reassemble it byte-identically across MTUs, from tiny (many middles) up.
+    assert len(_DIAL_FRAME) == 255
+    for mtu in (23, 32, 64, 128, 240):
+        pdus = _refragment(_DIAL_FRAME, mtu, seq=_DIAL_FRAME[1])
+        assert pdus[0][0] == framing.SOF
+        assert all(p[0] == framing.MIDDLE for p in pdus[1:-1])   # middles are 0xC2
+        assert pdus[-1][0] == framing.CONT                        # last is 0xC3
+        r = framing.Reassembler(direction=framing.DIR_WATCH_TO_APP)
+        done = []
+        for p in pdus:
+            done += r.feed(p)
+        assert len(done) == 1, f"mtu={mtu}: got {len(done)} frames"
+        assert done[0].raw == _DIAL_FRAME                         # byte-identical
+        reply = FL.parse_dial_list_reply(done[0].payload)
+        assert reply["count"] == 7 and reply["active_dial"] == "YHZN_1021@LC.bin"
+
+
+def test_orphan_continuation_raises():
+    # a stray continuation with no open C1 is a hard error (0xC2 now recognised, not
+    # "unexpected byte"); this is the guard that used to fire as the "orphan C3" warning.
+    for marker in (framing.MIDDLE, framing.CONT):
+        r = framing.Reassembler(direction=framing.DIR_WATCH_TO_APP)
+        with pytest.raises(framing.FrameError):
+            r.feed(bytes([marker, 0x86, 0x00]))
 
 
 # --------------------------------------------------------------- schema-derived (structural)
