@@ -154,3 +154,43 @@ unzip -l "$P" | grep -E "app_preview.png|preview_0565.bmp"   # previews present
 - **Proof renders:** `scratch/watchface-format/custom-build/bg_stock_preview.png`,
   `bg_mod_preview.png`.
 - **Staged tree:** `scratch/watchface-format/custom-build/stage/2/`.
+
+---
+
+## CLI usage (reusable tools)
+
+The recipe above is generalized into two committed, **stdlib-only** CLIs (no Pillow required —
+they never re-encode assets, they only move bytes):
+
+- **`scripts/dial_unpack.py <dial.bin> <outdir>`** — extract a dial to a working dir, preserving
+  the exact tree (incl. the slot dir), and print a manifest summary.
+- **`scripts/dial_pack.py <workdir> <out.bin> [--no-verify]`** — repack a working dir into a
+  valid GTX2 dial. **Always DEFLATE-9, never store.** Preserves the slot dir + directory entries,
+  passes asset bytes through untouched, self-checks archive integrity, and (unless `--no-verify`)
+  warns on the documented gotchas: missing `firmware/dial.json`, unparseable manifest, missing
+  `app_preview.png`/`preview_0565.bmp`, and any `*_0565.bmp` that isn't authored as 24-bit.
+
+`<workdir>` for `dial_pack.py` is the directory that **contains** the slot dir (i.e. exactly what
+`dial_unpack.py` extracted into). Flat dials (no slot dir) work the same way.
+
+### Typical workflow
+```bash
+python3 scripts/dial_unpack.py watchfaces/cw07630401.bin build/     # -> build/2/firmware/...
+#  ...edit build/2/firmware/dial.json and assets; regenerate both previews...
+python3 scripts/dial_pack.py   build/ watchfaces/custom/mydial.bin  # DEFLATE-9, verified
+```
+
+### Round-trip test result (verified 2026-07-11, system Python 3.12, no venv)
+Unpack a stock dial then repack, for both a slot-dir dial and a flat dial:
+
+| stock dial | layout | file set vs stock | assets | ZIP | dir markers |
+|---|---|---|---|---|---|
+| `cw07630401` | slot dir `2/` | **IDENTICAL** (116 files) | all byte-identical (md5) | valid, all DEFLATE | 16/16 exact |
+| `act06120103` | flat `firmware/` | **IDENTICAL** (76 files) | all byte-identical (md5) | valid, all DEFLATE | 8 → 9* |
+
+\* The packer emits standard directory entries, so the flat dial gains one benign `firmware/`
+directory marker that stock `act06120103` happened to omit (it kept its *sub*-dir markers). This is
+structure-equivalent — the extracted tree is byte-identical either way — because ZIP directory
+markers are optional metadata implied by the file paths. The safety-check warnings were also
+confirmed to fire (e.g. packing a tree with `app_preview.png` removed emits the missing-preview
+warning) and to be suppressible with `--no-verify`.
