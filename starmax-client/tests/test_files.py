@@ -165,6 +165,33 @@ def test_orphan_continuation_raises():
             r.feed(bytes([marker, 0x86, 0x00]))
 
 
+def test_binary_0e_record_large_reassembly():
+    """Issue #14 residual: a large BINARY 0x0e flag=1 health record (e.g. cat1 ~715 B) spans
+    C1 + 0xC2* + 0xC3. Empirically (every 0x0e flag=1 frame across captures/) a flag=1 record
+    carries NO CRC and its LEN == total, so ``_declared_total`` returns LEN and the record must
+    reassemble byte-exact with no orphan/truncation. (flag=0 0x0e frames are CRC'd, LEN==total-2.)
+    This locks the binary-record reassembly path across MTUs 23..240 (23 = many 0xC2 middles).
+    """
+    total = 715
+    payload = bytes(i & 0xFF for i in range(total - framing.HEADER_LEN))
+    hdr = bytes([framing.SOF, 0x88, framing.DIR_WATCH_TO_APP, framing.PROTO_VER,
+                 1, framing.OP_HEALTH_SYNC, total & 0xFF, (total >> 8) & 0xFF, 0, 0, 0])
+    frame = hdr + payload
+    assert len(frame) == total
+    for mtu in (23, 64, 128, 240):
+        pdus = _refragment(frame, mtu, seq=frame[1])
+        assert all(p[0] == framing.MIDDLE for p in pdus[1:-1]) and pdus[-1][0] == framing.CONT
+        r = framing.Reassembler(direction=framing.DIR_WATCH_TO_APP)
+        done = []
+        for p in pdus:
+            done += r.feed(p)
+        assert len(done) == 1, f"mtu={mtu}: got {len(done)} frames"
+        fr = done[0]
+        assert fr.raw == frame and fr.is_binary and fr.crc_ok is None    # binary: no CRC
+        assert fr.opcode == framing.OP_HEALTH_SYNC and fr.flag == 1
+        assert fr.payload == payload                                     # byte-exact, no loss
+
+
 # --------------------------------------------------------------- schema-derived (structural)
 def test_dial_switch_structure():
     fr = framing.parse_frame(FL.build_dial_switch(5123, color=2, align=1, seq=1))
