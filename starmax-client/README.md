@@ -1,13 +1,17 @@
 # starmax-client
 
 A **standalone** Python BLE client for the **Starmax GTX2** (Runmefit) smartwatch, runnable
-from this Linux desktop. It speaks the watch's Nordic-UART command protocol directly — no
-vendor app, no cloud account (see [Bind / auth](#bind--auth-dependency)).
+from this Linux desktop. It speaks the watch's custom BLE command protocol directly (GATT service
+`0x0FF0`, **not** Nordic UART) — no vendor app, no cloud account (see [Bind / auth](#bind--auth-dependency)).
 
 > This is JP's personal tool. It is **separate** from the Gadgetbridge coordinator work under
 > `../Gadgetbridge/` and is **not** part of that PR. The protocol it implements is decoded in
 > [`../docs/protocol-spec.md`](../docs/protocol-spec.md) (authoritative) and
 > [`../docs/decode-notes.md`](../docs/decode-notes.md).
+
+> **📖 Full command reference:** [`docs/command-reference.md`](docs/command-reference.md) — all
+> **35 module commands** + the 6 core verbs, with `[CAP]`/`[SCHEMA]` confidence tags, wire opcodes,
+> and usage examples.
 
 ## What it does
 
@@ -15,6 +19,7 @@ vendor app, no cloud account (see [Bind / auth](#bind--auth-dependency)).
 |---|---|---|
 | `scan` | — | Find advertising `GTX2-*` watches |
 | `pair` | `0x01` | Connect + run the bind handshake, print the device descriptor |
+| `activate` | multi | **Full setup handshake** — take a fresh watch off its "pair with the app" screen |
 | `set-time` | `0x02` | Set the watch clock to now (local timezone) |
 | `notify` | `0x11` / `0x13` | Push a notification (detailed with title+body, or summary line) |
 | `find` | `0x18` | Ring/buzz the watch |
@@ -87,6 +92,22 @@ python3 -m venv venv
 
 Everything except the BLE transport is pure stdlib.
 
+## Linux / BlueZ: force the adapter LE-only (required for live use)
+
+The GTX2 is **dual-mode** (BR/EDR + LE). Its command service (`0x0FF0`) lives on the **LE**
+transport, but BlueZ left to itself often connects the **classic (BR/EDR)** transport first — so
+`bleak` connects yet the GATT command service is absent and every live command times out. Android
+and Gadgetbridge force an LE connection automatically; on Linux you must do it by hand:
+
+```bash
+sudo btmgmt power off && sudo btmgmt bredr off && sudo btmgmt power on
+```
+
+This disables BR/EDR on the adapter so BlueZ can only connect over LE. Verify with `btmgmt info`
+(BR/EDR should be gone from `current settings`). Restore dual-mode later with `sudo btmgmt bredr on`
+(or reboot). Do this **before** `pair` / `activate` / any live command — it is the single most
+common reason a live connection "succeeds" but no command gets through.
+
 ## Usage
 
 ```bash
@@ -95,6 +116,9 @@ Everything except the BLE transport is pure stdlib.
 
 # Connect + bind, print firmware / chipset / screen / MAC
 ./venv/bin/python -m starmax_client pair --address AA:BB:CC:DD:EE:FF
+
+# Full setup handshake — takes a fresh/factory-reset watch off its "pair with the app" screen:
+./venv/bin/python -m starmax_client activate
 
 # If you omit --address, the tool scans and uses the first GTX2-* it finds:
 ./venv/bin/python -m starmax_client set-time
@@ -129,7 +153,7 @@ starmax_client/
     notify.py     app notifications, incoming call, music, camera
     files.py      dial list/switch, file/OTA transfer plans, sport, NFC
   records.py      0x0e flag=1 binary health-record header decode (date/category)
-  transport.py    bleak NUS transport (scan, connect, notify reassembly, fragmented writes)
+  transport.py    bleak BLE transport (custom 0x0FF0 service; scan, connect, reassembly, fragmented writes)
   cli.py          argparse CLI + runtime auto-discovery/wiring of command modules
 ```
 
@@ -159,7 +183,7 @@ frames captured from the watch** (`../captures/*.log`), plus the canonical CRC c
 
 ```bash
 cd starmax-client
-./venv/bin/python -m pytest        # 146 tests (grows as command modules are added)
+./venv/bin/python -m pytest        # full offline suite (grows as command modules are added)
 ```
 
 Coverage:
@@ -195,6 +219,10 @@ adapter + bleak path is functional. Good to go for the live test once the watch 
 
 Not yet run: requires the GTX2 physically near this machine and advertising. Build + offline
 tests are complete; the live pass is pending hardware.
+
+> **Prerequisite (Linux/BlueZ):** apply the [LE-only workaround](#linux--bluez-force-the-adapter-le-only-required-for-live-use)
+> first, or BlueZ connects the classic transport and the `0x0FF0` command service is missing.
+> For a fresh watch, `activate` (not just `pair`) is what clears the "pair with the app" screen.
 
 1. **Power the watch and bring it near katana.** If it was previously bonded to the phone,
    forget it there first (or it may not accept a new central).

@@ -1,0 +1,156 @@
+# starmax-client — full command reference
+
+Every command the standalone client exposes: the **6 interactive core verbs** + the **35
+auto-discovered module commands** (health / settings / notify / files). This is the human-readable
+companion to the live, always-authoritative listing:
+
+```bash
+./venv/bin/python -m starmax_client commands --list
+```
+
+All examples assume the venv (`./venv/bin/python -m starmax_client …`). **Every module command
+supports `--dry-run`** — it builds the frame and prints it as hex without connecting to any watch,
+so the whole surface is safe to explore offline.
+
+---
+
+## Confidence tags
+
+Each builder's docstring (and the `--list` output) carries a confidence tag. **Read it before
+trusting a command against real hardware.**
+
+| Tag | Meaning |
+|---|---|
+| **`[CAP]`** | Byte-shape **confirmed against a real capture** frame (cited to `../docs/protocol-spec.md` §). The wire opcode and payload are what the vendor app actually sent. Safe to send. |
+| **`[SCHEMA]`** | Payload built faithfully from the APK protobuf schema (`../docs/apk-protobuf-schema.md`), but the **wire opcode is UNRESOLVED** — the feature never appeared in a capture, and per protocol-spec §1.4 the SDK's high-level opcodes are *not* guaranteed to be the wire opcodes. The message *body* is schema-exact; the framing is a best-effort carrier. **Experimental — prefer `--dry-run`.** |
+| **`[SCHEMA/INFERRED]`** / **`[SCHEMA, UNVERIFIED]`** | Same as `[SCHEMA]`: schema-derived, opcode/behaviour inferred, not hardware-validated. |
+
+> Rule of thumb: `[CAP]` commands are real; `[SCHEMA]` commands are educated experiments you should
+> `--dry-run` and, ideally, confirm with a live capture before relying on.
+
+---
+
+## Core verbs (interactive; top-level)
+
+| Verb | Wire opcode | Tag | Purpose |
+|---|---|---|---|
+| `scan` | — | — | Find advertising `GTX2-*` watches |
+| `pair` | `0x01` | [CAP] | Connect + bind handshake, print the device descriptor (fw build, chipset `UC6228CI`, screen, MAC) |
+| **`activate`** | multi | [CAP] | **Full setup handshake** — takes a fresh/factory-reset watch **off its "pair with the app" screen** (see below) |
+| `set-time` | `0x02` | [CAP] | Set the watch clock to now (local timezone) |
+| `notify` | `0x11`/`0x13` | [CAP] | Push a notification (`--body` for detailed; `--summary` for a count line) |
+| `find` | `0x18` | [CAP] | Ring/buzz the watch (`--duration N`, `--stop`) |
+| `sync-health` | `0x0e` f1 | [CAP] | Pull health/history records (`--category N`, `--raw`) |
+| `commands --list` | — | — | Print every auto-discovered module command, grouped, with a sample frame |
+
+```bash
+./venv/bin/python -m starmax_client scan
+./venv/bin/python -m starmax_client pair --address AA:BB:CC:DD:EE:FF
+./venv/bin/python -m starmax_client activate                 # off the pairing screen
+./venv/bin/python -m starmax_client set-time
+./venv/bin/python -m starmax_client notify "Build green" --body "142 tests passed"
+./venv/bin/python -m starmax_client find --duration 5
+./venv/bin/python -m starmax_client sync-health --category 2 # SpO2 only
+```
+
+### The `activate` handshake (what it sends)
+
+`activate` replays the **captured, byte-faithful** first-pairing sequence the Runmefit app uses,
+so a fresh watch accepts the client as its companion and leaves the pairing screen. It mirrors the
+Gadgetbridge coordinator's `initializeDevice`. Order (each step a real opcode):
+
+1. `0x01` **bind** (empty payload) → device descriptor
+2. `0x22` setting query · `0x05` device-state query · `0x16` dial/resource-list query
+3. `0x02` **set-time** (local now)
+4. `0x0e` health-switch read (flag 0) → `0x0e` health-switch write (enable categories)
+5. `0x04` preferences → `0x03` user-profile read → `0x03` **user-profile push** (the finalizer)
+
+If the watch still shows "pair with the app" after `activate`, re-run once connected, and confirm
+the BlueZ **LE-only** workaround below is applied.
+
+---
+
+## `health` group (12) — measurement, history, realtime
+
+| Command | Tag | Wire | Purpose |
+|---|---|---|---|
+| `health-switch-read` | [CAP] | `0x0e` f0 | Read per-category health-detection switches |
+| `health-switch-write` | [CAP] | `0x0e` f0 | Enable/disable per-category detection (`--categories`, `--value`) |
+| `history-sync <cat>` | [CAP] | `0x0e` f1 | Request one history record (reply is a **binary** record) |
+| `history-status <cat>` | [CAP] | `0x0e` f1 | Read-status variant (`subop=1`) |
+| `hr-history` | [CAP] | `0x0e` f1 | HR / daily-activity history (category 0) |
+| `spo2-history` | [CAP] | `0x0e` f1 | SpO2 history (category 2) |
+| `sleep-history` | [CAP] | `0x0e` f1 | Sleep history (category 5) |
+| `realtime-open` | [SCHEMA] | — | Enable realtime streaming for given metrics |
+| `realtime-measure` | [SCHEMA] | — | One-shot realtime measurement trigger |
+| `hr-config` | [SCHEMA] | — | Continuous HR-monitoring config |
+| `health-interval` | [SCHEMA] | — | Auto-measure interval for a metric |
+| `female-health-set` | [SCHEMA] | — | Menstrual-cycle config |
+
+```bash
+./venv/bin/python -m starmax_client history-sync 5 --dry-run     # sleep request frame
+./venv/bin/python -m starmax_client hr-history --dry-run
+```
+
+## `settings` group (14) — profile, reminders, display
+
+| Command | Tag | Wire | Purpose |
+|---|---|---|---|
+| `user-profile` | [CAP] | `0x03` | Set profile (height/weight/birth-year/sex) + step & distance goals |
+| `setting-query` | [CAP] | `0x22` | Read a generic setting value (`--key`) |
+| `alarm-get` / `alarm-set` | [CAP] | `0x07` | Read / write an alarm (`--hour --minute [--off]`) |
+| `device-state` | [SCHEMA] | `0x82` | time/unit/temp format, language, backlight, screen, raise-to-wake |
+| `wrist-raise` | [SCHEMA] | `0x82` | Toggle raise-to-wake only (`--on 0/1`) |
+| `sport-goals` | [SCHEMA] | `0x8A` | Daily step / calorie / distance goals |
+| `dnd` | [SCHEMA] | `0xB4` | Do-not-disturb / quiet hours (`--start --end [--all-day] [--off]`) |
+| `sedentary` | [SCHEMA] | `0xB6` | Sedentary / long-sit reminder (`--interval` min) |
+| `drink-water` | [SCHEMA] | `0xB7` | Drink-water reminder (`--interval` min) |
+| `event-reminders` | [SCHEMA] | `0xBB` | One event reminder (`--date --time --content`) |
+| `world-clock` | [SCHEMA] | `0x22`† | World-clock cities (`--cities id,id`) |
+| `aod` | [SCHEMA] | `0x22`† | Always-on-display schedule |
+| `date-format` | [SCHEMA] | `0x22`† | Date format (`--format N`) |
+
+`†` opcode absent from the SDK map too — framed on the observed generic-setting channel `0x22` as
+a best-effort carrier; the message body is schema-exact.
+
+```bash
+./venv/bin/python -m starmax_client user-profile --height 175 --weight 70 --birth-year 1990 --dry-run
+./venv/bin/python -m starmax_client dnd --start 22:00 --end 07:00 --dry-run
+./venv/bin/python -m starmax_client alarm-set --hour 7 --minute 30 --dry-run
+```
+
+## `notify` group (5) — phone → watch pushes
+
+| Command | Tag | Wire | Purpose |
+|---|---|---|---|
+| `notify-detailed` | [CAP] | `0x11` | Rich notification, title (f6) + body (f7), UTF-8 |
+| `notify-summary` | [CAP] | `0x13` | Summary/count line (f5), flag=1 |
+| `call` | [SCHEMA, UNVERIFIED] | — | Notify the watch of an incoming call (caller-ID) |
+| `music` | [SCHEMA, UNVERIFIED] | — | Push now-playing music state ("follow the phone") |
+| `camera` | [SCHEMA, UNVERIFIED] | — | Control the watch camera-remote UI |
+
+> Note: on Android/Gadgetbridge, **incoming-call ring and camera-shutter ride classic Bluetooth
+> (HFP / HID)**, not this command channel (`../docs/protocol-spec.md` §8, §9.6). The `call`/`camera`
+> commands here are schema-derived experiments for the standalone path.
+
+## `files` group (4) — dials, resources, sport
+
+| Command | Tag | Wire | Purpose |
+|---|---|---|---|
+| `dial-list` | [CAP] | `0x16` | Read the installed dial/resource list + active dial + storage |
+| `dial-switch` | [SCHEMA/INFERRED] | — | Switch the active watch face by id |
+| `nfc-list` | [SCHEMA/INFERRED] | — | Request the NFC card list |
+| `sport-control` | [SCHEMA/INFERRED] | — | Start / pause / resume / stop a sport session |
+
+> Dial **install**, AGPS, and firmware OTA ride the separate **bulk plane** (`D1`→`D2`→`D4` on the
+> same `0x0FF0` handles); see `../docs/firmware-dfu.md`. Those are library builders, not one-shot
+> CLI verbs.
+
+---
+
+## Adding a command (module contract)
+
+Drop a `starmax_client/commands/<group>.py` that defines `COMMANDS: {name: builder}` and
+`register(subparsers, client=None)` (each subcommand supporting `--dry-run`); it is auto-discovered
+— no CLI edit. Optional `GROUP`, `PARSERS`, and `SMOKE_ARGS`. Import the core absolutely
+(`from starmax_client import framing`). See the README's *module contract* section.
