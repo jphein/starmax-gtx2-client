@@ -1,0 +1,19 @@
+# --- Cloned reference repos (external; have their own git history, large) ---
+/Gadgetbridge/
+/RunmefitSDKDemo/
+
+# --- Raw captures & vendor firmware ---
+# Large (~250MB of bugreport zips) AND contain PERSONAL DATA
+# (notification text, account info, watch MAC address).
+# Kept locally only; sanitize before adding any to a public Codeberg issue/PR.
+/captures/
+/firmware/
+
+# --- Python / scratch ---
+__pycache__/
+*.pyc
+*.pyo
+
+# --- Editor / OS cruft ---
+*.swp
+.DS_Store
