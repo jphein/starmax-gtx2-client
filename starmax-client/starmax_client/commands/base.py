@@ -12,8 +12,8 @@ import datetime as _dt
 from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
-from . import framing
-from .protobuf import ProtobufWriter
+from starmax_client import framing
+from starmax_client.protobuf import ProtobufWriter
 
 # Wire opcodes (docs/protocol-spec.md §2)
 OP_BIND = 0x01
