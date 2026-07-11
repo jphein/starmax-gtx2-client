@@ -1,0 +1,164 @@
+"""Tests for the notify/telephony/media command group.
+
+Byte-exact where a real capture exists: the watch->app 0x10 control pushes are verbatim
+frames extracted from captures/final-*.log (PII-free control frames — only f1/f2 control
+codes, no personal content). Build-side notification tests are structural + PII-free
+(synthetic text). Schema-derived (UNVERIFIED) builders are checked for schema-correct
+payloads and for using the UNVERIFIED_* opcode constants.
+"""
+import argparse
+import asyncio
+
+from starmax_client import framing, protobuf as pb
+from starmax_client.commands import notify as N
+
+
+# --- real captured watch->app 0x10 control pushes (byte-exact vectors) ---------------
+MEDIA_PLAYPAUSE = "c180000100100f00000000080110014c67"   # f1=1 f2=1  media play/pause (§9.4)
+MEDIA_NEXT      = "c180000100100f00000000080110022f57"   # f1=1 f2=2  media next
+MEDIA_PREV      = "c180000100100f00000000080110030e47"   # f1=1 f2=3  media prev
+FIND_PHONE_F2   = "c180000100100f00000000080210027f0e"   # f1=2 f2=2  find-phone (§9.5)
+FIND_PHONE_F4   = "c180000100100d0000000008046859"       # f1=4       find-phone (2-byte payload)
+RECORDS_9       = "c180000100100f00000000080310092488"   # f1=3 f2=9  records-available (§7)
+RECORDS_15      = "c180000100100f000000000803100fe2e8"   # f1=3 f2=15
+RECORDS_8       = "c180000100100f00000000080310080598"   # f1=3 f2=8
+
+ALL_PUSHES = [MEDIA_PLAYPAUSE, MEDIA_NEXT, MEDIA_PREV, FIND_PHONE_F2, FIND_PHONE_F4,
+              RECORDS_9, RECORDS_15, RECORDS_8]
+
+
+# ---------------------------------------------------------------- byte-exact parse (VERIFIED)
+def test_captured_pushes_pass_crc():
+    """Every real 0x10 push parses and its CRC-16 verifies (proves codec + vectors)."""
+    for hexstr in ALL_PUSHES:
+        fr = framing.parse_frame(bytes.fromhex(hexstr))
+        assert fr.opcode == N.OP_CONTROL_PUSH
+        assert fr.crc_ok is True, f"CRC failed for {hexstr}"
+
+
+def test_parse_media_pushes():
+    for hexstr, action in [(MEDIA_PLAYPAUSE, N.MediaAction.PLAY_PAUSE),
+                           (MEDIA_NEXT, N.MediaAction.NEXT),
+                           (MEDIA_PREV, N.MediaAction.PREV)]:
+        ev = N.parse_control_push(bytes.fromhex(hexstr))
+        assert ev.kind is N.ControlKind.MEDIA and ev.f1 == 1 and ev.media_action is action
+
+
+def test_parse_find_phone():
+    for hexstr, f1 in [(FIND_PHONE_F2, 2), (FIND_PHONE_F4, 4)]:
+        ev = N.parse_control_push(bytes.fromhex(hexstr))
+        assert ev.kind is N.ControlKind.FIND_PHONE and ev.f1 == f1
+
+
+def test_parse_records_available():
+    for hexstr, count in [(RECORDS_9, 9), (RECORDS_15, 15), (RECORDS_8, 8)]:
+        ev = N.parse_control_push(bytes.fromhex(hexstr))
+        assert ev.kind is N.ControlKind.RECORDS_AVAILABLE and ev.records_count == count
+
+
+def test_parse_accepts_payload_or_frame():
+    frame = bytes.fromhex(MEDIA_NEXT)
+    payload = framing.parse_frame(frame).payload
+    assert N.parse_control_push(frame).f2 == N.parse_control_push(payload).f2 == 2
+
+
+def test_parse_rejects_wrong_opcode():
+    import pytest
+    wrong = N.build_notification_detailed("x", seq=1)   # a 0x11 frame
+    with pytest.raises(ValueError):
+        N.parse_control_push(wrong)
+
+
+# ---------------------------------------------------------------- build: notifications (VERIFIED, from base)
+def test_notification_detailed_structure():
+    fr = framing.parse_frame(N.build_notification_detailed("Hello", "World", seq=0x2d))
+    assert fr.opcode == N.OP_NOTIFY_DETAILED and fr.flag == 0
+    f = {k: v for k, _w, v in pb.parse(fr.payload)}
+    assert f[1] == 1 and f[2] == 2 and f[3] == 6 and f[4] == 100 and f[5] == 0
+    assert f[6] == b"Hello" and f[7] == b"World"
+
+
+def test_notification_summary_structure():
+    fr = framing.parse_frame(N.build_notification_summary("3 messages", seq=0x44))
+    assert fr.opcode == N.OP_NOTIFY_SUMMARY and fr.flag == 1
+    f = {k: v for k, _w, v in pb.parse(fr.payload)}
+    assert f[1] == 2 and f[2] == 0 and f[3] == 2 and f[4] == 34 and f[5] == b"3 messages"
+
+
+def test_notification_detailed_utf8():
+    fr = framing.parse_frame(N.build_notification_detailed("Café ☕", seq=1))
+    f = {k: v for k, _w, v in pb.parse(fr.payload)}
+    assert f[6].decode("utf-8") == "Café ☕"
+
+
+# ---------------------------------------------------------------- build: schema-derived (UNVERIFIED)
+def test_incoming_call_payload_matches_schema():
+    """Notify.PhoneControl {1:status, 2:type, 3:value}. Payload schema-correct; opcode UNVERIFIED."""
+    fr = framing.parse_frame(N.build_incoming_call("Alex Doe", call_type=N.CallType.INCOMING, seq=3))
+    assert fr.opcode == N.UNVERIFIED_OP_PHONE_CONTROL
+    f = {k: v for k, _w, v in pb.parse(fr.payload)}
+    assert f[1] == 1 and f[2] == int(N.CallType.INCOMING) and f[3] == b"Alex Doe"
+
+
+def test_music_state_payload_matches_schema():
+    """Notify.MusicControl {1:status, 2:type} — schema has NO metadata fields."""
+    fr = framing.parse_frame(N.build_music_state(N.MusicType.PAUSE, seq=4))
+    assert fr.opcode == N.UNVERIFIED_OP_MUSIC_CONTROL
+    f = {k: v for k, _w, v in pb.parse(fr.payload)}
+    assert f[1] == 1 and f[2] == int(N.MusicType.PAUSE)
+    assert set(f) == {1, 2}   # no phantom title/artist
+
+
+def test_camera_control_payload_matches_schema():
+    fr = framing.parse_frame(N.build_camera_control(N.CameraType.SHUTTER, seq=5))
+    assert fr.opcode == N.UNVERIFIED_OP_CAMERA_CONTROL
+    f = {k: v for k, _w, v in pb.parse(fr.payload)}
+    assert f[1] == 1 and f[2] == int(N.CameraType.SHUTTER)
+
+
+def test_app_to_watch_builds_carry_no_crc():
+    """All builders are app->watch commands: LEN == total, no CRC trailer (§1.1)."""
+    for frame in [N.build_notification_detailed("x", seq=1),
+                  N.build_notification_summary("y", seq=1),
+                  N.build_incoming_call("z", seq=1),
+                  N.build_music_state(N.MusicType.PLAY, seq=1),
+                  N.build_camera_control(N.CameraType.ENTER, seq=1)]:
+        fr = framing.parse_frame(frame)
+        assert fr.crc_ok is None and fr.length_field == len(frame)
+
+
+# ---------------------------------------------------------------- registry / CLI contract
+def test_commands_dict_are_callable_builders():
+    assert set(N.COMMANDS) == {"notify-detailed", "notify-summary", "call", "music", "camera"}
+    assert all(callable(fn) for fn in N.COMMANDS.values())
+
+
+def test_group_attribute():
+    assert N.GROUP == "notify"
+
+
+def test_register_adds_subcommands():
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers()
+    N.register(sub, client=None)
+    assert set(N.COMMANDS).issubset(set(sub.choices))
+
+
+def test_register_dry_run_prints_hex(capsys):
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers()
+    N.register(sub, client=None)
+    args = p.parse_args(["notify-summary", "2 msgs", "--dry-run"])
+    rc = asyncio.run(args.func(args))
+    assert rc == 0
+    out = capsys.readouterr().out.strip()
+    fr = framing.parse_frame(bytes.fromhex(out))   # bare hex line round-trips to a frame
+    assert fr.opcode == N.OP_NOTIFY_SUMMARY
+
+
+def test_enum_cli_parsing():
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers()
+    N.register(sub, client=None)
+    args = p.parse_args(["music", "next", "--dry-run"])
+    assert args.action is N.MusicType.NEXT
