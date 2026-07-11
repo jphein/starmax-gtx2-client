@@ -32,6 +32,10 @@ last 2  : CRC-16, little-endian
 **entire frame from the 0xC1 SOF up to the CRC**, stored **little-endian**. Verified against 5 frames
 (incl. two identical-except-seq frames with differing CRCs). Exact algo the coordinator must use.
 
+> ⚠️ **`docs/protocol-spec.md` (verified decode) supersedes this file for opcodes/framing.** Two corrections:
+> **(a)** LEN is a **16-bit little-endian** field at off 6–7 (NOT 1-byte + 4 reserved; reserved is off 8–10) — needed for frames >255 B (e.g. the 377-B weather frame `LEN=79 01`).
+> **(b)** CRC is present **only on watch→app** frames (LEN = total−2); **app→watch commands carry NO CRC** (LEN = total). The coordinator must NOT append a CRC to outgoing frames.
+
 ### Opcodes identified so far (byte 5) — request/response echo confirmed
 | opcode | meaning (inferred) | evidence |
 |---|---|---|
@@ -42,8 +46,9 @@ last 2  : CRC-16, little-endian
 | 0x22 | setting get/set | short protobuf `08 01 10 f4 01` (=244) |
 | 0x0e | health/settings block | sub-reads `08 00/01/02 10 00 18 00` |
 
-| 0x11 | **notification (title+body)** | text field (protobuf field 5 = 0x2a): e.g. `How to use ExampleOrg.org:` |
-| 0x13 | **notification (summary/count)** | text e.g. `4 new messages`, `Syncing new mail`, `5 new messages` |
+| 0x11 | **notification (app/email, title+body)** | text field (protobuf field 5 = 0x2a): e.g. `How to use ExampleOrg.org:` |
+| 0x12 | **weather** (verified) | city + current temp + condition + 24h hourly + 3-day daily + pressure×100. NOTE: the `Anytown ABC` string is the *weather location*, not a caller-ID (earlier call reading was wrong). |
+| 0x13 | **notification (SMS / messages)** | full SMS text (e.g. `ExampleSender: Your Example benefits…`) and `N new messages` summaries |
 
 Payload is **protobuf**. Notification text is UTF-8 in protobuf field 5 (`0x2a`). The watch shows only a
 count by its own UI choice — the protocol **does** carry full title/body, so the coordinator can send content.
