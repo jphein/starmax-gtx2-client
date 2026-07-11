@@ -24,3 +24,6 @@ __pycache__/
 # Community RE tools (cloned) + downloaded watch-face samples (vendor binaries)
 /tools/
 /watchfaces/
+
+# Agent working files / reproducible decoders (outputs promoted to docs/)
+/scratch/
