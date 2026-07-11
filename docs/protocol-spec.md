@@ -83,7 +83,7 @@ decoded behaviour from the captures, not by numeric value.
 | `0x05` | 0 | W+N | read device state | MAC + fw/version struct | N:`080110021a12aabbccddeeffe80707001800130031002700` |
 | `0x07` | 0 | W+N | alarm clock get/set | **alarm clock get/set** | see §9.3 |
 | `0x0e` | 0 | W+N | `HealthSwitch`/`RealTimeSwitch` config | health-detection master switches | see §5 |
-| `0x0e` | 1 | W+N | **history/health data sync** (0x6x→0xEx family) | binary health records by category | see §6 |
+| `0x0e` | 1 | W+N | **history/health data sync** | binary health records by category | see §6 |
 | `0x10` | 0 | N | (watch→app push/control) | status ping **and** watch-originated controls: **media** (`f1=1`) & **find-phone** (`f1=2`); status `f1=3`/`f1=4` | N:`0803 1009`; media `08 01 10 01`; see §9.4–9.5 |
 | `0x11` | 0 | W+N | notification — **detailed** (title/body) | push rich notification | W:`08011002180620642800 32 1a "<notification title>"` |
 | `0x12` | 0 | W+N | weather push | push weather (current+hourly+daily) | see §3.7 |
@@ -389,7 +389,7 @@ stack provides for free:
 | feature | direction | channel | who implements |
 |---|---|---|---|
 | Dial install | phone→watch | **NUS bulk plane** (D1→D2→D4) | coordinator |
-| Dial apply/switch | phone→watch | auto-applied by install (standalone 0xED not captured) | coordinator |
+| Dial apply/switch | phone→watch | auto-applied by install (standalone switch command not captured) | coordinator |
 | Find-device (ring watch) | phone→watch | **NUS C1 `0x18`** | coordinator |
 | Alarm get/set | phone→watch | **NUS C1 `0x07`** | coordinator |
 | Media transport (play/pause/next/prev) | watch→phone | **NUS C1 `0x10`** (NOT AVRCP) | coordinator |
@@ -475,14 +475,14 @@ Exhaustively ruled out across `workout-*` and `final-*`:
   (The many ~39.6/−121 "hits" in the D2 scan are the AGPS almanac's own coarse-position data,
   which the phone pushes TO the watch — not a track FROM it.)
 - **Not in 0x0e history**: request categories are only `0,1,2,3,4,5,7`; none is a sport/track
-  category, and no `0xE1`-style summary (duration/type/distance/speed/pace) record appears. cat 0
+  category, and no sport-summary (duration/type/distance/speed/pace) record appears. cat 0
   merely accumulates step/HR intervals.
 
 The watch HAS a GPS receiver (AGPS ephemeris is pushed to it), so a track likely exists on-device
 but the **sport-history sync was never triggered** in these
 captures — the ~30 s workout produced only live-screen metrics, no post-workout upload. **Verdict:
 QUEUE A FRESH CAPTURE** that (a) runs a workout, then (b) explicitly pulls workout history in the
-app (Records/History screen) so the 0x61/0xE1 exchange (likely another `D1`-announced file or a
+app (Records/History screen) so the stored sport-history read/response exchange (likely another `D1`-announced file or a
 new `0x0e`/bulk flow) is on the wire. Until then the trackpoint format is genuinely undetermined.
 
 ---
@@ -492,7 +492,7 @@ new `0x0e`/bulk flow) is on the wire. Until then the trackpoint format is genuin
 **Needs a FRESH capture (data genuinely absent from all current traces):**
 1. **Workout GPS track + summary** — proven absent from C1, the bulk plane, and 0x0e history
    (§9.7). The sport-history sync was never triggered. Capture: run a workout, then open the
-   app's Records/History screen to force the `0x61/0xE1` pull.
+   app's Records/History screen to force the stored sport-history pull (vendor-SDK-suggested opcode; not confirmed from our captures).
 2. **Blood pressure** category — no BP measurement was ever taken; its 0x0e category (candidate
    cat 1 or 7) is unconfirmed. Capture a manual BP reading.
 3. **Dial switch-to-existing** (by Id; opcode undetermined) — only install+auto-apply was
