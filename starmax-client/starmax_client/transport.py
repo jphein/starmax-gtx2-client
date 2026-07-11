@@ -1,8 +1,10 @@
-"""Nordic UART Service (NUS) transport for the GTX2, built on bleak.
+"""Custom command-service transport for the GTX2, built on bleak.
 
-    Service : 6E400001-B5A3-F393-E0A9-E50E24DCCA9D
-    Write   : 6E400002-...  (app->watch, Write Without Response)
-    Notify  : 6E400003-...  (watch->app, Handle Value Notification)
+    Service : 00000FF0-0000-1000-8000-00805F9B34FB — custom 16-bit GATT service 0x0FF0
+              (NOT Nordic UART; verified vs live GATT discovery + the capture). The SDK/APK
+              references NUS-style UUIDs, but the GTX2 firmware exposes 0x0FF0.
+    Write   : 00000001-...  ATT handle 0x0026 (app->watch, Write Without Response)
+    Notify  : 00000002-...  ATT handle 0x0028 (watch->app, Handle Value Notification)
 
 Everything here is async. The codec (framing/commands) is transport-independent and fully
 unit-tested offline; this module only moves bytes over BLE and reassembles inbound frames.
@@ -18,9 +20,11 @@ from .framing import Frame
 
 log = logging.getLogger("starmax_client.transport")
 
-NUS_SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9d"
-NUS_WRITE = "6e400002-b5a3-f393-e0a9-e50e24dcca9d"   # app -> watch
-NUS_NOTIFY = "6e400003-b5a3-f393-e0a9-e50e24dcca9d"  # watch -> app
+# Custom command service 0x0FF0 (verified vs live GATT discovery + capture) — NOT Nordic UART.
+# The SDK/APK references NUS-style UUIDs, but the GTX2 firmware exposes this service instead.
+CMD_SERVICE = "00000ff0-0000-1000-8000-00805f9b34fb"
+CMD_WRITE = "00000001-0000-1000-8000-00805f9b34fb"   # app -> watch, ATT handle 0x0026
+CMD_NOTIFY = "00000002-0000-1000-8000-00805f9b34fb"  # watch -> app, ATT handle 0x0028
 
 DEFAULT_NAME_PREFIX = "GTX2"
 
@@ -97,13 +101,13 @@ class StarmaxClient:
         # ATT MTU minus the 3-byte ATT write header = usable payload per PDU.
         mtu = getattr(self._client, "mtu_size", 23) or 23
         self._mtu_payload = max(20, mtu - 3)
-        await self._client.start_notify(NUS_NOTIFY, self._on_notify)
+        await self._client.start_notify(CMD_NOTIFY, self._on_notify)
         log.info("connected to %s (mtu=%d, pdu payload=%d)", self.address, mtu, self._mtu_payload)
 
     async def disconnect(self) -> None:
         if self._client is not None:
             try:
-                await self._client.stop_notify(NUS_NOTIFY)
+                await self._client.stop_notify(CMD_NOTIFY)
             except Exception:
                 pass
             await self._client.disconnect()
@@ -136,7 +140,7 @@ class StarmaxClient:
         if self._client is None:
             raise RuntimeError("not connected")
         for pdu in framing.frame_to_pdus(frame, self._mtu_payload):
-            await self._client.write_gatt_char(NUS_WRITE, pdu, response=False)
+            await self._client.write_gatt_char(CMD_WRITE, pdu, response=False)
 
     async def request(self, frame: bytes, expect_opcode: int, *, timeout: float = 5.0
                       ) -> Optional[Frame]:
