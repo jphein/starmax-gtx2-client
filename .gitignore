@@ -17,3 +17,6 @@ __pycache__/
 # --- Editor / OS cruft ---
 *.swp
 .DS_Store
+
+# Vendor APK (large binary, static-analysis reference)
+/vendor-app/
