@@ -75,7 +75,7 @@ Full opcode map across all captures = next step (cross-ref `runmefit-sdk-opcodes
 - **Flashed image:** `cb05_yhzn01_v1.0.3_20241218_02.ota`, 2,148,064 B, sha256 `5dac413b0e8e68581d5de1d6916f022727ef9a96bacc4003e1751f86c2967cc0`. Saved to `firmware/`.
 - **Image format:** magic `FA EE EB DE` + TOC; contains `firmware/zephyr.bin`. Strings = **Zephyr RTOS** → GTX2 runs Zephyr+LVGL on the ATS3085. Unpackable with the community ATS3085S unpacker.
 - **DFU transport = `0xD2` bulk channel.** Frame = `D2 | counter | <234 bytes raw image>`; chunk N = image bytes `[N·234 : N·234+234]`. Verified: captured payloads land at image offsets 966·234, 3966·234, 7966·234 exactly. NOT encrypted. Same channel also carries watch-face `.bin` blobs.
-- Capture `fw-complete-*` has ~10,214 D2 frames (~full 2.1 MB transfer) + `0xC1` DFU init handshake. **Out of MVP scope** (Gadgetbridge BLE task) but a complete dataset if we ever add OTA support.
+- Capture `fw-complete-*` has ~10,214 D2 frames (~full 2.1 MB transfer). **DFU is initiated on the BULK plane, NOT C1** (corrected): `D3` resume-query → `D1` announce (filename `res.ota` + size) → `D2` 234-B chunks (counter resets per file), acked every 15 chunks with a running **CRC-16/XMODEM** cumulative offset → `D4` end = whole-file CRC-16/XMODEM (0xAA0D). Image CRC-32 (header+0x04) = 0xE6E6BB23, verified. See `docs/firmware-dfu.md` (authoritative). **Out of MVP scope** but a complete dataset if we add OTA.
 
 ## Segments captured (cumulative ring-buffer snapshots)
 - `pairing-*` — first bind + auth handshake (~2151 pkt)
