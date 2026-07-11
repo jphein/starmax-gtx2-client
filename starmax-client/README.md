@@ -20,8 +20,59 @@ vendor app, no cloud account (see [Bind / auth](#bind--auth-dependency)).
 | `find` | `0x18` | Ring/buzz the watch |
 | `sync-health` | `0x0e` flag=1 | Pull health/history records (steps/HR, SpO2, sleep, …) |
 
-Also included as library builders (no CLI verb yet): **weather push** (`0x12`) and
-**alarms** (`0x07` get/set) — see `starmax_client/commands.py`.
+Also included as core library builders: **weather push** (`0x12`) and **alarms** (`0x07`
+get/set) — see `starmax_client/commands/base.py`.
+
+## Command modules (full command set)
+
+Beyond the core verbs above, the client exposes a much larger command surface split into
+**auto-discovered modules** under `starmax_client/commands/`. Each module (`health`, `settings`,
+`notify`, `files`) contributes a group of subcommands that the CLI wires in automatically — drop
+a new `commands/<group>.py` and it appears with no change to the CLI.
+
+List everything registered, grouped by module:
+
+```bash
+./venv/bin/python -m starmax_client commands --list
+```
+
+Every module subcommand supports **`--dry-run`** — it builds the frame and prints it as hex
+**without connecting to any watch**, so the full surface is safe to explore offline:
+
+```bash
+./venv/bin/python -m starmax_client health-switch-read --dry-run
+./venv/bin/python -m starmax_client history-sync 2 --dry-run          # SpO2 history request
+```
+
+Groups (run `commands --list` for the live, authoritative set):
+
+| Group | Examples | Confidence |
+|---|---|---|
+| `health` | `health-switch-read/write`, `history-sync`, `hr/spo2/sleep-history`, `realtime-open/measure` | HR/SpO2/sleep `[CAP]`; realtime + extra metrics `[SCHEMA]` |
+| `settings` | `user-profile`, `alarm-get/set`, `dnd`, `sedentary`, `drink-water`, `world-clock`, `aod`, `date-format` | profile/alarms `[CAP]`; reminders/world-clock `[SCHEMA]` |
+| `notify` | `notify-detailed/summary`, `call`, `music`, `camera` | notifications `[CAP]`; call/music/camera `[SCHEMA]` |
+| `files` | `dial-list`, `dial-switch`, `nfc-list`, `sport-control`, `ota-preview`, `send-file` | dial-list `[CAP]`; transfers are preview/plan builders |
+
+> **Confidence tags** in each builder's docstring: `[CAP]` = byte-shape confirmed against a real
+> capture; `[SCHEMA]` = built from the APK protobuf schema with the wire opcode **unresolved**
+> (never seen on the wire) — experimental, prefer `--dry-run` until validated on hardware.
+
+### Adding a command group (module contract)
+
+A `commands/<group>.py` module is auto-discovered when it defines:
+
+- **`COMMANDS: dict[str, builder]`** — command name → a builder returning a complete app→watch
+  frame (`bytes`) or a list of frames. This is the catalog `commands --list` prints and the
+  dry-run smoke test exercises as its coverage gate.
+- **`register(subparsers, client=None)`** — add the group's argparse subcommands; each must
+  support `--dry-run`. Handlers read the live client from `args._client` (the CLI injects a
+  connected+bound client for non-dry-run runs).
+- optional **`GROUP`** (display name), **`PARSERS`** (reply decoders), and **`SMOKE_ARGS`**
+  (`{command: kwargs}` sample args for builders whose required args aren't trivially sampled).
+
+Import the shared core **absolutely** (`from starmax_client import framing`), never by relative
+path. The discovery/registry API lives in `starmax_client/commands/__init__.py`;
+`commands/health.py` is the reference implementation.
 
 ## Install
 
@@ -70,10 +121,16 @@ starmax_client/
   crc.py          CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF; check 0x29B1)
   protobuf.py     minimal protobuf writer/reader (varint, len-delim, i32/i64)
   framing.py      0xC1 frame codec + 0xC3 fragment reassembly (direction-aware LEN/CRC)
-  commands.py     command builders (bind, set-time, notify, weather, health-sync, find, alarms)
+  commands/       command groups (auto-discovered; see "Command modules" above):
+    __init__.py   discovery + registry (COMMANDS/register contract) + legacy re-export
+    base.py       core builders (bind, set-time, notify, weather, health-sync, find, alarms)
+    health.py     health switches/history/realtime + parsers (HR, SpO2, sleep, …)
+    settings.py   profile, alarms, DND, reminders, world-clock, display toggles
+    notify.py     app notifications, incoming call, music, camera
+    files.py      dial list/switch, file/OTA transfer plans, sport, NFC
   records.py      0x0e flag=1 binary health-record header decode (date/category)
   transport.py    bleak NUS transport (scan, connect, notify reassembly, fragmented writes)
-  cli.py          argparse CLI
+  cli.py          argparse CLI + runtime auto-discovery/wiring of command modules
 ```
 
 ### Frame envelope (from `docs/protocol-spec.md` §1)
@@ -102,7 +159,7 @@ frames captured from the watch** (`../captures/*.log`), plus the canonical CRC c
 
 ```bash
 cd starmax-client
-./venv/bin/python -m pytest        # 47 tests
+./venv/bin/python -m pytest        # 146 tests (grows as command modules are added)
 ```
 
 Coverage:
@@ -116,6 +173,9 @@ Coverage:
 - **commands** — every builder reproduces its **real captured frame byte-for-byte**
   (bind, set-time, find on/off, alarm get/set, health-sync cat 0/5), plus structural checks
   for notifications and weather.
+- **integration** — a dry-run smoke gate (`tests/test_integration_smoke.py`) discovers every
+  command-group module and asserts each registered builder produces a structurally valid
+  app→watch frame with no BLE; it grows automatically as `commands/<group>.py` modules land.
 
 Test vectors live in `tests/fixtures.py` with per-frame provenance; all are PII-free by
 construction (control frames, a setting value, and published watch-face filenames only).

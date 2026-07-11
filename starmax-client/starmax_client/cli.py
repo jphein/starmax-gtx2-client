@@ -19,6 +19,8 @@ from . import protobuf as pb
 from .framing import Frame
 from .records import parse_health_record_header
 from .transport import DEFAULT_NAME_PREFIX, StarmaxClient, scan
+from . import framing
+from .commands import command_catalog, invoke_builder, register_all
 
 
 # --------------------------------------------------------------------------- helpers
@@ -164,6 +166,26 @@ async def cmd_sync_health(args) -> int:
     return 0
 
 
+async def cmd_commands(args) -> int:
+    """List every auto-discovered module command, grouped by module (offline, no BLE)."""
+    cat = command_catalog()
+    total = sum(len(v) for v in cat.values())
+    print(f"{total} module command(s) across {len(cat)} group(s):")
+    for group in sorted(cat):
+        print(f"\n  {group}  ({len(cat[group])})")
+        for name in sorted(cat[group]):
+            try:
+                res = invoke_builder(cat[group][name])
+                first = res if isinstance(res, (bytes, bytearray)) else res[0]
+                fr = framing.parse_frame(bytes(first), direction=framing.DIR_APP_TO_WATCH)
+                meta = f"op=0x{fr.opcode:02x} flag={fr.flag} {len(bytes(first))}B"
+            except Exception as e:  # noqa: BLE001 - listing must never crash on one builder
+                meta = f"(sample build failed: {e})"
+            print(f"      {name:<24} {meta}")
+    print("\n  core (interactive top-level verbs): scan  pair  set-time  notify  find  sync-health")
+    return 0
+
+
 # --------------------------------------------------------------------------- argparse
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m starmax_client",
@@ -202,7 +224,43 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--raw", action="store_true",
                     help="also hex-dump raw record bytes (may include biometrics)")
     sp.set_defaults(func=cmd_sync_health)
+
+    # Auto-discover feature-group command modules (health/settings/notify/files) and let each
+    # register its own subcommands. client=None at build time; main() injects a live, bound
+    # client at runtime for non-dry-run invocations (see _run). A group whose register() raises
+    # is skipped, never fatal.
+    for _problem in register_all(sub, client=None):
+        logging.getLogger("starmax_client.cli").debug("command-module: %s", _problem)
+
+    cp = sub.add_parser("commands",
+                        help="list every auto-discovered module command, grouped by module")
+    cp.add_argument("--list", action="store_true", help="list commands (the default action)")
+    cp.set_defaults(func=cmd_commands)
     return p
+
+
+async def _run(args) -> int:
+    """Dispatch a subcommand, injecting a live+bound client for module subcommands.
+
+    Feature-group subcommands (health/settings/…) declare an ``args._client`` default of None
+    and support ``--dry-run``. For a non-dry-run module subcommand we resolve the address,
+    connect, run the bind handshake, and hand the connected client to the module via
+    ``args._client``. Core verbs manage their own connection and are untouched.
+    """
+    needs_client = (hasattr(args, "_client") and getattr(args, "_client") is None
+                    and not getattr(args, "dry_run", False))
+    client = None
+    try:
+        if needs_client:
+            address = await _resolve_address(args)
+            if not address:
+                return 1
+            client = await _connect_and_bind(address)
+            args._client = client
+        return await args.func(args)
+    finally:
+        if client is not None:
+            await client.disconnect()
 
 
 def main(argv=None) -> int:
@@ -210,7 +268,7 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(levelname)s %(name)s: %(message)s")
     try:
-        return asyncio.run(args.func(args))
+        return asyncio.run(_run(args))
     except KeyboardInterrupt:
         return 130
     except Exception as e:  # noqa: BLE001 - surface a clean message, full trace under -v
