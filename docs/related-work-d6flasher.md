@@ -41,9 +41,9 @@ Every axis that matters is different:
 |---|---|---|---|
 | SoC | Nordic **nRF52832** (Cortex-M4) | Actions **ATS3085** (Cortex-M4F + CEVA DSP) | ❌ none |
 | RTOS / stack | Arduino / (FreeRTOS on PineTime) | **Zephyr + LVGL** | ❌ none |
-| BLE app protocol | **DaFit** family protocol | **Starmax** protobuf: `0xC1` envelope + CRC-16/CCITT-FALSE over NUS | ❌ different framing |
+| BLE app protocol | **DaFit** family protocol | **Starmax** protobuf: `0xC1` envelope + CRC-16/CCITT-FALSE over the `0x0FF0` command service | ❌ different framing |
 | Firmware image | Nordic DFU package (`.zip`/init-packet + `.bin`) | Actions `FA EE EB DE` TOC image containing `firmware/zephyr.bin` | ❌ none |
-| DFU transport | Nordic **Secure/Legacy DFU** GATT service | Custom **`0xD2` bulk channel** over NUS: `D2 \| counter \| 234 raw image bytes` | ❌ none |
+| DFU transport | Nordic **Secure/Legacy DFU** GATT service | Custom **`0xD2` bulk channel** over the custom GATT service: `D2 \| counter \| 234 raw image bytes` | ❌ none |
 | Tool *goal* | **Replace** stock firmware | **Talk to stock firmware** over BLE (no reflash) | ❌ opposite goal |
 
 Two of these are decisive on their own:

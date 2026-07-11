@@ -25,7 +25,7 @@ verifying computation is named inline so it can be re-checked.
 ---
 
 ## A. Transport & channels
-- **GATT = Nordic UART Service.** App→watch on ATT handle **0x0026** (`6E400002-…`, Write Command, ATT op 0x52); watch→app on **0x0028** (`6E400003-…`, Notification, op 0x1b).
+- **GATT = custom command service `0x0FF0`** (`00000ff0-0000-1000-8000-00805f9b34fb`; **not** Nordic UART). App→watch on write char `0x0001` (`00000001-…`, props 0x0c) at ATT handle **0x0026** (Write Command, ATT op 0x52); watch→app on notify char `0x0002` (`00000002-…`, props 0x10) at **0x0028** (Notification, op 0x1b; CCCD 0x0029). The `0xD2` bulk/DFU plane rides this **same write char `0x0001` (handle 0x0026)** as C1 — verified: 10k+ `0xD2` writes on 0x0026 in the capture (see §A channel census). A secondary custom service `0xFFD0` (handles 0x001b–0x0023) appears in GATT discovery but carried **no observed traffic** — purpose undetermined.
 - **Two logical planes, discriminated by the first payload byte:**
   - `0xC1`/`0xC3` = **control plane** — protobuf commands (device info, time, notifications, settings, weather, watch-face list); `0xC3` = continuation of a >255 B `0xC1`.
   - `0xD1`/`0xD2`/`0xD3`/`0xD4` = **bulk plane** — a generic file-transfer sub-protocol.
@@ -97,7 +97,7 @@ STREAM (window = 15 chunks):
               crc == CRC16X(image[0:offset]); pace writes to the watch's ack cadence
           (on mismatch/disconnect: reconnect → D3 query → resume from staged_off — inferred)
 FINALIZE: → D4 (d4 00 00 <CRC16X(whole file)>); ← D4 ack (d4 00 00) == accepted
-APPLY (implicit): watch stages→verifies→commits→reboots (~30 s), then reconnects on NUS
+APPLY (implicit): watch stages→verifies→commits→reboots (~30 s), then reconnects on the command channel
 DONE:     re-read device info (C1 op 0x01) to confirm the new version
 ```
 Implementer notes: the transfer is **flow-controlled by the watch's D2-ack cadence** (15-chunk

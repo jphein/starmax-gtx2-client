@@ -114,7 +114,7 @@ Our coordinator is AI-built (dreamteam). Therefore:
 
 ## 6. Cross-references
 - Code patterns / classes to mirror: `docs/gadgetbridge-patterns.md`.
-- Protocol facts (framing, opcodes, NUS UUIDs): `docs/decode-notes.md`.
+- Protocol facts (framing, opcodes, GATT service/char UUIDs): `docs/decode-notes.md`.
 - Device-request issue draft: nebula-recovery's `device_request.yml` (link it from the PR).
 
 ---

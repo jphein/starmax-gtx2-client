@@ -80,7 +80,7 @@ That's why the coordinator imports them from `…devices.MoyoungHeartRateSampleP
 - `getSampleProvider(device, session)` `:122` → `new MoyoungActivitySampleProvider(...)`
 - `getSpo2SampleProvider` `:127`, `getBloodPressureSampleProvider` `:132`, `getStressSampleProvider` `:137` — one getter per metric GB knows about generically.
 - Capability flags (all just `return true`): `supportsActivityTracking` `:112`, `supportsHeartRateMeasurement` `:147`, `supportsSpo2` `:117`, `supportsRealtimeData` `:157`, `supportsRecordedActivities` `:172`, `supportsWeather` `:162`, `supportsMusicInfo` `:183`, `getAlarmSlotCount`=3 `:142`.
-- `createBLEScanFilters()` `:89` — filters by service UUID. **For Starmax use the NUS UUID `6E400001-…` and/or a `GTX2-*` name filter.**
+- `createBLEScanFilters()` `:89` — filters by service UUID. **For Starmax use the command service UUID `0x0FF0` (`00000ff0-0000-1000-8000-00805f9b34fb`) and/or a `GTX2-*` name filter.**
 - `getMtu()` `:282` = 20 (MoYoung). **GTX2 negotiates a larger MTU — set accordingly.**
 
 ---
@@ -208,7 +208,7 @@ MoYoung's framing is simpler than ours but the **class shape is exactly what to 
 ```
 C1 | seq | dir | 01(ver) | flag | opcode | len | 00 00 00 00 | <protobuf> | CRC16-LE
 ```
-So our `buildPacket` must additionally: assign a **seq** counter, set **dir**=0x01 (app→watch), append **CRC-16/CCITT-FALSE** (poly 0x1021, init 0xFFFF, no reflect, LE) over the whole frame, and **protobuf-encode** the payload. `putFragment` must handle **0xC3 continuation** frames for >MTU payloads (MoYoung just splits raw bytes; we have an explicit continuation channel). Transport is **NUS**: write char handle `0x0026` (`6E400002-…`), notify `0x0028` (`6E400003-…`) — not MoYoung's custom characteristics.
+So our `buildPacket` must additionally: assign a **seq** counter, set **dir**=0x01 (app→watch), append **CRC-16/CCITT-FALSE** (poly 0x1021, init 0xFFFF, no reflect, LE) over the whole frame, and **protobuf-encode** the payload. `putFragment` must handle **0xC3 continuation** frames for >MTU payloads (MoYoung just splits raw bytes; we have an explicit continuation channel). Transport is the **custom `0x0FF0` GATT service** (`00000ff0-0000-1000-8000-00805f9b34fb`): write char `0x0001` at handle `0x0026`, notify char `0x0002` at `0x0028` — not MoYoung's custom characteristics.
 
 ---
 

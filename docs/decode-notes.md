@@ -1,12 +1,14 @@
 # Decode notes — GTX2 BLE protocol (running findings)
 
-Source captures in `captures/`. Transport confirmed: **Nordic UART Service** over BLE.
-- Service `6E400001-B5A3-F393-E0A9-E50E24DCCA9D`
-- Write (app→watch): char at ATT handle **0x0026** (`6E400002-…`), opcode 0x52 Write Command / WriteWithoutResponse
-- Notify (watch→app): char at ATT handle **0x0028** (`6E400003-…`), opcode 0x1b Handle Value Notification
+Source captures in `captures/`. Transport confirmed (verified on-device + against the capture's GATT discovery): a **custom GATT command service `0x0FF0`**, **not** Nordic UART. The Runmefit SDK/APK references NUS-style UUIDs, but the GTX2 firmware does not expose Nordic UART — it exposes this custom service instead.
+- Service `0x0FF0` = `00000ff0-0000-1000-8000-00805f9b34fb` (primary; ATT handles 0x0024–0x0029)
+- Write (app→watch): char `0x0001` = `00000001-0000-1000-8000-00805f9b34fb` (props 0x0c Write / WriteWithoutResponse) at ATT value handle **0x0026** (ATT PDU 0x52 Write Command)
+- Notify (watch→app): char `0x0002` = `00000002-0000-1000-8000-00805f9b34fb` (props 0x10 Notify) at ATT value handle **0x0028** (ATT PDU 0x1b Handle Value Notification; CCCD 0x0029)
+- The `0xD2` bulk/DFU plane (firmware + dial transfers) rides the **same `0x0FF0` write char `0x0001` (ATT handle 0x0026)** as the C1 commands — verified in the capture (10k+ `0xD2` writes on 0x0026).
+- A secondary custom service `0xFFD0` (handles 0x001b–0x0023, 128-bit-UUID chars) appears in GATT discovery but carried **no observed command or bulk traffic**; its purpose is **undetermined**.
 
 ## Framing — multi-channel, first byte = channel/frame-type discriminator
-The first byte of each NUS frame is a channel/type id, NOT a fixed magic. Observed on the write char (0x0026) in one segment:
+The first byte of each command frame is a channel/type id, NOT a fixed magic. Observed on the write char (0x0026) in one segment:
 | first byte | count | nature |
 |---|---|---|
 | `0xC1` | 138 | **command channel — PLAINTEXT protobuf** (readable) |

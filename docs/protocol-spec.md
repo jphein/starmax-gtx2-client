@@ -6,8 +6,13 @@ Complete, capture-verified spec for the GTX2 command protocol. Framing basics ar
 `captures/` (tshark 4.2.2 + a raw-protobuf parser; scripts in `scratch/protocol-decode/`).
 All CRCs and lengths were re-derived from the bytes, not taken on faith.
 
-Transport (unchanged, confirmed): Nordic UART Service. **app→watch = ATT handle `0x0026`
-(Write Command)**, **watch→app = ATT handle `0x0028` (Handle Value Notification)**.
+Transport (CORRECTED — verified on-device + against the capture's GATT discovery): a **custom GATT
+command service `0x0FF0`** (`00000ff0-0000-1000-8000-00805f9b34fb`; primary, ATT handles
+0x0024–0x0029), **not** Nordic UART. **app→watch = write char `0x0001` (`00000001-…`, props 0x0c)
+at ATT handle `0x0026` (Write Command)**, **watch→app = notify char `0x0002` (`00000002-…`, props
+0x10) at ATT handle `0x0028` (Handle Value Notification; CCCD 0x0029)**. The `0xD2` bulk/DFU plane (firmware + dial transfers) rides the **same `0x0FF0` write char `0x0001` (ATT handle `0x0026`)** as C1 commands — verified in the capture (10k+ `0xD2` writes on 0x0026). A secondary custom service `0xFFD0` (handles 0x001b–0x0023) appears in GATT discovery but carried **no observed command or bulk traffic** — purpose undetermined. The Runmefit SDK/APK
+references NUS-style UUIDs, but the GTX2 firmware exposes this custom `0x0FF0` service instead —
+verified on-device.
 
 ---
 
@@ -95,7 +100,7 @@ decoded behaviour from the captures, not by numeric value.
 Still not observed on the C1 channel (see §10): **workout GPS track**, per-app
 **notification-switch write**, contacts, DND, sedentary/drink reminders. Now resolved and folded
 in: **find-device** (0x18), **alarm** (0x07), **media control / find-phone** (0x10), **dial
-install** (bulk plane) — see §9. Handled OFF the NUS channel by classic-BT profiles (Android
+install** (bulk plane) — see §9. Handled OFF the command channel by classic-BT profiles (Android
 does them for free): **incoming call** = HFP (§8), **camera shutter** = HID (§9.6). The
 `0xD1/0xD2/0xD4` bulk plane (dials, AGPS, firmware) is decoded in §9.1.
 
@@ -336,14 +341,14 @@ So `0x10` is both the periodic status ping AND the transport for watch-initiated
 
 ---
 
-## 8. Incoming call / telephony — HFP (classic Bluetooth), NOT the NUS channel
+## 8. Incoming call / telephony — HFP (classic Bluetooth), NOT the command channel
 
-The incoming-call signal does **not** use the C1/NUS protocol at all — there is **no call
+The incoming-call signal does **not** use the C1 command protocol at all — there is **no call
 opcode** on `0x0026`/`0x0028`. Calls are delivered over **classic-Bluetooth Hands-Free Profile
 (HFP) via RFCOMM**, with the watch as HF/headset (HS) and the phone as Audio Gateway (AG).
 Verified in `call-012300-*`: across the entire ring window (frames 23840–24160, 18:19:30–48
-PDT) there are **zero** NUS frames — the watch rings purely from HFP. No caller number/text
-ever appears in the NUS stream. (The "<city>" strings are all `0x12` weather; weather area
+PDT) there are **zero** command-channel frames — the watch rings purely from HFP. No caller number/text
+ever appears in the command-channel stream. (The "<city>" strings are all `0x12` weather; weather area
 530 = the CA locale, unrelated to the caller.)
 
 **SLC setup** (once, on link): standard HFP — `AT+BRSF`, `AT+BAC`, `AT+CIND=?`/`AT+CIND?`,
@@ -376,24 +381,24 @@ end-of-call.
 
 **Implication for the coordinator (Gadgetbridge):** incoming-call ring, caller number+name, and
 answer/reject are **standard HFP driven by Android's Bluetooth HFP-AG stack automatically** —
-NOT a custom feature to build on the NUS channel. Message notifications, by contrast, DO ride
-NUS as `0x11`/`0x13`.
+NOT a custom feature to build on the command channel. Message notifications, by contrast, DO ride
+the command channel as `0x11`/`0x13`.
 
 ---
 
 ## 9. Phone-batch features — dial, find-device, alarm, media, find-phone, camera
 
-**Mechanism matrix** — what the coordinator must implement on NUS vs. what Android's Bluetooth
+**Mechanism matrix** — what the coordinator must implement on the command channel vs. what Android's Bluetooth
 stack provides for free:
 
 | feature | direction | channel | who implements |
 |---|---|---|---|
-| Dial install | phone→watch | **NUS bulk plane** (D1→D2→D4) | coordinator |
+| Dial install | phone→watch | **bulk plane** (D1→D2→D4) | coordinator |
 | Dial apply/switch | phone→watch | auto-applied by install (standalone switch command not captured) | coordinator |
-| Find-device (ring watch) | phone→watch | **NUS C1 `0x18`** | coordinator |
-| Alarm get/set | phone→watch | **NUS C1 `0x07`** | coordinator |
-| Media transport (play/pause/next/prev) | watch→phone | **NUS C1 `0x10`** (NOT AVRCP) | coordinator |
-| Find-phone (ring phone) | watch→phone | **NUS C1 `0x10`** push | coordinator |
+| Find-device (ring watch) | phone→watch | **C1 command `0x18`** | coordinator |
+| Alarm get/set | phone→watch | **C1 command `0x07`** | coordinator |
+| Media transport (play/pause/next/prev) | watch→phone | **C1 command `0x10`** (NOT AVRCP) | coordinator |
+| Find-phone (ring phone) | watch→phone | **C1 command `0x10`** push | coordinator |
 | Camera shutter | watch→phone | **classic-BT HID** (mouse click) | Android |
 | Incoming call | phone→watch | **classic-BT HFP** (§8) | Android |
 
@@ -401,8 +406,8 @@ Verified in `final-20260711-014454-*` (batch in the tail, ~18:35–18:44 PDT). Z
 frames in the whole capture → media is not AVRCP. Two NEW C1 opcodes appeared: **`0x07`** and
 **`0x18`**.
 
-### 9.1 Dial install — NUS bulk plane (D1 announce → D2 chunks → D4 complete)
-Watch faces, AGPS almanacs, and firmware all use a **separate bulk plane on the same NUS
+### 9.1 Dial install — bulk plane (D1 announce → D2 chunks → D4 complete)
+Watch faces, AGPS almanacs, and firmware all use a **separate bulk plane on the same write/notify
 handles** (first byte ≠ `0xC1`/`0xC3`). Verified installing custom dial `custom_id_25022.bin`
 (231,293-byte ZIP; manifest `dial.json` seen in-stream: `{name:"CWR05G_23687", dial_version:4,
 dial_type:6, resolution_ratio:"466x466", platform:"ats3085s", describe_name:"Vibrant Metal",
@@ -426,12 +431,12 @@ preview:"preview_0565.bmp"}`; the ZIP contains `dial.json`, `file.json`, `BG_056
 *UNRESOLVED:* switching to an ALREADY-installed dial by Id (opcode undetermined) was not
 exercised (we only installed + auto-applied). Likely a small C1 command carrying the dial Id.
 
-### 9.2 Find-device (ring/buzz the watch) — NUS C1 `0x18` (phone→watch)
+### 9.2 Find-device (ring/buzz the watch) — C1 command `0x18` (phone→watch)
 `f1=2, f2=1, f3 = 1 (start buzz) / 0 (stop)`. Real: `08 02 10 01 18 01` → watch buzzes, acks
 empty; `08 02 10 01 18 00` stops. (Same opcode for both start and stop, distinguished by `f3` —
 this resolves decode-notes open item #5.)
 
-### 9.3 Alarm — NUS C1 `0x07` (phone→watch) — RESOLVES the earlier UNRESOLVED
+### 9.3 Alarm — C1 command `0x07` (phone→watch) — RESOLVES the earlier UNRESOLVED
 `f1 = 1 (get) / 2 (set)` · `f2 = alarm count` · `f3 = repeated alarm entry`. Alarm entry
 (protobuf):
 ```
@@ -444,24 +449,24 @@ Add (1 alarm): `08 02 10 01  1a1b 08 00 10 01 18 00 20 00 28 18 30 01 3a07 00000
 1a`) and wrote **two** alarms (`08 02 10 02 …`) with alarm[1] hour 1, minute 36. hour=f4 /
 minute=f5 is confirmed by which bytes the add→update pair moved.
 
-### 9.4 Media transport control (from the watch) — NUS C1 `0x10` push, NOT AVRCP
+### 9.4 Media transport control (from the watch) — C1 command `0x10` push, NOT AVRCP
 The capture has **zero AVRCP/AVCTP frames**. Media control is delivered as watch→app `0x10`
 notifications: `f1=1, f2 = action`. Observed `f2 ∈ {1,2,3}` clustered in the media-test window
 (18:37–18:40) = play/pause · next · previous (exact code↔action mapping inferred, not
-label-verified). The coordinator must consume these on NUS and drive Android's media session
+label-verified). The coordinator must consume these on the command channel and drive Android's media session
 itself — there is no AVRCP for Android to bridge.
 
-### 9.5 Find-phone (ring the phone, from the watch) — NUS C1 `0x10` push
+### 9.5 Find-phone (ring the phone, from the watch) — C1 command `0x10` push
 Same watch→app `0x10` control channel, distinguished by `f1` (observed `08 02 10 02` and `08 04`
-outside the media window, at 18:41/18:44). The app rings the phone on receipt. Mechanism (NUS
+outside the media window, at 18:41/18:44). The app rings the phone on receipt. Mechanism (command-channel
 `0x10`) is certain; the **exact `f1`/`f2` code is tentative** — `0x10` multiplexes several
 watch-originated events (routine status `f1=3 f2=9/15`, media `f1=1`, these). Needs a clean
 single-action capture to pin the code.
 
-### 9.6 Camera shutter (from the watch) — classic-BT HID, NOT NUS
+### 9.6 Camera shutter (from the watch) — classic-BT HID, NOT the command channel
 The shutter is a **classic-Bluetooth HID input report — a mouse right-button click** (Report
 Type Input, Protocol Code Mouse `0x02`, Button Right = 1), 3 press/release pairs at
-18:42:34–40. Not NUS, not AVRCP, not a consumer/volume key. Android's HID stack delivers the
+18:42:34–40. Not the command channel, not AVRCP, not a consumer/volume key. Android's HID stack delivers the
 event; only 6 `bthid` frames exist. The coordinator does not implement this.
 
 ### 9.7 Workout GPS track + summary — NOT synced over BLE in any capture (needs fresh capture)
@@ -498,7 +503,7 @@ new `0x0e`/bulk flow) is on the wire. Until then the trackpoint format is genuin
 3. **Dial switch-to-existing** (by Id; opcode undetermined) — only install+auto-apply was
    seen (§9.1). Capture: switch between two already-installed faces.
 4. **Exact `0x10` sub-codes** for media (play/pause/next/prev) and find-phone (§9.4–9.5) —
-   mechanism known (NUS 0x10), codes tentative. Capture: one action per press.
+   mechanism known (command-channel 0x10), codes tentative. Capture: one action per press.
 5. **contacts**, **DND**, **sedentary/drink reminders**, per-app **notification-switch write** —
    not exercised.
 
@@ -533,7 +538,7 @@ new `0x0e`/bulk flow) is on the wire. Until then the trackpoint format is genuin
    find-device** (§9). The `0xD1/0xD4` frames are the **bulk-plane control** (file-info announce
    / transfer-complete) that brackets the `0xD2` chunk stream (§9.1) — not "TBD" as
    decode-notes had them. Incoming call = HFP (§8), camera shutter = HID (§9.6): both are
-   classic-BT, off the NUS channel entirely.
+   classic-BT, off the command channel entirely.
 
 ---
 
