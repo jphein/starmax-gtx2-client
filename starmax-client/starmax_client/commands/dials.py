@@ -272,6 +272,8 @@ def register(subparsers, client=None) -> None:
                                help="[inferred opcode] switch active face to an installed dial id")
     sp.add_argument("dial_id", type=int, help="installed dial id")
     sp.add_argument("--dry-run", action="store_true", help="print the hex frame, don't send")
+    sp.add_argument("--force", action="store_true",
+                    help="send even if the wire opcode/payload is unverified (docs/command-audit.md)")
     sp.set_defaults(func=_activate, _client=client)
 
     sp = subparsers.add_parser(

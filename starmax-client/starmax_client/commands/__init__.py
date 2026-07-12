@@ -202,3 +202,33 @@ def invoke_builder(fn, override=None):
         else:
             kwargs[pname] = _sample_value(pname, hints.get(pname, p.annotation))
     return fn(**kwargs)
+
+
+# =========================================================================== live-send safety
+# Wire opcodes reproduced against a real capture (docs/command-audit.md). A command is
+# "live-safe" only if BOTH its opcode AND payload are capture-verified.
+CAP_OPCODES = frozenset({0x01, 0x02, 0x03, 0x04, 0x05, 0x07, 0x0E,
+                         0x10, 0x11, 0x12, 0x13, 0x16, 0x18, 0x22})
+
+# Group commands whose wire opcode and/or payload are NOT capture-verified — [SCHEMA] (SDK REV
+# opcode), [INFERRED] (placeholder), or a real opcode with an unverified payload. Firing these
+# LIVE requires --force (see cli._run); --dry-run is always allowed. Kept in sync with
+# docs/command-audit.md and locked by tests/test_command_audit.py. Notably realtime-open/-measure
+# ride 0x0e (the health-SWITCH opcode) but the real realtime-enable opcode is UNRESOLVED, so they
+# only ACK — they are gated, not live-safe.
+GATED_COMMANDS = frozenset({
+    # notify — SDK guesses / re-opcoded placeholder
+    "call", "music", "camera",
+    # files / dials — placeholder or inferred-payload opcodes
+    "sport-control", "nfc-list", "dial-switch", "dial-activate",
+    # settings — SDK REV opcodes (0x82/0x8a/0xb4-0xbb) + unverified 0x22 KV payloads
+    "device-state", "wrist-raise", "sport-goals", "dnd", "sedentary", "drink-water",
+    "event-reminders", "aod", "world-clock", "date-format",
+    # health — schema payloads on 0x0e / unresolved realtime opcode
+    "realtime-open", "realtime-measure", "hr-config", "female-health-set", "health-interval",
+})
+
+
+def requires_force(command_name: str) -> bool:
+    """True if ``command_name`` is not capture-verified and needs --force for a live send."""
+    return command_name in GATED_COMMANDS

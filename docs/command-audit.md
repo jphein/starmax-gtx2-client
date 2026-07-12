@@ -12,10 +12,10 @@ opcode** is trustworthy — not that on-watch behavior is verified.
 
 ## Risk tiers (read this first)
 
-### 🔴 CRITICAL — opcode collision (fix before any live use)
-| cmd | group | opcode | problem |
+### ✅ FIXED (issue #9) — the camera opcode collision
+| cmd | group | opcode | resolution |
 |---|---|---|---|
-| `camera` | notify | **0x04** | `UNVERIFIED_OP_CAMERA_CONTROL=0x04` **collides with the real [CAP] `OP_FEATURE_BITMAP=0x04`**. Sending `camera` live doesn't control a camera — the watch reads a **feature-bitmap write** (`08…` payload), which can silently toggle device features. **Recommend:** drop `camera`, or move it to a non-colliding sentinel opcode AND make it `--dry-run`-only until captured. Never fire live as-is. |
+| `camera` | notify | ~~0x04~~ → **0x1d** | `UNVERIFIED_OP_CAMERA_CONTROL` used to be `0x04`, which **collided with the real [CAP] `OP_FEATURE_BITMAP=0x04`** — a live `camera` would write a feature bitmap. Re-opcoded to a non-colliding, non-[CAP] placeholder (`0x1d`) and **--force-gated** (below), so it can never hit `0x04` and can't be fired live by accident. Still UNVERIFIED — confirm the real wire opcode via a capture. |
 
 ### 🟠 HIGH — wrong-layer opcode (watch will not understand; do NOT fire live)
 These carry SDK REV_TYPE / placeholder opcodes, not wire opcodes. Safe to `--dry-run`; a live
@@ -39,7 +39,7 @@ send is a no-op at best, misinterpreted at worst.
 |---|---|---|---|
 | `dial-switch` | files | 0x16 [INFERRED-payload] | reuses the real dial opcode 0x16 with a set-shaped `Notify.DialInfo` payload — uncaptured; install auto-activates (issue #8), so rarely needed |
 | `dial-activate` | dials | 0x16 [INFERRED-payload] | delegates to `dial-switch` |
-| `realtime-open` / `realtime-measure` | health | 0x0e [SCHEMA-payload] | opcode corrected to the [CAP] 0x0e (the old Java/legacy 0x70/0x0d are GONE — verified absent); the realtime subop/payload is still schema-derived |
+| `realtime-open` / `realtime-measure` | health | 0x0e **[SCHEMA / UNRESOLVED opcode]** | ⚠️ NOT live-safe: `0x0e` is the health-**switch** opcode, NOT a realtime opcode — sending realtime on it just **ACKs, does not stream** (confirmed live). The real realtime-enable opcode is unresolved (under investigation). The old Java/legacy `0x70/0x0d` are gone, but `0x0e` is not the answer either. **--force-gated.** |
 | `hr-config`, `female-health-set`, `health-interval` | health | 0x0e [SCHEMA-payload] | real 0x0e opcode, schema payload |
 | `aod`, `world-clock`, `date-format` | settings | 0x22 [CAP-opcode] | ride the real generic setting-KV 0x22; the key/value layout is schema-derived |
 
@@ -70,14 +70,18 @@ hardware** (issue #8). `dial-build` — offline transcode, no BLE.
    `camera` (0x04) until their wire opcodes are captured — they need a fresh app-capture of each
    feature, not a live poke.
 
-## Hardening actions (recommended; team-lead wires/decides the behavioral ones)
-1. 🔴 **Fix the `camera` 0x04 collision** (correctness bug) — remove or re-opcode + dry-run-gate.
-2. 🟠 **Live-send guard for non-[CAP] opcodes** — when a command whose wire opcode is not in the
-   [CAP] set is sent *without* `--dry-run`, print a prominent "UNVERIFIED wire opcode 0x__ —
-   schema-derived, may be ignored/misinterpreted" warning (proposed helper:
-   `commands.is_cap_opcode(op)` + a one-line check in each module's live-send branch). Non-breaking.
-3. ✅ **Regression lock (this PR):** `tests/test_command_audit.py` pins every command→opcode and
-   asserts `--dry-run` validity, so opcode drift / a new wrong-layer command fails CI.
+## Hardening — DONE (issue #9)
+1. ✅ **Camera 0x04 collision fixed** — re-opcoded to a non-colliding placeholder (`0x1d`),
+   `--force`-gated (below). Locked by `test_camera_no_longer_collides_with_feature_bitmap`.
+2. ✅ **Live-send `--force` guard** — `commands.GATED_COMMANDS` + `commands.requires_force()`; every
+   group subcommand gained `--force`; `cli._run` **refuses** to send a gated (non-verified)
+   command live without `--force` (`--dry-run` always open). So a wrong-layer opcode can't reach
+   the watch by accident. All 🔴/🟠/🟡 commands above are gated; the 🟢 [CAP] set is not.
+   *(Note: the files-group commands `nfc-list`/`sport-control`/`dial-switch` use the older
+   register-time-closure client, so they are already **print-only** in the CLI — never sent live —
+   which is an even stronger guarantee than the `--force` gate.)*
+3. ✅ **Regression lock** — `tests/test_command_audit.py` pins every command→opcode, asserts
+   `--dry-run` validity, locks the non-[CAP] set + the camera fix, and tests the guard.
 
 ## The [CAP] wire-opcode set (ground truth)
 `0x01 0x02 0x03 0x04 0x05 0x07 0x0e 0x10 0x11 0x12 0x13 0x16 0x18 0x22` (capture-confirmed).

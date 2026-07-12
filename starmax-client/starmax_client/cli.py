@@ -421,6 +421,15 @@ async def _run(args) -> int:
     """
     needs_client = (hasattr(args, "_client") and getattr(args, "_client") is None
                     and not getattr(args, "dry_run", False))
+    # Live-send safety guard: refuse to fire an unverified/wrong-layer command at the watch
+    # without --force (--dry-run stays open). Prevents e.g. the SDK-REV settings opcodes or the
+    # re-opcoded camera from being sent by accident (docs/command-audit.md).
+    if needs_client and C.requires_force(getattr(args, "command", None)) \
+            and not getattr(args, "force", False):
+        print(f"Refusing to send '{args.command}' live: its wire opcode/payload is UNVERIFIED "
+              f"(schema/inferred — see docs/command-audit.md). Re-run with --dry-run to inspect "
+              f"the frame, or --force to send anyway.", file=sys.stderr)
+        return 2
     client = None
     try:
         if needs_client:
