@@ -28,7 +28,7 @@ from this Linux desktop. It speaks the watch's custom BLE command protocol direc
 | `dial-build` | — (offline) | ✅ live | Transcode a dial `.bin` (ZIP of images) into the native container |
 | `dial-push` | bulk plane | ✅ live | Install a custom watch face and auto-activate it (live-validated) |
 | `dial-list` | `0x16` | ✅ live | Read the installed dial/resource list + storage |
-| `weather` | `0x12` | 🧪 [PR #3] | Push current weather (temp/condition/hi-lo + hourly/daily) |
+| `weather` | `0x12` | ✅ live | Push current weather (temp/condition/hi-lo + hourly/daily); auto-sends the `0x04` feature-enable (`--no-enable` to skip) |
 | `notify` | `0x11` / `0x13` | ⛔ tabled | Build/send a notification frame — **display needs a classic-BT companion** ([#5]) |
 
 Full surface (profile, alarms, reminders, display toggles, DND, realtime health, …) is under
@@ -106,7 +106,7 @@ Where each capability stands after this cycle's work. Legend:
 | Health sync — HR/activity, SpO2, sleep records | ✅ Works live | **consume-on-read** + **step total not in the record** — see [findings](#health-sync-findings) |
 | **Watch faces** — `dial-build` → `dial-push` → auto-activate | ✅ Works live | live-validated ([#1]/[#2]); ZIP input needs the `transcode` extra |
 | Dial / resource list + active dial + storage (`dial-list`) | ✅ Works live | — |
-| **Weather push** (`weather`, `0x12`) | 🧪 Live-test pending | `[CAP]` structure; shipped in **[PR #3]**; on-device confirm pending |
+| **Weather push** (`weather`, `0x12`) | ✅ Works live | validated on-device (widget showed the sent hi/lo). Auto-sends the `0x04` feature-enable by default so it Just Works (`--no-enable` to skip) |
 | User profile · step/distance goals · alarms | ✅ Works live | profile+alarms `[CAP]`; profile pushed during `activate` |
 | **Notifications** (`notify`, `0x11`/`0x13`) build+send | ⛔ Tabled | frame is byte-correct, but **display requires a connected classic-BT companion** (**[#5]**). The LE enable exchange (`0x04`+`0x03`) landed in **PR #4** — necessary, **not sufficient** on LE-only. |
 | `monitor` / realtime stream (`realtime-open`/`-measure`) | 🔬 Schema-unverified | opcode UNRESOLVED (SDK/legacy-derived); `--dry-run` safe. Audit: **[#6]** |
@@ -148,8 +148,18 @@ defaults, so `weather --dry-run` prints a valid frame with no watch:
 ```bash
 ./venv/bin/python -m starmax_client weather --temp 25 --condition 6 --city Anytown
 ./venv/bin/python -m starmax_client weather --temp 25 --hi 30 --lo 18 --dry-run
+./venv/bin/python -m starmax_client weather --temp 25 --condition 6 --no-enable   # skip the auto 0x04 enable
 #   optional: --hourly 31/21,31/20,... (max 24)   --daily 33/22/6,... (max 3)   --pressure 1013.25
 ```
+
+**Live-validated** — pushed 25 °C / 18–30 hi-lo / clear and the watch's weather widget showed
+`18/30°C`, over LE (no classic-BT companion needed, unlike notifications).
+
+**Enable (default-on):** display is gated on the `0x04` feature-enable, so `weather` **auto-sends
+the `0x04` first by default** and Just Works whether or not the watch has been `activate`-d. It's
+safe to send unconditionally — only the `0x04` (no `0x03`), so it does **not** reset the profile the
+way notify's enable can (that's why notify's enable is opt-in, but weather's is default-on). Pass
+`--no-enable` to send the `0x12` weather frame alone.
 
 Notes: the builder is a **faithful subset** of the vendor frame — the solid fields
 (month/day/time, current condition, temp, hi/lo, city, hourly[24], daily[3], pressure) are encoded;

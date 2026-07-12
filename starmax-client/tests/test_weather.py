@@ -108,11 +108,11 @@ def test_register_adds_weather_subcommand():
 
 
 def test_dry_run_prints_hex_frame(capsys):
-    ns = _parse_weather_args(["weather", "--dry-run"])
+    ns = _parse_weather_args(["weather", "--no-enable", "--dry-run"])   # --no-enable = single frame
     rc = asyncio.run(ns.func(ns))
     assert rc == 0
     out = capsys.readouterr().out.strip()
-    fr = framing.parse_frame(bytes.fromhex(out))    # bare hex line round-trips to a frame
+    fr = framing.parse_frame(bytes.fromhex(out))    # single hex line round-trips to a frame
     assert fr.opcode == base.OP_WEATHER
 
 
@@ -121,6 +121,28 @@ def test_weather_runnable_with_no_positional_args():
     end-to-end dry-run path)."""
     ns = _parse_weather_args(["weather", "--dry-run"])
     assert getattr(ns, "func", None) is not None
+
+
+def test_default_auto_sends_enable_then_weather(capsys):
+    """DEFAULT: weather sends the 0x04 feature-enable FIRST, then the 0x12 weather frame — display
+    is gated on the enable (verified live), so `weather` Just Works without a separate `activate`.
+    Dry-run prints both frames in order: 0x04 then 0x12."""
+    ns = _parse_weather_args(["weather", "--dry-run"])
+    rc = asyncio.run(ns.func(ns))
+    assert rc == 0
+    lines = [ln for ln in capsys.readouterr().out.strip().splitlines() if ln]
+    assert len(lines) == 2
+    assert framing.parse_frame(bytes.fromhex(lines[0])).opcode == 0x04          # enable first
+    assert framing.parse_frame(bytes.fromhex(lines[1])).opcode == base.OP_WEATHER  # then weather
+
+
+def test_no_enable_sends_only_weather(capsys):
+    """--no-enable opts out of the auto 0x04: only the 0x12 weather frame is sent."""
+    ns = _parse_weather_args(["weather", "--no-enable", "--dry-run"])
+    asyncio.run(ns.func(ns))
+    lines = [ln for ln in capsys.readouterr().out.strip().splitlines() if ln]
+    assert len(lines) == 1
+    assert framing.parse_frame(bytes.fromhex(lines[0])).opcode == base.OP_WEATHER
 
 
 # --------------------------------------------------------------------------- privacy guard

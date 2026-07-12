@@ -13,6 +13,14 @@ Provenance:
   * The condition code is the watch's own 1-based space; only ``6`` (clear/sunny) is
     capture-observed, so it is taken as a raw int with that default (no unverified name table).
 
+Enable prereq: weather DISPLAY is gated on the ``0x04`` feature-enable bitmap (verified live: the
+watch's "enable feature in app" message cleared only once the ``0x04`` was sent, then weather
+displayed over LE — no classic-BT companion needed, unlike notifications). So ``weather`` sends the
+``0x04`` first BY DEFAULT and Just Works whether or not the watch has been ``activate``-d. This is
+safe to do unconditionally: it sends only the ``0x04`` (not the ``0x03`` profile bundle), so it does
+NOT overwrite the watch's stored profile — the opposite trade-off from notify's opt-in enable, whose
+``0x03`` would reset the profile. Pass ``--no-enable`` to send the ``0x12`` weather frame alone.
+
 PII: the location is a free-text label. The default is the synthetic placeholder ``Anytown`` —
 never embed a real captured city (the captures held one; keep the client PII-free).
 """
@@ -87,15 +95,27 @@ COMMANDS: Dict[str, object] = {
 def _mk_handler(build, opcode: int):
     """Wrap the arg->frame builder into an async CLI handler (matches notify.py/settings.py).
 
-    On ``--dry-run`` (or with no wired client) it prints the hex frame and returns. Otherwise it
-    sends via ``client.send_raw``, which fragments the (large, ~366B) frame into 0xC1/0xC3 PDUs.
+    By DEFAULT it first sends the ``0x04`` feature-enable bitmap, then the weather frame: weather
+    DISPLAY is gated on that enable (verified live — the watch's "enable feature in app" cleared
+    only after the ``0x04``), so auto-sending it makes ``weather`` Just Work regardless of whether
+    the watch has been ``activate``-d. It is safe to send unconditionally: ``0x04`` ONLY (no
+    ``0x03`` profile bundle), so — unlike notify's enable — it does NOT reset the watch's profile.
+    Pass ``--no-enable`` to skip it (send the ``0x12`` only) for the rare case where it's unwanted.
+    On ``--dry-run`` (or with no wired client) it prints each hex frame; otherwise it sends via
+    ``client.send_raw``, which fragments the (large) weather frame into 0xC1/0xC3 PDUs.
     """
     async def _handler(args) -> int:
-        frame = build(args)
+        frames = []
+        if not getattr(args, "no_enable", False):
+            from starmax_client.commands.settings import build_feature_bitmap
+            frames.append(build_feature_bitmap(seq=args.seq))   # 0x04 feature-enable first (default)
+        frames.append(build(args))                              # then the 0x12 weather frame
         if getattr(args, "dry_run", False) or getattr(args, "_client", None) is None:
-            print(frame.hex())
+            for fr in frames:
+                print(fr.hex())
             return 0
-        await args._client.send_raw(frame)
+        for fr in frames:
+            await args._client.send_raw(fr)
         print("sent")
         return 0
     return _handler
@@ -124,6 +144,9 @@ def register(subparsers, client=None) -> None:
                     help="hourly hi/temp pairs, comma-separated, e.g. 31/21,31/20 (max 24)")
     sp.add_argument("--daily", type=_parse_daily, default=(),
                     help="daily hi/lo/cond triples, comma-separated, e.g. 33/22/6 (max 3)")
-    sp.add_argument("--dry-run", action="store_true", help="print the hex frame, don't send")
+    sp.add_argument("--no-enable", action="store_true",
+                    help="skip the 0x04 feature-enable (send only the 0x12 weather frame). By "
+                         "default weather sends the 0x04 first so display works without activate.")
+    sp.add_argument("--dry-run", action="store_true", help="print the hex frame(s), don't send")
     sp.add_argument("--seq", type=lambda s: int(s, 0), default=0, help="frame seq (default 0)")
     sp.set_defaults(_client=client, func=_mk_handler(build_from_args, OP_WEATHER))
