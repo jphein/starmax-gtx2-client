@@ -12,6 +12,9 @@ test = ["pytest>=7"]
 transcode = ["pillow>=10", "lz4>=4"]
 
 [project.scripts]
+# Canonical console command (pipx-installable): `starmax`. `starmax-client` kept as a legacy
+# alias so existing docs/muscle-memory keep working; both dispatch to the same CLI entry-point.
+starmax = "starmax_client.cli:main"
 starmax-client = "starmax_client.cli:main"
 
 [tool.pytest.ini_options]

@@ -185,16 +185,42 @@ health sync, weather, activation) is LE-only and unaffected.
 
 ## Install
 
-Python 3.10+ and [`bleak`](https://github.com/hbldh/bleak) (the standard cross-platform BLE
-library). A virtualenv is already set up in `venv/`:
+Python 3.10+. The only runtime dependency is [`bleak`](https://github.com/hbldh/bleak) (the
+standard cross-platform BLE library); everything else is pure stdlib.
+
+### As a tool (recommended) — `pipx`
+
+Puts the **`starmax`** command on your PATH, isolated in its own venv:
+
+```bash
+cd starmax-client
+pipx install .                 # the `starmax` command (all BLE features)
+pipx install '.[transcode]'    # ALSO enables dial authoring (dial-build/dial-push of a ZIP): Pillow + lz4
+```
+
+Then run it directly (no venv activation, no `python -m`):
+
+```bash
+starmax --help
+starmax scan
+starmax weather --temp 22 --condition 6 --city Anytown
+```
+
+`pip install .` (or `pip install -e .` into an active venv) works too. `starmax-client` is kept as
+a legacy alias for `starmax`.
+
+### For development (editable)
 
 ```bash
 cd starmax-client
 python3 -m venv venv
-./venv/bin/pip install bleak pytest
+./venv/bin/pip install -e '.[test,transcode]'   # editable + pytest + dial authoring
+./venv/bin/starmax --help
+./venv/bin/python -m pytest                      # offline suite
 ```
 
-Everything except the BLE transport is pure stdlib.
+The **`transcode`** extra (Pillow + lz4) is needed only to build/push a custom watch face from a
+dial ZIP; the core client and `dial-push` of an already-native blob need neither.
 
 ## Linux / BlueZ: force the adapter LE-only (required for live use)
 
