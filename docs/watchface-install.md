@@ -58,8 +58,12 @@ install **auto-activates**.
   the manifest's declared `size` (not the byte length). No switch command is sent — switching
   to an *already-installed* face is a separate, still-uncaptured operation.
 * **Flow control:** the watch acks with `d2 00 00 <cum_offset> <running_crc16>` about every 15
-  chunks; the app streams continuously (write-without-response). `running_crc16` is
-  `crc16_xmodem(container[0:cum_offset])`.
+  chunks; `running_crc16` is `crc16_xmodem(container[0:cum_offset])`. **Reliable delivery is
+  required:** our client sends the D-plane frames **write-WITH-response** — live-verified,
+  fire-hosing write-without-response overran the watch (it stopped acking a 231 KB push at
+  ~84 KB, so the finalize CRC rejected the truncated blob). Awaiting each ATT
+  write-with-response paces the stream to what the watch absorbs. (The phone app's own stack
+  paces its write-without-response bursts; we can't rely on that from bleak.)
 
 ## 2. The on-wire payload is a TRANSCODED native container (not the ZIP)
 
@@ -82,13 +86,22 @@ that. The captured payload contains no `PK`/PNG/BMP magic. Layout (little-endian
 `starmax_client.dialfmt.parse_blob()` / `build_blob()` reproduce the captured 231 293-byte
 container **byte-for-byte** (round-trip and build-from-scratch both verified identical).
 
-### 2.1 Per-asset encoding (the transcoder is a follow-on)
-`dial.json` / `file.json` are embedded verbatim UTF-8. Image assets are stored as an Actions
-per-asset sub-header over **compressed** pixel data (sizes are far below raw — e.g.
-`BG_0565.bmp` 119 690 B vs 466×466×2 = 434 312 raw): `*_8888.png` starts `18 …` (RGBA8888),
-`*_0565.bmp` starts `04 …` (RGB565), common `1f 00` marker before the body. A full **ZIP→blob
-transcoder** must implement this image codec (decode PNG→RGBA8888, BMP24→RGB565, then
-Actions-compress); it is **not** needed to push an already-native container.
+### 2.1 Per-asset encoding — SOLVED (byte-exact)
+Cracked by pulling the dial's **source ZIP from the CDN** and comparing it to the captured
+container. Each asset:
+
+* `dial.json` / `file.json`: embedded **verbatim UTF-8**.
+* image assets: `<type:1> <(height<<13)|(width<<2) : u24 LE> <lz4.block payload>`
+  * `type 0x18` = **RGBA8888** (uncompressed = W·H·4, channel order R,G,B,A)
+  * `type 0x04` = **RGB565 little-endian** (uncompressed = W·H·2)
+  * payload = one raw **`lz4.block`** stream (no stored size); uncompressed size = W·H·bpp.
+
+Verified: the decoder reproduces the **source pixels of all 22 image assets** exactly
+(`lz4.block` decompress at offset 4 == the decoded source PNG/BMP). `app_preview.png` and the
+phone-side `app/` tree are **not** streamed. Implemented in `starmax_client/dialtranscode.py`
+(`transcode_zip`); needs the `transcode` extra (Pillow + lz4). `lz4` is not canonical, so a
+re-encoded container is watch-valid but not byte-identical to the app's — only the **decode**
+direction is byte-exact.
 
 ## 3. Using `dial-push`
 
@@ -99,19 +112,19 @@ starmax-client dial-push <native.blob> --dial-id 25001 --dry-run
 starmax-client dial-push <native.blob> --dial-id 25001
 ```
 
-`dial-push` streams a **native container** (a ZIP `.bin` is rejected with guidance until the
-transcoder lands). It aborts before sending if the negotiated MTU can't fit a full `D2` chunk
-(a raw D-plane frame must go out as one ATT PDU). After streaming it re-reads the dial list and
-reports whether `custom_id_<id>.bin` became the active face.
+`dial-push` accepts **either** a native container **or** a distributed dial `.bin` (ZIP) — a
+ZIP is transcoded on the fly (§2.1). Or transcode offline first with `dial-build <zip> <out>`.
+The D-plane frames are sent **write-with-response** (reliable delivery — see the Flow-control
+note in §1); the push aborts before sending if the negotiated MTU can't fit a full `D2` chunk. After streaming it
+re-reads the dial list and reports whether `custom_id_<id>.bin` became the active face.
 
-*Lowest-risk first hardware test:* push the exact container captured from the app — the
-generated `D1`/`D4` frames are byte-identical to the capture, so it is a faithful replay of an
-install the watch already accepted.
+*Live-validated on hardware:* pushing the captured container installed and auto-activated the
+face on a real GTX2 (dial-list `active=custom_id_25022.bin`, count 7→8).
 
 ## 4. Follow-ons
-* **ZIP→blob transcoder** (§2.1) — so arbitrary hand-built dials push, not just native blobs.
-* **Windowed ack-paced flow control** — needs a small raw-notify hook in `transport.py` (the
-  inbound path currently routes everything through the C1 reassembler, which drops raw D-plane
-  acks). `dial-push` v1 streams paced + confirms via `0x16` instead.
+* **Windowed ack-paced flow control** — surface the watch's D2 byte-count acks (needs a small
+  raw-notify hook in `transport.py`; the inbound path routes everything through the C1
+  reassembler, which drops raw D-plane acks) to pace by acknowledged bytes. This is a **speed**
+  optimization only — write-with-response already gives correct delivery (§1.2).
 * **Switch among installed faces** — `dial-activate` reuses the `[SCHEMA/INFERRED]` `0x16`
   switch; the standalone switch opcode is still uncaptured (install itself auto-activates).

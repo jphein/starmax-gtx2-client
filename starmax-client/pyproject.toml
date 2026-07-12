@@ -7,6 +7,9 @@ dependencies = ["bleak>=0.22"]
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
+# `transcode` enables building a native dial container from a distributed dial .bin (ZIP of
+# PNG/BMP): dial-build + `dial-push <zip>`. Not needed for dial-push of an already-native blob.
+transcode = ["pillow>=10", "lz4>=4"]
 
 [project.scripts]
 starmax-client = "starmax_client.cli:main"

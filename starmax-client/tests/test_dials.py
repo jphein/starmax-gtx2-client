@@ -133,10 +133,12 @@ def test_plan_dial_push_shape_and_checksums():
     assert struct.unpack_from("<I", d4, 3)[0] & 0xFFFF == files.crc16_xmodem(blob)
 
 
-def test_load_dial_blob_rejects_zip(tmp_path):
+def test_load_dial_blob_rejects_malformed_zip(tmp_path):
+    # A ZIP dial .bin is now transcoded (see test_dialtranscode); a malformed one still errors
+    # cleanly as a ValueError (TranscodeError), not a raw BadZipFile.
     z = tmp_path / "face.bin"
-    z.write_bytes(b"PK\x03\x04rest-of-zip")
-    with pytest.raises(ValueError, match="ZIP"):
+    z.write_bytes(b"PK\x03\x04rest-of-zip")  # PK magic but not a valid archive
+    with pytest.raises(ValueError):
         dials.load_dial_blob(str(z))
 
 
