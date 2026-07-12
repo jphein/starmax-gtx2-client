@@ -68,16 +68,18 @@ def plan_dial_push(blob: bytes, dial_id: int, *, chunk: int = CHUNK_MAX) -> List
 def load_dial_blob(path: str) -> bytes:
     """Read a dial file and return the native container bytes to stream.
 
-    Accepts a native blob directly (validated by parsing). A ZIP ``.bin`` is rejected with a
-    clear message: pushing a ZIP requires the ZIP→blob transcoder (watchface-track.md §2.1),
-    which is a separate follow-on — the watch consumes the native container, not the ZIP.
+    Accepts either form:
+      * a **native blob** (validated by parsing), or
+      * a **distributed dial ``.bin`` (ZIP)** — transcoded on the fly into the native container
+        via :mod:`starmax_client.dialtranscode` (needs the ``transcode`` extra: Pillow + lz4).
+
+    So ``dial-push some-face.bin`` works whether ``some-face.bin`` is a raw dial ZIP or an
+    already-native blob.
     """
     data = open(path, "rb").read()
     if data[:2] == b"PK":
-        raise ValueError(
-            f"{path} is a ZIP dial .bin; the watch needs the transcoded NATIVE container. "
-            "The ZIP→blob transcoder is not implemented yet (see watchface-track.md §2.1). "
-            "Push a native blob instead.")
+        from starmax_client import dialtranscode  # lazy: only needed for ZIP input
+        return dialtranscode.transcode_zip(data)  # TranscodeError (a ValueError) on failure
     dialfmt.parse_blob(data)  # raises DialFormatError if it isn't a valid native container
     return data
 
@@ -234,6 +236,37 @@ def register(subparsers, client=None) -> None:
                   f"(expected custom_id_{args.dial_id}.bin)")
             return 2
         return 0  # confirm disabled / no reply
+
+    async def _build(args) -> int:
+        src = args.dial_file
+        if not os.path.isfile(src):
+            print(f"no such file: {src}")
+            return 1
+        data = open(src, "rb").read()
+        try:
+            if data[:2] == b"PK":
+                from starmax_client import dialtranscode
+                blob = dialtranscode.transcode_zip(data)
+            else:
+                dialfmt.parse_blob(data)  # validate an already-native blob
+                blob = data
+        except (ValueError, dialfmt.DialFormatError) as e:
+            print(f"cannot build: {e}")
+            return 1
+        parsed = dialfmt.parse_blob(blob)
+        with open(args.out, "wb") as fh:
+            fh.write(blob)
+        print(f"built native container '{parsed.name}' ({len(parsed.assets)} assets, "
+              f"{len(blob)} bytes) -> {args.out}")
+        print(f"push it with:  dial-push {args.out} --dial-id <id>")
+        return 0
+
+    sp = subparsers.add_parser(
+        "dial-build",
+        help="transcode a dial .bin (ZIP) into the native container (offline; needs transcode extra)")
+    sp.add_argument("dial_file", help="distributed dial .bin (ZIP) or an already-native blob")
+    sp.add_argument("out", help="output path for the native container")
+    sp.set_defaults(func=_build)
 
     sp = subparsers.add_parser("dial-activate",
                                help="[inferred opcode] switch active face to an installed dial id")
