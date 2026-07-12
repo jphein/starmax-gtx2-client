@@ -18,6 +18,7 @@ verifying computation is named inline so it can be re-checked.
 ---
 
 ## Corrections to the original brief (verified)
+- **Application SoC = Actions `ATS3085S4`, NOT `UC6228CI`.** The BLE bind descriptor's "chipset" field reports `UC6228CI`, but that is the **Unicore UC6228 GNSS/GPS L1 receiver** (a peripheral), per the istarmax vendor BOM (`"Maincontroller: ATS3085S4"` + `"GPS: UC6228CI (L1)"`; captured in `scratch/fccid-research/ats3085-fccids.md`). The flashable application processor is unambiguously the **ATS3085S4** (Zephyr/LVGL, `FA EE EB DE` OTA, creek BLE, BROM/ADFU, `ats3085s4`/`cb05` board all belong to it; `UC6228CI` has zero firmware footprint). **CFW targets the ATS3085S4.** (Detail + reconciliation: `docs/hardware-teardown-guide.md §1.2`.)
 - **CPU core = ARM Cortex-M33 (ARMv8-M), NOT Cortex-M4F.** Source: SDK `soc/arm/actions/leopard/Kconfig.series` → `select CPU_CORTEX_M33` / `ARMV8_M_DSP` / `CPU_HAS_FPU` / `HAS_SWO` (`scratch/recovery-research/nebula.md`; corroborated by the PSA listing referencing TF-M v1.4.0, which only runs on ARMv8-M). An M33+FPU+DSP is functionally M4F-like — the likely source of the confusion; the audio "CEVA DSP" is a separate core.
 - **SoC SDK codename = "leopard"** (the ATS3085 family); board ports are named `ats3085*`/`ats3089*`.
 - **`dipcore/unpack_clock_res` is watch-face-only** (the `.res` resource format, 466×466 display) — **not** the firmware/OTA container. Do not treat it as the image-format reference.
@@ -206,6 +207,37 @@ lean on.
 
 ---
 
+## F. Raw-accelerometer-over-BLE — the specific gap & effort estimate
+
+This is the objective the custom-firmware track exists to serve. Three layered facts:
+
+### F.1 Stock BLE does NOT expose raw XYZ — confirmed at the protocol source `[S,H]`
+From the creek decompile (`scratch/full-impl/realtime-opcode-hunt.md §10–11`, blutter-extracted):
+- The `sensor` command (CmdId idx7, opcode **`0x21`**) is **ACK-ONLY** — dispatched on encode, but has **no parser entry** in `creek_parsiong.dart`; the watch acks (`0801`) and returns nothing.
+- **No raw-accel data model exists in creek** (no `sensor.pb`; the `model/` set is `activity/heart_rate/hrv/noise/sleep/spo/sport/stress`), and **creek has no streaming mechanism at all** — every live datum is a polled `_inquire_reply` or a batch `healthSync`. The continuous `RealTimeData`/`gsensor` machinery lives only in the legacy starmax (0xDA) Java plugin for *other* device families.
+- ⇒ The accel is used **internally** (steps, raise-wrist, sleep). No stock config flips a raw stream on. Exposing raw XYZ is a **firmware change**, full stop.
+
+### F.2 The hardware side is nearly free — the accel is a standard, documented part `[S,H]`
+The accelerometer is a **discrete ST `LIS2DH12`** (vendor BOM): 3-axis 12-bit nano-MEMS on I²C/SPI, **32-level FIFO**, raw output regs **`0x28–0x2D`** (OUT_X/Y/Z_L/H), ODR ≤5.376 kHz, watermark IRQ on INT1. A **mainline Zephyr `st,lis2dh` driver already reads it.** So "obtain raw XYZ on-device" is datasheet-trivial — read the FIFO/OUT registers.
+
+### F.3 What the mod actually is, and what it costs
+On the **ATS3085S4 `bt_watch` app** you would: (a) tap the LIS2DH12 FIFO/OUT read path (a driver likely already exists), (b) define a new transport for the samples — a new creek CmdId + protobuf message, or a dedicated bulk/notify frame, (c) push batches on the `0x0FF0` **notify char `0x0002`** (handle 0x0028), (d) add a matching decoder in the standalone client. **This is a rebuild, not a byte-patch** — you cannot graft a poll-loop + BLE notify path into a stripped Zephyr binary surgically.
+
+| Work item | Effort | Gated on |
+|---|---|---|
+| Retail board bring-up (panel/touch/sensors/GPIO/flash geometry) in a `bt_watch` build | **weeks** | NOR dump (teardown L3) |
+| Reverse `FA EE EB DE` repacker fully (or use direct-programmer flash) | days | `checksum_A@0x2C` (BLE route only) |
+| Prove a recovery path (dump `golden.bin`, prove restore) | days–weeks | **teardown + spare (§E, out of scope)** |
+| Determine which MCU masters the LIS2DH12 bus (ATS3085 vs WTM2101) | hours–days | NOR dump / on-device probe |
+| **The raw-accel feature itself** (tap driver + notify frame + client decoder), on a *booting* custom base | **~1–3 engineer-days** (Zephyr+creek fluent); **×2 if WTM2101-owned** | a booting custom app on retail HW |
+
+**Net:** the *feature* is small and the *sensor* is trivial; the cost and risk are entirely in the **platform beneath it** — board bring-up + a proven recovery path, which are gated on §E. The one genuine open unknown that swings feature effort ~2× is **whether the LIS2DH12 hangs off the ATS3085 (app-only mod) or the WTM2101 co-processor** (which has its own firmware) — resolved only by a NOR dump / on-device probe (teardown L1–L3).
+
+### F.4 Non-CFW alternative (recommended first, zero brick risk)
+If the real want is "live motion," stock BLE already exposes proxies: **live HR** (`monitor` 0x0a), **sport-session cadence/steps/pace** while a workout runs (`sport` 0x15 polled params), and daily step totals. Reserve CFW for the case where **raw XYZ specifically** is essential.
+
+---
+
 ## VERDICT — is BLE flashing ever safe to attempt, and under what preconditions?
 
 **Flashing STOCK vendor images over BLE (what the Runmefit app does): low risk / safe.** The stock
@@ -229,3 +261,13 @@ path is validated on a **sacrificial** unit (teardown — explicitly out of scop
 and (iii) the candidate app guarantees BLE + OTA re-entry on boot. Absent (ii), treat every BLE
 custom flash as **effectively one-way**. Stock re-flash via the vendor app remains the safe fallback
 for a still-alive device.
+
+---
+
+## GO / NO-GO — the recovery gate (synthesis verdict)
+
+**Is there a *proven* un-brick path today? NO — therefore custom-firmware flashing is NO-GO.**
+
+- ✅ **Stock BLE OTA is fail-safe** (verified at source: `firmware.xml` → only `fw0_sys`/`fw0_sdfs` are `enable_ota=true`; `mbrec`/`param`/`recovery` are `enable_ota=false`; `recovery_main.c` → stage-to-TEMP → `REC_OTA_FLAG=="yes"` gate → `ota_upgrade_check` → reboot-to-system). A bad *stock* flash reverts. **GO for stock re-flash.**
+- 🔴 **No user-recoverable path for a bad *custom* flash.** The charger is 2-pin power-only (no USB data), so the only non-invasive channel is BLE — which vanishes if a custom app fails to re-advertise. The recovery paths that *do* exist (external SPI programmer on the leadless WSON-8 NOR with a `golden.bin` restore; ADFU-over-UART on internal pads) are sound **in principle** but **UNPROVEN on this exact unit** (pad exposure, secure-boot eFuse state, and reflash acceptance all unverified) and require a **teardown (out of scope) + a spare**, with **no community playbook**.
+- **Verdict:** the gate defined for this track — *a demonstrated recovery* — is **NOT met by research**. It can only be closed by physical work on a **spare** (teardown ladder L1→L4 in `hardware-teardown-guide.md`: teardown → pad-probe → NOR dump → **prove restore**), tracked in gadgetbridge issue #9. **Only after L4 is proven + explicit JP go/no-go should any L5 custom flash be considered.** Until then: **NO-GO on flashing; stay on stock; pursue the non-CFW live-motion proxies (§F.4) for the immediate want.**

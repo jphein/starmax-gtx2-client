@@ -127,7 +127,7 @@ Notation: `fN` = protobuf field N. Values are straight from the capture.
 | f15 | 108 | |
 | f16 | 1 | |
 | f17 | `{f1..f11 = 1}` | **capability bitmap** (10 features enabled) |
-| f18 | `"UC6228CI"` | **chipset/module id** (decode-notes' "UC62228CI" was a typo) |
+| f18 | `"UC6228CI"` | **chipset/module id** (decode-notes' "UC62228CI" was a typo). ⚠ **NOT the application SoC** — this is the **Unicore UC6228 GNSS/GPS L1 receiver** (a peripheral); the app SoC is the Actions **ATS3085S4** (Cortex-M33). The vendor populated this field with the GNSS part, not the main controller. See `docs/hardware-teardown-guide.md §1.2`. |
 | f19 | `{f1=466, f2=466, f3=233}` | **screen: width 466 × height 466**, f3=233 (radius/DPI) → round AMOLED |
 | f21 | 67 | |
 | f22 | 2 | |
