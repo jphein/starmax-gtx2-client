@@ -400,6 +400,8 @@ def register(subparsers, client=None) -> None:
         sp = subparsers.add_parser(name, help=help_)
         sp.add_argument("--dry-run", action="store_true", help="print the hex frame, don't send")
         sp.add_argument("--seq", type=lambda s: int(s, 0), default=0, help="frame seq (default 0)")
+        sp.add_argument("--force", action="store_true",
+                        help="send even if the wire opcode/payload is unverified (docs/command-audit.md)")
         sp.set_defaults(_client=client)
         return sp
 

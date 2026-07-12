@@ -44,7 +44,11 @@ OP_CONTROL_PUSH = 0x10       # watch->app control channel [CAP] (protocol-spec �
 # being mistaken for observed values; a real-watch capture must confirm the true opcode/flag.
 UNVERIFIED_OP_PHONE_CONTROL = 0x14   # Notify.PhoneControl  (incoming call)  -- GUESS
 UNVERIFIED_OP_MUSIC_CONTROL = 0x15   # Notify.MusicControl  (music state)    -- GUESS
-UNVERIFIED_OP_CAMERA_CONTROL = 0x04  # Notify.CameraControl; SDK REV_Device_Camera=0x04, wire UNCONFIRMED
+UNVERIFIED_OP_CAMERA_CONTROL = 0x1D  # Notify.CameraControl; wire opcode UNRESOLVED — placeholder.
+# NB: was 0x04, which COLLIDES with the real [CAP] feature-bitmap opcode (settings.OP_FEATURE_BITMAP)
+# — sending it there would write a feature bitmap, not a camera control. Moved to an unused
+# placeholder (0x1d, after sport 0x1a / gps 0x1b / nfc 0x1c) so it can never hit 0x04; still
+# UNVERIFIED and --force-gated for live sends (commands.GATED_COMMANDS). Confirm via a capture.
 
 
 # =========================================================================== BUILD (schema-derived)
@@ -268,6 +272,8 @@ def register(subparsers, client=None) -> None:
         sp = subparsers.add_parser(name, help=help_)
         sp.add_argument("--dry-run", action="store_true", help="print the hex frame, don't send")
         sp.add_argument("--seq", type=lambda s: int(s, 0), default=0, help="frame seq (default 0)")
+        sp.add_argument("--force", action="store_true",
+                        help="send even if the wire opcode/payload is unverified (docs/command-audit.md)")
         sp.set_defaults(_client=client)
         return sp
 
