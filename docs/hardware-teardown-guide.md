@@ -17,6 +17,67 @@
 
 ---
 
+## 0.5 REOPENED 2026-07-12 — sacrificial SPARE available → the gate MOVES (not vanishes)
+
+**Context:** JP now has **spare GTX2 units** to sacrifice. The prior custom-firmware **NO-GO** was gated on *one* unit with no proven recovery (a bad flash = dead daily driver). A spare changes the **blast radius**: worst case is a **dead spare, never JP's daily watch**. That lifts the veto and, crucially, lets us **empirically establish + prove the recovery path** (which was the missing gate). This is JP's own hardware / hobby RE — legitimate.
+
+**New verdict: CONDITIONAL GO — on the SPARE only, gated on a proven backup+restore.** No flash on the daily driver. No custom flash until steps R1–R3 below are demonstrably done.
+
+### 0.5.1 JP FIELD CHECKLIST — teardown photo shot-list (do this first; JP executes, then routes photos to the team)
+> Setup: watch **off**; clean anti-static mat; strong light; a **macro-capable camera** (phone macro or a cheap USB microscope is ideal). Opening the case **voids water resistance** (gasket + adhesive) and exposes the LiPo — go slow near the battery and the FPC ribbons. Warm (~50 °C heat pad) to soften adhesive; plastic spudger/picks, not metal, near the LiPo.
+
+Take these shots (label each; **in focus, edge-to-edge**). Reference: FCC internal photos (Figs 11–13) + §1 inventory below.
+
+| # | Shot | Why it matters |
+|---|---|---|
+| 1 | **Back cover just off — skin-side PCB in situ** (before lifting) | PPG/HR optical sensor (HX3918); skin-side pads; adhesive/gasket layout |
+| 2 | **Whole component-side PCB, straight down** | master overview — SoC / flash / FPCs |
+| 3 | **Whole skin-side PCB, straight down** | the other half of the pad hunt |
+| 4 | **Macro: main SoC laser marking** | confirm **eagle logo · `S4` · `ATS3085` · `ZR62AM0W`** ⇒ Actions **ATS3085S4** |
+| 5 | **Macro: flash chip** (upper-left of SoC) | confirm **`XT25F128F-W`**; count pins; **leadless WSON vs leaded SOP** (decides clip vs chip-off, §1.1) |
+| 6 | **Macro: small QFN/LGA near SoC** | the **WTM2101** co-proc candidate (2nd firmware) |
+| 7 | **Macro: RF/GNSS corner** | `UC6228CI` (Unicore GPS) + antenna feed |
+| 8 | **Macro: charge/PMIC cluster** | `BP2A579000` + `3304J` FETs |
+| 9 | **★ Macro of EVERY pad cluster / test-point (TP) group, both sides, with a scale ref** | **the recovery gate** — this is what identifies SWD/UART. Start with the **Fig-13 red-arrow upper-left cluster.** |
+| 10 | **Macro: any silk text near pads** | look for `DIO`/`CLK`/`RST`/`RX`/`TX`/`SWD`/`SWC`/`TP1..n` |
+| 11 | **Macro: battery pads** (`B+/B-`, `A+/A-`) | orientation + 2nd feed ID |
+| 12 | **Board silk + rev/date codes** | confirm `CB05-MTL MB V1.2` |
+
+**What to LOOK FOR in the pad clusters (§2 has the probe method):**
+- **SWD** — a tight cluster of **2–6 gold pads** near the SoC (or under/beside the display FPC): **SWDIO, SWCLK** (minimum), often + **GND, VCC/VREF, nRESET, SWO**. This is the prize — it enables halt/read/write/backup.
+- **UART0** — **2–3 pads** (TX, RX, GND). TX **idles high (3.3 V) and bursts** at power-on. Actions UART0 = 2 Mbaud console + a recovery transport (ADFU-over-UART).
+- **Any isolated gold pad/via** not tied to an obvious part = candidate TP (debug or flash-net).
+- **Flash-net pads** near the `XT25F128F` (CLK/CS/IO0–3) — the programmer fallback if SWD is locked.
+
+### 0.5.2 RECOVERY-PATH ASSESSMENT — the safe sequence (the gate; do NOT skip)
+**R1 → R2 → R3 must all pass BEFORE any custom flash (R4):**
+- **R1 — Establish wired access.** Probe the candidate SWD pads with a debug probe (ST-Link / J-Link / any **CMSIS-DAP**) + OpenOCD/pyOCD **"connect under reset"**; read **IDCODE** → an Arm M33 DP confirms SWD is present and *not* fused off. If SWD is dead → fall back to the **external SPI-NOR programmer** (works regardless of SoC lock — see §0.5.3).
+- **R2 — READ + BACK UP the full stock flash FIRST → `golden.bin`.** Via SWD (dump the 16 MB NOR through the SoC) **or** the SPI programmer (read the `XT25F128F` directly). **Read twice, `cmp`, verify 16 MiB, keep multiple off-device copies.** This is the un-brick image — nothing else matters if this doesn't exist.
+- **R3 — PROVE RESTORE.** Write `golden.bin` back and confirm the spare **boots normally.** This is the hinge that converts *"brick = dead"* → *"brick = re-flash golden."* Until R3 passes on the spare, treat every custom flash as one-way.
+- **R4 — Custom flash** (only now): flash the modified app; on any failure, restore `golden.bin`.
+
+### 0.5.3 Secure-boot / read-protection — the real remaining risks `[assess on the spare]`
+- **SWD fused off?** Then no SWD backup — but the **flash is EXTERNAL SPI-NOR (`XT25F128F`)**, so an external programmer reads/writes the die **directly, bypassing the SoC and any SWD lock.** This is the ultimate safety net and why a permanent brick is *unlikely* with a programmer in hand.
+- **Flash read-protection on the SoC controller?** Blocks SWD-side reads, but again the external programmer reads the raw NOR unaffected.
+- **Secure-boot eFuse requires a signed `mbrec`?** Status unknown. Matters **only** for replacing the bootloader — the **app-only raw-accel mod keeps the stock `mbrec`** (only `app.bin` is CRC-checked, never signed), so this does **not** block the mod.
+- **The only no-escape scenario** — internal flash + SWD locked + no programmer access — **does not apply here** (flash is confirmed external). Residual real risks: the WSON-8 is **leadless** (chip-off + socket or flying-lead, invasive; pad-lift/LiPo-heat risk, §3.1), and any teardown loses water resistance.
+
+### 0.5.4 FLASHING APPROACH — wired first, BLE-OTA second
+- **✅ FIRST attempt = WIRED (SWD, else external SPI-NOR programmer).** It uniquely gives **read-back → backup → write → restore** (the full recovery net) and **sidesteps both BLE-OTA unknowns** (the unresolved `checksum_A@0x2C` and whether a custom app re-advertises BLE). A direct partition write never touches the OTA container. This is the realistic first move on the spare.
+- **⏸ SECOND = BLE-OTA (Actions `0xD1–D4` bulk plane, `res.ota`).** The stock path is fail-safe (stage→verify→commit; can't touch `mbrec`/`recovery`), so a bad *transfer* reverts — but a custom app that **fails to re-advertise BLE** strands the unit, and `checksum_A@0x2C` **may** reject a repacked image (untested). BLE-OTA shines **after** wired recovery is proven: fast custom-image iteration with the wired `golden.bin` as the net.
+- **⚠️ D6Flasher does NOT apply to this watch.** It is a **Nordic nRF52832 Secure/Legacy-DFU** flasher (atc1441/ATCwatch ecosystem) — wrong SoC, wrong RTOS, wrong DFU. The GTX2 is **Actions ATS3085 / Zephyr**; its OTA is the reverse-engineered **`0xD2` bulk plane** (`firmware-dfu.md`), not Nordic DFU. Do not use D6Flasher here. (See `related-work-d6flasher.md` — relevance verdict LOW.)
+
+### 0.5.5 Reconciliation with the prior NO-GO
+| | Prior (single unit) | Now (sacrificial spare) |
+|---|---|---|
+| Blast radius of a brick | **daily driver dies** → veto | **a spare dies** → acceptable |
+| Recovery path | unproven, unprovable without risking the only unit | **can be established + proven destructively on the spare** (R1–R3) |
+| Verdict | **NO-GO** | **CONDITIONAL GO on the spare**, gated on R1–R3 |
+
+**What the spare changes:** the blast radius, and the ability to *prove* recovery. **What still holds:** recovery must actually be proven (R3) before trusting it; teardown is invasive and irreversible for water resistance; SWD may be fused (→ programmer route); secure-boot status is still unknown (mbrec-only). **Keep custom firmware on the spare; leave the daily driver on stock.**
+
+---
+
 ## 1. Confirmed hardware inventory
 All chip IDs below are read from the **FCC 2ASAU-GTX2 Internal Photos** (Figs 11–13, which I inspected) unless noted.
 
