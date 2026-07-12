@@ -3,7 +3,9 @@
 # Usage: pull-btsnoop.sh [label]   e.g. pull-btsnoop.sh pairing
 set -euo pipefail
 
-SERIAL="${SERIAL:-REDACTEDSERIAL}"
+# Phone serial: set SERIAL or ANDROID_SERIAL when several devices are attached;
+# with a single device adb needs no -s. (Never hardcode a serial here — it's PII.)
+SERIAL="${SERIAL:-${ANDROID_SERIAL:-}}"
 LABEL="${1:-capture}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$REPO/captures"
@@ -11,8 +13,11 @@ TS="$(date +%Y%m%d-%H%M%S)"
 ZIP="$OUT/bugreport-$LABEL-$TS.zip"
 
 mkdir -p "$OUT"
+ADB=(adb)
+[ -n "$SERIAL" ] && ADB+=(-s "$SERIAL")
+
 echo ">> bugreport -> $ZIP  (this takes ~1-3 min)"
-adb -s "$SERIAL" bugreport "$ZIP"
+"${ADB[@]}" bugreport "$ZIP"
 
 echo ">> extracting btsnoop from bugreport zip"
 # btsnoop lives at FS/data/misc/bluetooth/logs/btsnoop_hci.log (+ possibly .last)
