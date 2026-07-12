@@ -12,8 +12,8 @@ Reverse-engineering the **Starmax GTX2** smartwatch (vendor app "Runmefit", sold
 | Protocol decode — transport, framing, CRC, MVP opcodes | ✅ done |
 | Protocol decode — full opcode/message map | 🔟 in progress |
 | Firmware image recovered + DFU transfer decoded | ✅ done |
-| Gadgetbridge `starmax` coordinator scaffold (recognize + connect + time + notifications) | 🔟 in progress |
-| Health-data sync + weather/alarm | ⬜ next |
+| Gadgetbridge `starmax` coordinator | ✅ hardware-verified on-phone — steps/distance/SpO2/stress/HRV/daily-HR/workouts display (branch `feat/starmax-gtx2`, held local) |
+| Health-data sync (all categories {0,1,2,3,4,5,7}) + weather | ✅ done — decoded + live-confirmed; see [`docs/health-metrics.md`](docs/health-metrics.md) |
 | Upstream (Codeberg issue + PR) | ⬜ pending (needs capture sanitization) |
 
 ## Protocol at a glance

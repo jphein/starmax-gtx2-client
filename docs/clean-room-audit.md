@@ -92,7 +92,7 @@ This doc is **internal** (contains PII; the public draft is the sanitized rewrit
 | 181, 225 | §-headers "— `writeWeather`/0xB9", "— `readDeviceDialInfo`/0xEC" | the wire opcode `0x12` / `0x16` | REWORD |
 | 190 | "(SDK codes 1–24; 6 = sunny)" | "current condition code (observed value 6 = sunny at capture time; full range not capture-confirmed)" | REWORD → mark range unverified |
 | 223 | "where the SDK's `writeUserInfo`/`writeSportGoal`/`writeMessageNotice` land." | delete the sentence (bundle contents above are captured) | DROP sentence |
-| 276 | "align with `STHealthSwitch` (HR/BP/SpO2/stress/temp/glucose)" | "categories 0=HR/activity, 2=SpO2, 5=sleep are capture-resolved (§6.3); 1/7 UNRESOLVED" — **do not SDK-fill cat 1/7** | REWORD → keep unresolved |
+| 276 | "align with `STHealthSwitch` (HR/BP/SpO2/stress/temp/glucose)" | full category map now RESOLVED (live 2026-07-12): 0=HR, 1=stress, 2=SpO2, 3=sleep, 4=workout, 5=activity, 7=HRV — see `health-metrics.md`. **No BP/temp/glucose category exists on this watch** (BP/body-energy NOT provided). | REWORD → cite resolved map |
 | 427, 499 | "(SDK `SET_Dial_Current`/0xED)" | "switch-to-existing-dial by Id — not exercised; opcode undetermined" | REWORD (already unresolved) |
 | 432 | "(SDK `writeFindDevice`/`writeEndFindDevice`…)" | the captured `f3=1` start / `f3=0` stop bytes | REWORD |
 | 483, 531, 532 | "sport-history sync (SDK `ST_History_Sport` 0x61→0xE1)"; "do not equal the SDK `REV_TYPE`… `0x6x/0xEx` map onto 0x0e flag=1" | "sport-history was never triggered in captures — needs a fresh capture"; keep "wire opcodes are `0x01–0x22`" | REWORD (already needs-capture) |

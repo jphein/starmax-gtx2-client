@@ -44,7 +44,7 @@ trusting a command against real hardware.**
 | `notify` | `0x11`/`0x13` | [CAP] | Push a notification (`--body` for detailed; `--summary` for a count line) |
 | `find` | `0x18` | [CAP] | Ring/buzz the watch (`--duration N`, `--stop`) |
 | `sync-health` | `0x0e` f1 | [CAP] | Pull health/history records (`--category N`, `--raw`) — see [findings](#health-sync-findings) |
-| `monitor` | `0x0e` stream | [SCHEMA] | Live telemetry: realtime sensor stream (accel/HR/…) + link RSSI/MTU |
+| `monitor` | `0x0e` | [SCHEMA] | Poll loop over health categories + link RSSI/MTU — the watch has **no** live sensor stream (all data is polled; see `../../docs/health-metrics.md`) |
 | **watch-face verbs** | `0x16` / bulk | [CAP] | `dial-list` · `dial-build` · `dial-push` · `dial-activate`/`dial-switch` — see [Watch faces](#watch-faces--bulk-transfers) |
 | `weather` | `0x12` | [CAP] | Push current weather ([PR #3]) — see [weather group](#weather-group-1--0x12-push) |
 | `commands --list` | — | — | Print every auto-discovered module command, grouped, with a sample frame |
@@ -87,27 +87,29 @@ the BlueZ **LE-only** workaround below is applied.
 | `health-switch-write` | [CAP] | `0x0e` f0 | Enable/disable per-category detection (`--categories`, `--value`) |
 | `history-sync <cat>` | [CAP] | `0x0e` f1 | Request one history record (reply is a **binary** record) |
 | `history-status <cat>` | [CAP] | `0x0e` f1 | Read-status variant (`subop=1`) |
-| `hr-history` | [CAP] | `0x0e` f1 | HR / daily-activity history (category 0) |
+| `hr-history` | [CAP] | `0x0e` f1 | Daily HR history (**category 0** — intraday HR slots) |
 | `spo2-history` | [CAP] | `0x0e` f1 | SpO2 history (category 2) |
-| `sleep-history` | [CAP] | `0x0e` f1 | Sleep history (category 5) |
-| `realtime-open` | [SCHEMA] | — | Enable realtime streaming for given metrics |
-| `realtime-measure` | [SCHEMA] | — | One-shot realtime measurement trigger |
+| `sleep-history` | [CAP] | `0x0e` f1 | Sleep history (**category 3** — corrected, was mislabeled cat 5) |
+| `realtime-open` | [SCHEMA] | — | SDK-derived "realtime" enable — **the watch has no live stream** (all data polled); opcode UNRESOLVED |
+| `realtime-measure` | [SCHEMA] | — | SDK-derived one-shot trigger — unverified; watch data is polled, not streamed |
 | `hr-config` | [SCHEMA] | — | Continuous HR-monitoring config |
 | `health-interval` | [SCHEMA] | — | Auto-measure interval for a metric |
 | `female-health-set` | [SCHEMA] | — | Menstrual-cycle config |
 
 ```bash
-./venv/bin/python -m starmax_client history-sync 5 --dry-run     # sleep request frame
-./venv/bin/python -m starmax_client hr-history --dry-run
+./venv/bin/python -m starmax_client history-sync 3 --dry-run     # sleep (cat 3) request frame
+./venv/bin/python -m starmax_client history-sync 5 --dry-run     # activity: steps/dist/cal (cat 5)
+./venv/bin/python -m starmax_client hr-history --dry-run         # daily HR (cat 0)
 ```
 
 > <a id="health-sync-findings"></a>**Health-sync findings (on-device):**
 > - **Consume-on-read** — a `0x0e` flag=1 detail record is handed over **once**; re-reading the
 >   same category then returns only a ~55-byte **status stub**. A sync drains the detail; persist it.
-> - **Step total is not in the record** — the head-of-record step/cal/distance u32s are **not** the
->   displayed daily total (the `offset-36`→steps guess was **retracted** as a time-growing counter).
->   `records.py` extracts **no** step count from history; the live total is in the realtime
->   `HealthDetail` snapshot, not the synced record.
+> - **Steps ARE in the cat-5 activity record** (corrected 2026-07-12) — the daily **step total is a
+>   `u32` at date-marker+6 in the category-5 activity record**, live-confirmed (162 & 225 matched the
+>   watch face). The earlier "steps not in the record" note was reading the wrong category (**cat 0 =
+>   HR**, which carries no steps); with the corrected map (activity = cat 5) steps decode cleanly.
+>   Distance/calories (adjacent u32s) are still PROVISIONAL. Full decode: `../../docs/health-metrics.md`.
 
 ## `settings` group (14) — profile, reminders, display
 

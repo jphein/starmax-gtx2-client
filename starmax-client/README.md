@@ -109,7 +109,7 @@ Where each capability stands after this cycle's work. Legend:
 | **Weather push** (`weather`, `0x12`) | ✅ Works live | validated on-device (widget showed the sent hi/lo). Auto-sends the `0x04` feature-enable by default so it Just Works (`--no-enable` to skip) |
 | User profile · step/distance goals · alarms | ✅ Works live | profile+alarms `[CAP]`; profile pushed during `activate` |
 | **Notifications** (`notify`, `0x11`/`0x13`) build+send | ⛔ Tabled | frame is byte-correct, but **display requires a connected classic-BT companion** (**[#5]**). The LE enable exchange (`0x04`+`0x03`) landed in **PR #4** — necessary, **not sufficient** on LE-only. |
-| `monitor` / realtime stream (`realtime-open`/`-measure`) | 🔬 Schema-unverified | opcode UNRESOLVED (SDK/legacy-derived); `--dry-run` safe. Audit: **[#6]** |
+| `monitor` / `realtime-open`/`-measure` | 🔬 Schema-unverified | the watch has **no live sensor stream** — all health is polled (`0x0e` history); these SDK-derived "realtime" opcodes are UNRESOLVED, `--dry-run` safe. Audit: **[#6]** |
 | Reminders · DND · world-clock · AOD · display toggles | 🔬 Schema-unverified | body is schema-exact; opcode is a best-effort carrier. Audit: **[#6]** |
 | Call · music · camera | 🔬 Schema-unverified | on Android these ride **classic BT** (HFP/HID), not this channel |
 | NFC list · sport-control · file/OTA transfer | 🔬 preview | plan/preview builders; bulk-plane transfers |
@@ -262,6 +262,11 @@ found**, and every LE command fails. LE-only `ControllerMode` forces the LE tran
 service is reachable. (This is also why notifications are tabled — the watch wants a *classic*
 companion for those; see [#5] — you can't hold both on one adapter.)
 
+**Coexistence (single-owner peripheral):** the GTX2 accepts **one central at a time** — while a
+phone holds it, the watch **stops advertising**, so this CLI cannot discover or connect. Gadgetbridge
+(phone) and the CLI (Linux) **time-share** the watch, never concurrently; disconnect one before using
+the other. (See [`../docs/health-metrics.md`](../docs/health-metrics.md).)
+
 ## Usage
 
 ```bash
@@ -315,7 +320,7 @@ starmax_client/
   transport.py    bleak BLE transport (custom 0x0FF0 service; scan, connect, reassembly,
                   fragmented C1/C3 writes, ATT write-with-response for the bulk plane)
   cli.py          argparse CLI: core verbs + runtime auto-discovery/wiring of command modules,
-                  plus `monitor` (live realtime stream + link RSSI/MTU)
+                  plus `monitor` (polls health categories + link RSSI/MTU; no live stream)
 ```
 
 ### Frame envelope (from `docs/protocol-spec.md` §1)

@@ -277,8 +277,9 @@ later as the user exercises them.
 - **Read**: W `f1=1` → N `f1=1, f2=1,f3=1,f4=1,f5=1,f6=1,f7=1,f9=1` (per-category enabled bits).
 - **Write**: W `f1=2, f2=[ {f1=cat, f2=on} … ]` for categories `0,1,2,3,4,5,7`
   (`0802 1204080010 00 …`) → N `f1=2, f2=273`.
-Categories cover activity/HR, SpO2, sleep, and further health metrics; exact
-cat→metric numbering is pinned only partially (see §6).
+The category→metric numbering is now fully resolved: **0=HR, 1=stress, 2=SpO2, 3=sleep,
+4=workout, 5=activity, 7=HRV** — see [`health-metrics.md`](health-metrics.md) for the authoritative
+map + per-metric decode. (Earlier drafts mislabeled cat 5 as "sleep" and cat 7 as "BP/temp".)
 
 ---
 
@@ -508,8 +509,10 @@ new `0x0e`/bulk flow) is on the wire. Until then the trackpoint format is genuin
    not exercised.
 
 **Resolvable from existing data but not yet pinned (lower value):**
-6. **HR per-sample stride** and **cat 1 / cat 7** metric identity (§6.3). *(HR=cat0, SpO2=cat2,
-   sleep=cat5 are now RESOLVED.)*
+6. **HR per-slot cadence** — the daily-HR (cat 0) 2-byte slot array decodes (bpm = 2nd byte), but
+   the per-slot timebase is provisional. *(The full category map is now RESOLVED — 0=HR, 1=stress,
+   2=SpO2, 3=sleep, 4=workout, 5=activity, 7=HRV; the earlier "sleep=cat5"/"cat7=BP" labels were
+   wrong. See [`health-metrics.md`](health-metrics.md).)*
 7. **Time f9 = 1140** — constant across all captures; not the timezone carrier (the watch derives
    tz from f8 UTC-epoch vs f4–f6 local, PDT −7 h here), so f9 is some other constant
    (locale/protocol tag). Meaning undetermined; not blocking (tz is recoverable without it).

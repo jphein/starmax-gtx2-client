@@ -3,12 +3,16 @@
 Authoritative decode of the watch's per-category history sync. Standalone lane (nebula creek
 decompile + live poll 2026-07-12); never GB.
 
+> **Canonical cross-doc summary** (category map + per-metric decode + availability verdicts +
+> negatives + coexistence): [`health-metrics.md`](health-metrics.md). This doc is the workout/GPS +
+> activity deep-dive.
+
 ## 1. The syncType / category enum — AUTHORITATIVE (corrects earlier labels)
 Fetched on the `0x0e` history-sync channel (flag 1), one record per category:
 
 | cat | meaning | status |
 |---|---|---|
-| 0 | HR + daily activity (intraday HR) | [CAP] |
+| 0 | HR (intraday HR series) | [CAP] |
 | 1 | stress | authoritative |
 | 2 | SpO2 | [CAP] |
 | **3** | **sleep** | **CORRECTED — was mislabeled cat 5** |
