@@ -51,9 +51,9 @@ def test_hr_filters_out_of_range():
 
 # ---------------------------------------------------------------- G3 sleep (mirrors GB)
 def test_sleep_decodes_subheader_samples():
-    # Shape B cat 5, date@12, then 02 00 <nsamp=3> 0d 0e 03 (synthetic stage bytes).
-    h = R.parse_health_record_header(_rec("040010050000000000000000ea07070b0200030000000d0e03"))
-    assert h.category == R.CAT_SLEEP
+    # Shape B cat 3 (sleep — CORRECTED from 5), date@12, then 02 00 <nsamp=3> 0d 0e 03.
+    h = R.parse_health_record_header(_rec("040010030000000000000000ea07070b0200030000000d0e03"))
+    assert h.category == R.CAT_SLEEP == 3
     assert h.year == 2026
     assert R.extract_sleep_samples(h.data) == [13, 14, 3]  # raw, unfiltered (provisional)
 
@@ -87,3 +87,23 @@ def test_empty_and_short():
     assert R.parse_health_record_header(b"").present is False
     assert R.extract_spo2(b"") == [] and R.extract_sleep_samples(b"") == []
     assert R.extract_heart_rates(b"") == []
+
+
+# ---------------------------------------------------------------- activity (cat 5) — live field map
+def test_extract_activity_field_map():
+    """Reproduce the LIVE-CONFIRMED cat-5 ActivityDataModel map with synthetic totals: after the
+    date marker, u16 then u32[] = [steps, ?, active?, calories, distance_m, ?]."""
+    # shape B (04 00 10 05) + 8 filler -> date@12 = ea 07 07 0c (2026-07-12) -> u16 + 6xu32
+    header = "040010050000000000000000" + "ea07070c"
+    u16 = "0100"
+    u32s = "a2000000" + "00000000" + "00000000" + "8d010000" + "73000000" + "00000000"
+    h = R.parse_health_record_header(_rec(header + u16 + u32s))
+    assert h.category == R.CAT_ACTIVITY == 5 and h.year == 2026 and h.month == 7 and h.day == 12
+    act = R.extract_activity(_rec(header + u16 + u32s))
+    assert act is not None
+    assert act.steps == 162 and act.calories == 397 and act.distance_m == 115
+
+
+def test_extract_activity_none_on_empty():
+    # a near-empty activity record (no data region) -> None, not a crash
+    assert R.extract_activity(_rec("04001005080110")) is None       # status-ish / too short

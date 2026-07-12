@@ -31,6 +31,8 @@ EXPECTED_OPCODE = {
     ("health", "realtime-measure"): 0x0E,
     ("health", "realtime-open"): 0x0E,
     ("health", "sleep-history"): 0x0E,
+    ("health", "activity-history"): 0x0E,
+    ("health", "workout-history"): 0x0E,
     ("health", "spo2-history"): 0x0E,
     ("notify", "call"): 0x14,
     ("notify", "camera"): 0x1D,  # was 0x04 (feature-bitmap collision) — re-opcoded to a placeholder

@@ -27,6 +27,10 @@ from typing import Dict, List, Optional, Sequence
 
 from starmax_client import framing
 from starmax_client.protobuf import ProtobufWriter, parse as pb_parse
+# Single source of truth for the syncType/category enum (AUTHORITATIVE, see base.py).
+from starmax_client.commands.base import (  # noqa: F401  (re-exported for callers/tests)
+    CAT_ACTIVITY_HR, CAT_STRESS, CAT_SPO2, CAT_SLEEP, CAT_WORKOUT, CAT_ACTIVITY, CAT_HRV,
+    CAT_METRIC_A, CAT_METRIC_C, SYNC_CATEGORIES)
 
 # --------------------------------------------------------------------------- opcodes / flags
 OP_HEALTH = 0x0E          # [CAP] health opcode: flag=0 switches, flag=1 history (protocol-spec §5/§6)
@@ -38,28 +42,25 @@ FLAG_HISTORY = 0x01       # 0x0e flag=1 — history/data sync (request protobuf,
 SUBOP_DATA = 0            # read a data record
 SUBOP_STATUS = 1          # read config / status
 
-# Health categories on the 0x0e flag=1 channel (protocol-spec §6.3).
-CAT_ACTIVITY_HR = 0       # [CAP] HR + daily activity (steps/cal/dist + intraday HR)   RESOLVED
-CAT_METRIC_A = 1          # UNRESOLVED candidate (stress / skin-temp)
-CAT_SPO2 = 2              # [CAP] blood oxygen                                          RESOLVED
-CAT_UNUSED_3 = 3          # empty in every capture
-CAT_UNUSED_4 = 4          # empty in every capture
-CAT_SLEEP = 5             # [CAP] sleep                                                 RESOLVED
-CAT_METRIC_C = 7          # UNRESOLVED candidate (blood-pressure / temp)
-SWITCH_CATEGORIES = (0, 1, 2, 3, 4, 5, 7)  # the set the vendor app writes on connect (§4 step 16)
+# Health categories on the 0x0e flag=1 channel = the watch syncType enum. Imported from base
+# (AUTHORITATIVE): 0=HR, 1=stress, 2=SpO2, 3=sleep, 4=workout, 5=activity/steps, 7=HRV.
+SWITCH_CATEGORIES = SYNC_CATEGORIES  # the set the vendor app writes on connect (§4 step 16)
 
 # metric -> history category. RESOLVED from captures; others are candidates or genuinely unknown
 # (never triggered in any capture — see gap-analysis §E). Use build_history_sync(category=...) to
 # probe an unmapped metric.
 METRIC_CATEGORY: Dict[str, int] = {
-    "hr": CAT_ACTIVITY_HR,   # RESOLVED (§6.3)
-    "spo2": CAT_SPO2,        # RESOLVED (§6.3)
-    "sleep": CAT_SLEEP,      # RESOLVED (§6.3)
-    "stress": CAT_METRIC_A,  # CANDIDATE — cat 1 unconfirmed
-    "bp": CAT_METRIC_C,      # CANDIDATE — cat 7 unconfirmed; no BP reading ever captured
+    "hr": CAT_ACTIVITY_HR,     # cat 0
+    "spo2": CAT_SPO2,          # cat 2
+    "sleep": CAT_SLEEP,        # cat 3 (CORRECTED — was cat 5)
+    "stress": CAT_STRESS,      # cat 1 (authoritative)
+    "activity": CAT_ACTIVITY,  # cat 5 — steps/distance/calories (live-confirmed)
+    "steps": CAT_ACTIVITY,     # alias of activity
+    "workout": CAT_WORKOUT,    # cat 4 — workout summary + GPS trail
+    "hrv": CAT_HRV,            # cat 7 (authoritative — was mislabeled BP)
 }
 # Metrics whose wire category is unknown (schema message exists, never seen on the wire):
-UNMAPPED_METRICS = ("hrv", "temp", "respiration", "blood_sugar", "met", "mai", "ecg", "female_health")
+UNMAPPED_METRICS = ("temp", "respiration", "blood_sugar", "met", "mai", "ecg", "female_health")
 
 
 # =========================================================================== SWITCHES (0x0e f0)
@@ -123,8 +124,28 @@ def build_spo2_history(seq: int = 0, **kw) -> bytes:
 
 
 def build_sleep_history(seq: int = 0, **kw) -> bytes:
-    """[CAP] Sleep history (category 5). Schema: ``Notify.SleepHistory``."""
+    """[CAP] Sleep history (category 3 — CORRECTED, was cat 5). Schema: ``Notify.SleepHistory``."""
     return build_history_sync(CAT_SLEEP, seq=seq, **kw)
+
+
+def build_activity_history(seq: int = 0, **kw) -> bytes:
+    """Activity history (category 5): daily steps / distance / calories.
+
+    Wire opcode 0x0e [CAP]; the request is a normal history-sync. The cat-5 record's
+    ActivityDataModel field map (steps/distance/calories) is decoded by
+    :func:`starmax_client.records.extract_activity` — LIVE-CONFIRMED 2026-07-12.
+    """
+    return build_history_sync(CAT_ACTIVITY, seq=seq, **kw)
+
+
+def build_workout_history(seq: int = 0, **kw) -> bytes:
+    """Workout history (category 4): SportDataModel summary + inline GPS trail.
+
+    Wire opcode 0x0e [CAP] history-sync (the RIGHT layer — supersedes the wrong-layer Java-SDK
+    0x61). The record carries the workout summary; the GPS trail is inline (see
+    :mod:`starmax_client.gpstrack`) and is UNVERIFIED pending a real GPS-locked workout.
+    """
+    return build_history_sync(CAT_WORKOUT, seq=seq, **kw)
 
 
 def build_metric_history(metric: str, seq: int = 0, **kw) -> bytes:
@@ -361,6 +382,8 @@ COMMANDS = {
     "hr-history": build_hr_history,
     "spo2-history": build_spo2_history,
     "sleep-history": build_sleep_history,
+    "activity-history": build_activity_history,
+    "workout-history": build_workout_history,
     "realtime-open": build_realtime_open,
     "realtime-measure": build_realtime_measure,
     "hr-config": build_hr_config,
@@ -427,8 +450,9 @@ def register(subparsers, client=None) -> None:
         OP_HEALTH))
 
     for metric, builder in (("hr", build_hr_history), ("spo2", build_spo2_history),
-                            ("sleep", build_sleep_history)):
-        sp = _add(f"{metric}-history", f"{metric} history sync [CAP]")
+                            ("sleep", build_sleep_history), ("activity", build_activity_history),
+                            ("workout", build_workout_history)):
+        sp = _add(f"{metric}-history", f"{metric} history sync [CAP opcode 0x0e]")
         sp.set_defaults(func=_mk_handler(lambda a, b=builder: b(seq=a.seq), OP_HEALTH))
 
     sp = _add("realtime-open", "enable realtime streaming (SCHEMA-derived, opcode UNRESOLVED)")

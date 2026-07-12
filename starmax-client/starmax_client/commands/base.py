@@ -116,14 +116,23 @@ def build_notification_summary(text: str, *, count: int = 34, seq: int = 0) -> b
 SUBOP_READ_DATA = 0
 SUBOP_READ_STATUS = 1
 
-# Health categories (§6.3). RESOLVED where noted; others are candidates.
-CAT_ACTIVITY_HR = 0     # HR / daily activity (steps, cal, dist, intraday HR)  [RESOLVED]
-CAT_METRIC_A = 1        # unresolved (candidate stress/temp)
-CAT_SPO2 = 2            # blood oxygen                                          [RESOLVED]
-CAT_UNUSED_3 = 3        # empty in all captures
-CAT_UNUSED_4 = 4        # empty in all captures
-CAT_SLEEP = 5           # sleep                                                 [RESOLVED]
-CAT_METRIC_C = 7        # unresolved (candidate BP/temp)
+# Health-sync categories = the watch's `syncType` enum. AUTHORITATIVE (nebula creek decompile +
+# live poll 2026-07-12) — this SUPERSEDES the earlier capture-guessed labels. The correction:
+# sleep is cat 3 (NOT 5), cat 5 is activity/steps, cat 4 is workout, cat 1 is stress, cat 7 is HRV.
+# This is the single source of truth; health.py / records.py import from here (no re-definition).
+CAT_ACTIVITY_HR = 0     # HR + daily activity (intraday HR series)              syncType 0 [CAP]
+CAT_STRESS = 1          # stress                                               syncType 1
+CAT_SPO2 = 2            # blood oxygen                                         syncType 2 [CAP]
+CAT_SLEEP = 3           # sleep  (CORRECTED: previously mislabeled cat 5)      syncType 3
+CAT_WORKOUT = 4         # workout summary + inline GPS trail                   syncType 4
+CAT_ACTIVITY = 5        # activity: steps / distance / calories (live-confirmed) syncType 5
+CAT_HRV = 7             # HRV    (CORRECTED: previously mislabeled BP/temp)    syncType 7
+# Deprecated aliases for the old (incorrect) names — kept so nothing breaks mid-migration.
+# Note CAT_SLEEP itself moved 5->3; these point at the CORRECT categories now.
+CAT_METRIC_A = CAT_STRESS    # was 1 "candidate stress" -> confirmed stress
+CAT_METRIC_C = CAT_HRV       # was 7 "candidate BP/temp" -> confirmed HRV
+CAT_UNUSED_3 = CAT_SLEEP     # was "empty" -> sleep (cat 3)
+CAT_UNUSED_4 = CAT_WORKOUT   # was "empty" -> workout (cat 4)
 # Categories the app iterates during sync (§4 step 18).
 SYNC_CATEGORIES = (0, 1, 2, 3, 4, 5, 7)
 
