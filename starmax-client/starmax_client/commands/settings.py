@@ -110,6 +110,21 @@ class UserProfile:
     notif_switches: int = 12          # count of per-app notif toggles to emit (all enabled)
 
 
+def build_feature_bitmap(*, seq: int = 0) -> bytes:
+    """[CAP] Notification/feature enable bitmap — wire ``0x04``. Payload ``08 01 10 02``
+    (``{f1:1, f2:2}``).
+
+    The vendor app sends this on connect, before any ``0x11`` notification; the watch replies
+    with its full capability bitmap (``0801 1002 1801 …``). It is the notification-enable the
+    standalone ``notify`` path was missing (see scratch/full-impl/notif-enable-finding.md);
+    paired with the ``0x03`` toggles bundle it makes a pushed notification display. NOTE: display
+    ALSO requires the watch to see the client as a connected companion — on the vendor app that
+    is a classic-BT/HFP link (notif-companion-verdict.md), which an LE-only host cannot provide.
+    """
+    payload = ProtobufWriter().varint(1, 1).varint(2, 2).to_bytes()
+    return framing.build_command(OP_FEATURE_BITMAP, payload, flag=0, seq=seq)
+
+
 def build_user_profile(p: UserProfile, seq: int = 0) -> bytes:
     """[CAP] Set user profile + goals + notification toggles — wire ``0x03`` (protocol-spec §3.9).
 
@@ -379,6 +394,7 @@ def build_date_format(date_format: int, seq: int = 0) -> bytes:
 # =========================================================================== registry
 # name -> builder callable. Pure (no I/O); consumed by the CLI and B5's smoke test.
 COMMANDS: Dict[str, object] = {
+    "feature-bitmap": build_feature_bitmap,   # 0x04 notification/feature enable [CAP]
     "user-profile": build_user_profile,
     "sport-goals": build_sport_goals,
     "device-state": build_device_state,
@@ -462,6 +478,9 @@ def register(subparsers, client=None) -> None:
     sp.set_defaults(func=_mk_handler(lambda a: build_user_profile(
         UserProfile(a.height, a.weight, a.birth_year, a.sex, a.step_goal, a.distance_goal),
         seq=a.seq), OP_SETTINGS_BUNDLE))
+
+    sp = _add("feature-bitmap", "enable notifications/features bitmap (wire 0x04) [CAP]")
+    sp.set_defaults(func=_mk_handler(lambda a: build_feature_bitmap(seq=a.seq), OP_FEATURE_BITMAP))
 
     sp = _add("sport-goals", "set daily sport goals [SCHEMA]")
     sp.add_argument("--steps", type=int, default=8000)

@@ -148,6 +148,15 @@ async def cmd_notify(args) -> int:
     if not address:
         return 1
     client = await _connect_and_bind(address)
+    # OPT-IN notification-enable exchange (0x04 feature bitmap + 0x03 profile/toggles bundle) —
+    # the vendor app sends it before any 0x11. It is OFF by default because (a) the 0x03 bundle
+    # writes a default profile, resetting the watch's profile/goals, and (b) notifications still
+    # won't DISPLAY on LE-only anyway (classic-BT companion gate — docs/notifications.md). So
+    # plain `notify` just sends the 0x11 (no side-effect); pass --enable only when a companion
+    # link exists (or after porting to a context with a real profile).
+    if getattr(args, "enable", False):
+        from .commands.notify import enable_notifications
+        await enable_notifications(client)
     if args.summary:
         frame = C.build_notification_summary(args.title, seq=client.next_seq())
     else:
@@ -359,6 +368,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--body", help="notification body (0x11 detailed only)")
     sp.add_argument("--summary", action="store_true",
                     help="send as 0x13 summary line instead of 0x11 detailed")
+    sp.add_argument("--enable", action="store_true",
+                    help="ALSO send the 0x04+0x03 notification-enable exchange first. Off by "
+                         "default: it writes a default profile bundle (resets the watch profile) "
+                         "and notifications won't display on LE-only anyway (classic-BT gate, "
+                         "docs/notifications.md). Use only when a companion link exists.")
     sp.set_defaults(func=cmd_notify)
 
     sp = sub.add_parser("find", help="ring/buzz the watch")

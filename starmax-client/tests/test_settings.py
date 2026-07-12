@@ -127,6 +127,7 @@ def test_sport_goals_build():
 def test_every_command_builds_a_c1_frame():
     # Minimal-arg invocation of each pure builder produces a well-formed frame.
     samples = {
+        "feature-bitmap": lambda b: b(),
         "user-profile": lambda b: b(S.UserProfile(170, 65, 1990)),
         "sport-goals": lambda b: b(8000, 300, 5.0),
         "device-state": lambda b: b(time_format=1),
