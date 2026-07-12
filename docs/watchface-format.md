@@ -13,9 +13,11 @@ SDK headers (`runmefit-sdk-opcodes.md`), and the public ATS3085S community tooli
 >   separate dial ecosystems.
 > - **No special tool is needed for GTX2 dials — `unzip`/`zip`.** The manifest is human-readable JSON.
 > - The CDN `<name>.png` preview is **byte-identical (md5) to `firmware/app_preview.png`** inside the ZIP.
-> - **Building** a custom dial `.bin` is HIGHLY feasible. **Delivering** it over BLE is blocked
->   on one missing piece: the C1-protocol **install/switch opcodes are not yet captured** (we
->   only have the read-only `0x16` catalog). One "install a watch face" capture unblocks it.
+> - **Building** a custom dial `.bin` is HIGHLY feasible. **Delivering** it over BLE is
+>   **RESOLVED** — a later capture *did* record an install. See **`docs/watchface-install.md`**:
+>   the install is a bulk-plane (`D1/D2/D3/D4`) push of a **transcoded native container** (not
+>   the ZIP), it auto-activates, and it is implemented as the `dial-push` CLI command. The
+>   "one missing capture" the sections below call for has since been obtained and decoded.
 
 ---
 
@@ -287,7 +289,15 @@ Procedure (all steps exercised except the final on-watch validation):
 validates a signature or requires a registered dial-Id; and the exact RGB565 conversion the app
 expects (our samples ship 24-bit BMP as input, so authoring in 24-bit BMP is the safe bet).
 
-### 5.2 Deliver over BLE without the vendor app — **BLOCKED on one capture**
+### 5.2 Deliver over BLE without the vendor app — **RESOLVED (see docs/watchface-install.md)**
+
+> **UPDATE:** the capture called for below was obtained. The C1-dialect answer turned out to
+> be simpler: a dial install is **not** a renumbered C1 announce/stream — it rides the existing
+> **`D1/D2/D3/D4` bulk plane** (filename `custom_id_<id>.bin`) and **auto-activates**, and the
+> payload is a **transcoded native container**, not the raw ZIP. Full protocol + byte evidence:
+> `docs/watchface-install.md`. The remaining open piece is the ZIP→native **transcoder**
+> (per-asset image re-encode), not the transport. The original (now-superseded) analysis:
+
 
 Have: the SDK semantic model (§3.2 announce/stream/switch + info-block layout + progress bytes),
 the proven `0xD2` bulk transport, and the `0x16` catalog to verify installs. Missing: the
