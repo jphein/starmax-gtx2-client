@@ -197,7 +197,8 @@ async def cmd_sync_health(args) -> int:
     # AUTHORITATIVE syncType labels (nebula creek decompile + live poll 2026-07-12).
     labels = {0: "HR/activity", 1: "stress", 2: "SpO2", 3: "sleep",
               4: "workout", 5: "activity/steps", 7: "HRV"}
-    from .records import extract_activity, CAT_ACTIVITY
+    from .records import extract_activity, CAT_ACTIVITY, CAT_WORKOUT
+    from .workout import parse_workout_klv
     print(f"{'CAT':<4} {'LABEL':<14} {'DATE':<12} {'BYTES':<6} PRESENT")
     for cat in cats:
         fr = await client.request(C.build_health_sync(cat, seq=client.next_seq()),
@@ -215,6 +216,16 @@ async def cmd_sync_health(args) -> int:
             if act is not None:
                 print(f"      steps={act.steps}  distance={act.distance_m} m  "
                       f"calories={act.calories}")
+        if cat == CAT_WORKOUT:
+            # cat-4 workout: decode the SportHead summary (pinned fields).
+            w = parse_workout_klv(fr.payload)
+            if w.head is not None:
+                s = w.head
+                print(f"      {s.start_time}  {s.duration_s}s  steps={s.total_step}  "
+                      f"cal={s.total_calories}  dist={s.total_distance_m} m  "
+                      f"HR avg/max/min={s.avg_hr}/{s.max_hr}/{s.min_hr}  stride={s.stride_cm} cm")
+                if not w.trail:
+                    print("      (no GPS route on this firmware — trailData empty)")
         if args.raw:
             # Biometric bytes: only dumped on explicit --raw (privacy).
             print(f"      raw: {fr.payload.hex()}")

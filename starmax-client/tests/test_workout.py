@@ -82,3 +82,46 @@ def test_real_fixture_structure_only():
     assert w.trail == []
     # the HR block holds plausible-bpm bytes (range check only — do NOT assert/expose the values)
     assert w.blocks[1] and all(40 <= b <= 200 for b in w.blocks[1])
+    # SportHead decodes to SANE RANGES (never assert/commit the real values — PII)
+    s = w.head
+    assert s is not None
+    assert s.start_time is not None and s.start_time.year == 2026
+    assert 0 < s.duration_s < 86400
+    assert 30 <= s.avg_hr <= 220 and 30 <= s.max_hr <= 220 and 30 <= s.min_hr <= 220
+    assert s.total_step >= 0 and s.total_calories >= 0 and s.total_distance_m >= 0
+    # (cadence deliberately NOT range-checked — reads absurd on the older record; see docstring)
+
+
+# --------------------------------------------------------------------------- SportHead (synthetic)
+def _head_payload(**kw) -> bytes:
+    p = bytearray(80)
+    struct.pack_into("<H", p, 16, kw.get("year", 2026))
+    p[18], p[19], p[20], p[21], p[22] = (kw.get("month", 7), kw.get("day", 12),
+                                         kw.get("hour", 8), kw.get("minute", 2), kw.get("second", 17))
+    struct.pack_into("<I", p, 23, kw.get("dur", 499))
+    p[32], p[33], p[34] = kw.get("avg", 80), kw.get("max", 104), kw.get("min", 58)
+    struct.pack_into("<I", p, 55, kw.get("step", 63))
+    struct.pack_into("<I", p, 59, kw.get("cal", 27))
+    struct.pack_into("<I", p, 63, kw.get("dist", 42))
+    struct.pack_into("<H", p, 75, kw.get("cad", 7))
+    p[77] = kw.get("stride", 66)
+    return bytes(p)
+
+
+def test_decode_sport_head_pinned_fields():
+    import datetime
+    h = workout.decode_sport_head(_head_payload())
+    assert h.start_time == datetime.datetime(2026, 7, 12, 8, 2, 17)   # packed SportTime, not epoch
+    assert (h.duration_s, h.avg_hr, h.max_hr, h.min_hr) == (499, 80, 104, 58)
+    assert (h.total_step, h.total_calories, h.total_distance_m) == (63, 27, 42)
+    assert (h.cadence_spm, h.stride_cm) == (7, 66)
+
+
+def test_decode_sport_head_short_returns_none():
+    assert workout.decode_sport_head(b"\x00" * 40) is None
+
+
+def test_decode_sport_head_bad_date_keeps_other_fields():
+    p = bytearray(_head_payload()); p[18] = 99          # month 99 -> invalid packed date
+    h = workout.decode_sport_head(bytes(p))
+    assert h.start_time is None and h.duration_s == 499 and h.total_step == 63

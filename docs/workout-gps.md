@@ -30,26 +30,43 @@ Live check (2026-07-12): **steps=162** (matched the watch face), **distance_m=11
 steps/distance/calories). Polling ~1.5 s gives an effectively-live step readout. Fetch:
 `health.build_activity_history()` (0x0e history-sync, cat 5 — [CAP] layer).
 
-## 3. Workout + GPS (cat 4) — UNVERIFIED, guarded
+## 3. Workout (cat 4) — summary DECODED; GPS route a confirmed NEGATIVE
 Fetch: **`health.build_workout_history()`** = `0x0e` history-sync at **category 4** — the RIGHT
-creek layer. (NOT the Java-SDK `0x61`/`0xE1`, which is the legacy 0xDA protocol — the same
-wrong-layer trap as `0x70/0x0d` realtime.)
+creek layer. (NOT the Java-SDK `0x61`/`0xE1`, the legacy 0xDA protocol — same wrong-layer trap as
+`0x70/0x0d` realtime.)
 
-The cat-4 SportDataModel record carries a **summary** (sportType, startTime, totalStep, duration)
-plus the **GPS trail inline**. Trail layout (nebula §12.3): consecutive **8-byte points**, each
-`int32 LE latitude` + `int32 LE longitude` (signed two's-complement); degrees = `raw / 1e7`.
+### GPS route — CONFIRMED NEGATIVE (no polyline on this firmware)
+The GTX2 does **not retain a GPS route** (nebula §12.5 + empirical): `0x15` is capability-only,
+`trailData` (key=6) is the sole track struct, and this firmware never fills it — the real records
+have **no key=6 block**. `gpstrack.decode_gps_track` (signed-`int32`-LE `[lat][lng]` 8-byte points,
+`÷1e7`, drops `(0,0)`) stays **dead-code-ready / UNVERIFIED**: correct by construction, but there
+is **no route to feed it** on this firmware. Issue #12 closed as a negative.
 
-⚠️ **HONESTY GATE — the trail decode is UNVERIFIED on real data.** The only real workout record
-(2026-07-11) has an **EMPTY** trail (GPS never locked on that short test); an exhaustive scan
-across encodings (int32 LE/BE E7/E6, float32/64) found **zero** coherent coordinates. So
-`gpstrack.decode_gps_track` implements the §12.3 layout but is **unit-tested with SYNTHETIC coords
-only** and marked UNVERIFIED-pending-real-GPS-lock. The `1e7` divisor is a convention — nebula
-found **no literal `1e7` in creek** — so confirm the scale by magnitude against a real track.
-The **summary** field offsets are not yet pinned (need nebula §12.3 byte offsets); only the trail
-layout is implemented here.
+### Workout summary — DECODED (field map PINNED against a live watch readout)
+`workout.decode_sport_head(record)` → `SportHead`. **PAYLOAD-ABSOLUTE** offsets, every field
+ground-truth-confirmed on the 2026-07-12 workout:
 
-`gpstrack`: `decode_gps_track(trail) -> [TrackPoint(lat, lng)]` (signed-E7, drops (0,0) padding) +
-`to_gpx(points)` (GPX 1.1, dependency-free).
+| field | offset | type | note |
+|---|--:|---|---|
+| startTime | 16 | packed SportTime | year u16LE@16, month@18, day@19, hour@20, min@21, sec@22 → datetime (NOT epoch) |
+| duration_s | 23 | u32LE | |
+| avgHR / maxHR / minHR | 32 / 33 / 34 | u8 | |
+| totalStep | 55 | u32LE | |
+| totalCalories | 59 | u32LE | |
+| totalDistance_m | 63 | u32LE | |
+| cadence_spm | 75 | u16LE | ✓ on 2026-07-12; reads absurd on the older 2026-07-11 record (older-format variance) — trust where sane |
+| stride_cm | 77 | u8 | |
+
+Validated on both real fixtures: 2026-07-12 matches ground truth exactly; 2026-07-11 lands sane on
+all fields **except cadence** (flagged above, not forced). Exposed in `sync-health` (the cat-4 row
+prints the summary + a "no GPS route" note).
+
+**Still TODO — NOT guessed:** `sportType` (a constant `byte@9 = 106` across our two walks is a
+candidate, but no enum ground-truth to confirm) and `mets` (JP=3, but no plain int `3`/`30`/`×10`
+at any offset → scaled/float; locate on more data). **Post-step tail framing:** after `hr` + `step`
+the record is mostly zero-padding with scattered non-KLV bytes that do NOT tile as clean
+`[key][u32]` blocks (a skip-zeros-resume walk breaks at an anomaly on BOTH records). Kept the
+clean-stop + `remainder`; needs nebula's §12.4 reserved-slot rule or more records.
 
 ### 3.1 Workout record framing — KLV (nebula §12.4) — block framing CRACKED
 The cat-4 record is a **fixed head preamble then a KLV block stream** (`starmax_client.workout`):
@@ -67,22 +84,20 @@ the first zero-padding/anomaly, returning `remainder`+`clean`) and hands `key=6`
 `gpstrack.decode_gps_track`. The real record has blocks **hr(26) + step(513) only, no key=6** —
 confirming the empty trail.
 
-**TWO open items — NOT guessed (need ONE fresh GPS-locked workout):**
-- **(a) head-field byte offsets.** `data[0:0x64]` is NOT clean int32-LE from offset 0; nebula's
-  "all int32-LE" is partly wrong — avg/max/min HR read as consecutive *bytes* (95/105/84) at
-  `data[12:15]`. Pin by value-correlation once JP reads the exact workout stats off the watch.
-- **(b) post-step tail framing.** After the `step` block the tail (3678 B, ~194 non-zero) does not
-  tile as clean `[u8][u32]` blocks. Resolve with a second record.
+Status of the earlier open items:
+- **(a) head-field offsets — RESOLVED.** Pinned against a live watch readout; see the SportHead
+  table in §3. (nebula's "all int32-LE" was partly wrong — avg/max/min HR are `u8`s, not int32.)
+- **(b) post-step tail framing — STILL OPEN.** After `hr` + `step` the tail is mostly zero-padding
+  with scattered non-KLV bytes; it does NOT tile as clean `[u8][u32]` blocks (a skip-zeros-resume
+  walk breaks at an anomaly on BOTH real records). Kept the clean-stop + `remainder`; resolve with
+  nebula's §12.4 reserved-slot rule or more records. `sportType` / `mets` also still TODO (§3).
 
-**A single fresh GPS-locked workout resolves everything:** head offsets by value-correlation, the
-tail framing by a second record, and the trail-point decode (§3) by real coordinates.
-
-## 4. Live-confirm plan (team-lead's on-watch pull)
-1. Do a GPS workout that actually locks (outdoors, wait for fix), then `build_workout_history()`
-   (`--force` if gated) and CAPTURE the cat-4 record.
-2. Feed the record's trail region to `decode_gps_track` → confirm the scale (E7 vs E6) against the
-   known route → `to_gpx` → open it. Report the confirmed scale + the summary byte offsets.
-3. I then drop the UNVERIFIED tags, pin the summary layout, and add a byte-exact regression.
+## 4. What's left (needs more data — JP's call)
+- **`sportType` + `mets`** — pin from more workout records / the sport-type enum (don't guess).
+- **Post-step tail blocks** (kmSpeed/pace/elevation/etc.) — pin the reserved-slot framing from
+  additional records.
+- **GPS route** — nothing further: confirmed the firmware stores no polyline (§3). The decoder is
+  ready if a future firmware ever populates `trailData`.
 
 ## Clean-room / PII
 Standalone lane; no APK bytes shipped. **Location + biometrics are PII** — synthetic coords in

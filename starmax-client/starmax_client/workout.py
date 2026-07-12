@@ -25,7 +25,10 @@ anomaly) and hands ``key=6`` to gpstrack; it does NOT decode head fields. PII: b
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List
+from typing import Dict, List, Optional
+
+import datetime as _dt
+import struct
 
 from starmax_client import gpstrack
 from starmax_client.records import parse_health_record_header
@@ -34,6 +37,11 @@ from starmax_client.records import parse_health_record_header
 # at data[0x64]). Confirm/generalize against more records.
 HEAD_PREAMBLE_LEN = 0x64
 
+# SportHead summary fields are at PAYLOAD-ABSOLUTE offsets (into the whole record), PINNED against
+# JP's live watch readout on the 2026-07-12 workout — every field ground-truth-confirmed. The exact
+# offsets are in decode_sport_head(); startTime is a PACKED SportTime (y/m/d/h/m/s), NOT an epoch.
+_HEAD_MIN_LEN = 78  # need through stride_cm @77
+
 SPORT_KEYS = {0: "head", 1: "hr", 2: "kmSpeed", 3: "step", 4: "kmPace", 5: "stepStride",
               6: "trailData", 7: "imSpeed", 8: "imPace", 9: "elevation", 10: "speedPace"}
 KEY_TRAIL = 6
@@ -41,8 +49,50 @@ _BLOCK_HDR = 5  # [key:u8][length:u32 LE]
 
 
 @dataclass
+class SportHead:
+    """Workout summary from the head preamble. All fields PINNED against a live watch readout
+    (2026-07-12). ``sport_type`` and ``mets`` are NOT decoded (see decode_sport_head)."""
+    start_time: Optional[_dt.datetime]  # packed SportTime (NOT epoch)
+    duration_s: int
+    avg_hr: int
+    max_hr: int
+    min_hr: int
+    total_step: int
+    total_calories: int
+    total_distance_m: int
+    cadence_spm: int
+    stride_cm: int
+
+
+def decode_sport_head(payload: bytes) -> Optional[SportHead]:
+    """Decode the workout summary from the raw record ``payload`` (PAYLOAD-ABSOLUTE offsets).
+
+    Field map ground-truth-confirmed on the 2026-07-12 record (see docs/workout-gps.md). Returns
+    ``None`` if the record is too short. ``start_time`` is a packed SportTime -> datetime (naive
+    local; ``None`` if the packed value isn't a valid date). NOTE — NOT decoded (offsets not
+    ground-truth-pinned; do not guess): ``sportType`` (a candidate constant byte@9=106 across our
+    two walks, unconfirmed) and ``mets`` (JP=3, but no plain int at any offset — scaled/float, TODO).
+    Also: ``cadence_spm@75`` matched exactly on 2026-07-12 but reads absurd on the older 2026-07-11
+    record (possible older-format head variance) — trust it only where sane.
+    """
+    if len(payload) < _HEAD_MIN_LEN:
+        return None
+    u16 = lambda o: struct.unpack_from("<H", payload, o)[0]   # noqa: E731
+    u32 = lambda o: struct.unpack_from("<I", payload, o)[0]   # noqa: E731
+    try:
+        start = _dt.datetime(u16(16), payload[18], payload[19], payload[20], payload[21], payload[22])
+    except ValueError:
+        start = None
+    return SportHead(start_time=start, duration_s=u32(23),
+                     avg_hr=payload[32], max_hr=payload[33], min_hr=payload[34],
+                     total_step=u32(55), total_calories=u32(59), total_distance_m=u32(63),
+                     cadence_spm=u16(75), stride_cm=payload[77])
+
+
+@dataclass
 class WorkoutRecord:
-    head_preamble: bytes                    # data[0:HEAD_PREAMBLE_LEN] — summary; offsets TODO(a)
+    head_preamble: bytes                    # data[0:HEAD_PREAMBLE_LEN] — raw summary region
+    head: Optional[SportHead] = None        # decoded summary (pinned fields); None if too short
     blocks: Dict[int, bytes] = field(default_factory=dict)  # key -> value (parsed KLV blocks)
     trail: List["gpstrack.TrackPoint"] = field(default_factory=list)  # key=6 decoded (UNVERIFIED)
     clean: bool = True                      # False if the walk stopped on an anomaly (not padding)
@@ -78,5 +128,5 @@ def parse_workout_klv(payload: bytes) -> WorkoutRecord:
         blocks[key] = data[v:v + ln]             # last-wins if a key repeats
         i = v + ln
     trail = gpstrack.decode_gps_track(blocks[KEY_TRAIL]) if KEY_TRAIL in blocks else []
-    return WorkoutRecord(head_preamble=head, blocks=blocks, trail=trail,
-                         clean=clean, remainder=data[i:])
+    return WorkoutRecord(head_preamble=head, head=decode_sport_head(payload), blocks=blocks,
+                         trail=trail, clean=clean, remainder=data[i:])
