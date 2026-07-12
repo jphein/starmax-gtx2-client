@@ -200,12 +200,18 @@ class StarmaxClient:
     def next_seq(self) -> int:
         return self._seq.next()
 
-    async def send_raw(self, frame: bytes) -> None:
-        """Write a pre-built frame, fragmenting into 0xC1/0xC3 PDUs if it exceeds the MTU."""
+    async def send_raw(self, frame: bytes, response: bool = False) -> None:
+        """Write a pre-built frame, fragmenting into 0xC1/0xC3 PDUs if it exceeds the MTU.
+
+        ``response=True`` uses ATT Write-With-Response (each PDU acked at the link layer). The
+        bulk D-plane (dial/firmware push) needs it: fire-hosing Write-Without-Response overruns
+        the watch's receive buffer and drops the tail — live-verified, the watch stopped acking a
+        231 KB dial push at ~84 KB, so the finalize CRC failed. Command-plane writes keep the
+        default (False)."""
         if self._client is None:
             raise RuntimeError("not connected")
         for pdu in framing.frame_to_pdus(frame, self._mtu_payload):
-            await self._client.write_gatt_char(CMD_WRITE, pdu, response=False)
+            await self._client.write_gatt_char(CMD_WRITE, pdu, response=response)
 
     async def request(self, frame: bytes, expect_opcode: int, *, timeout: float = 5.0
                       ) -> Optional[Frame]:
