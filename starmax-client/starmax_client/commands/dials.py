@@ -1,0 +1,233 @@
+"""B4b — custom watch-face (dial) INSTALL over the bulk plane.  [CAP]
+
+This module turns "install a custom watch face" into a real CLI action. It is the standalone
+counterpart to what the Runmefit app does, decoded **byte-exact** from our own capture
+(``captures/final-20260711-014454-btsnoop_hci.log`` @ t=5806.83s — the app pushing dial
+``CWR05G_23687`` as ``custom_id_25022.bin``). Full evidence + protocol write-up:
+``scratch/full-impl/watchface-track.md``.
+
+Key facts the capture nailed (all [CAP] — capture-derived, PORTABLE):
+
+  * A dial install is a **bulk-plane push** (``D3 → D1 → D2* → D4``), the *same* transport as
+    firmware/AGPS — there is **no** separate C1 announce/stream sub-protocol.
+  * The on-wire filename is ``custom_id_<dialId>.bin``; ``field2 == size`` (from-scratch push).
+  * The streamed payload is a **transcoded native container** (:mod:`starmax_client.dialfmt`),
+    NOT the distributed ZIP ``.bin``.
+  * The finalize CRC is ``crc16_xmodem`` over that whole container.
+  * The install **auto-activates** — no switch command is needed; the watch makes the freshly
+    pushed face active on ``D4`` (verified via the ``0x16`` active-dial field before/after).
+
+Design note (why ``dial-push`` confirms via a ``0x16`` read rather than D2-ack pacing): the
+transport's inbound path runs every notification through the C1 ``Reassembler``, which drops
+raw D-plane ack frames — so ack-paced flow control needs a transport hook we deliberately do
+NOT add here (shared file). v1 streams paced and confirms the install by re-reading the dial
+list. See watchface-track.md §1.4 / §4.
+
+Clean-room: STANDALONE lane (Track B). The transfer is [CAP]; the ``dial-activate`` switch
+frame reuses the [SCHEMA/INFERRED] ``0x16`` builder from :mod:`~.files` (uncaptured opcode).
+"""
+from __future__ import annotations
+
+import argparse
+import os
+from typing import Callable, List, Optional
+
+from starmax_client import dialfmt
+from starmax_client.commands import files
+
+GROUP = "dials"
+
+# The bulk-plane D2 payload cap (236-B ATT value = d2 + ctr + 234). Kept in sync with files.
+CHUNK_MAX = files.CHUNK_MAX
+
+
+# =============================================================================
+# Wire naming + push planning  [CAP]
+# =============================================================================
+def dial_wire_filename(dial_id: int) -> str:
+    """[CAP] The on-watch filename the D1 announce carries: ``custom_id_<id>.bin``.
+
+    ``dial_id`` is the id the watch keys the installed face by (observed 25022; the SDK's
+    custom-dial id space per docs/runmefit-sdk-opcodes.md). It is independent of the dial's
+    internal manifest ``name``.
+    """
+    if not (0 < dial_id <= 0xFFFF):
+        raise ValueError(f"dial_id out of range (1..65535): {dial_id}")
+    return f"custom_id_{dial_id}.bin"
+
+
+def plan_dial_push(blob: bytes, dial_id: int, *, chunk: int = CHUNK_MAX) -> List[bytes]:
+    """[CAP] The full ``[D3, D1, D2*, D4]`` frame sequence for pushing ``blob`` as ``dial_id``.
+
+    ``blob`` is the *native transcoded container* (:func:`starmax_client.dialfmt.build_blob`),
+    not the distributed ZIP. Reuses the byte-exact bulk-plane builders in :mod:`~.files`.
+    """
+    return files.plan_bulk_transfer(dial_wire_filename(dial_id), blob, chunk=chunk)
+
+
+def load_dial_blob(path: str) -> bytes:
+    """Read a dial file and return the native container bytes to stream.
+
+    Accepts a native blob directly (validated by parsing). A ZIP ``.bin`` is rejected with a
+    clear message: pushing a ZIP requires the ZIP→blob transcoder (watchface-track.md §2.1),
+    which is a separate follow-on — the watch consumes the native container, not the ZIP.
+    """
+    data = open(path, "rb").read()
+    if data[:2] == b"PK":
+        raise ValueError(
+            f"{path} is a ZIP dial .bin; the watch needs the transcoded NATIVE container. "
+            "The ZIP→blob transcoder is not implemented yet (see watchface-track.md §2.1). "
+            "Push a native blob instead.")
+    dialfmt.parse_blob(data)  # raises DialFormatError if it isn't a valid native container
+    return data
+
+
+# =============================================================================
+# Live streaming driver  [CAP]
+# =============================================================================
+async def push_dial(client, blob: bytes, *, dial_id: int, chunk: int = CHUNK_MAX,
+                    confirm: bool = True, on_progress: Optional[Callable[[int, int], None]] = None
+                    ) -> dict:
+    """Stream ``blob`` to the watch as ``custom_id_<dial_id>.bin`` and (optionally) confirm.
+
+    Returns a result dict ``{sent, total, confirmed, active_dial}``. ``client`` must provide
+    async ``send_raw(frame)`` and (for ``confirm``) async ``request(frame, opcode)`` — the real
+    :class:`~starmax_client.transport.StarmaxClient` satisfies both; tests inject a fake.
+
+    Raw D-plane frames must go out as single ATT PDUs (no C1 fragmentation). We assert the
+    negotiated payload is large enough for a full D2 chunk before sending anything.
+    """
+    dialfmt.parse_blob(blob)  # fail fast on a malformed container (before touching the radio)
+    frames = plan_dial_push(blob, dial_id, chunk=chunk)
+    d3, d1, *d2s, d4 = frames
+
+    mtu_payload = getattr(client, "_mtu_payload", 244)
+    biggest = max(len(f) for f in frames)
+    if biggest > mtu_payload:
+        raise RuntimeError(
+            f"link payload {mtu_payload}B < largest D-plane frame {biggest}B — a raw D-plane "
+            f"frame would be C1-fragmented and corrupt the stream. Reduce --chunk or raise MTU.")
+
+    total = len(blob)
+    await client.send_raw(d3)
+    await client.send_raw(d1)
+    sent = 0
+    for i, d2 in enumerate(d2s):
+        await client.send_raw(d2)
+        sent += len(d2) - 2  # minus the 'd2 <ctr>' header
+        if on_progress and (i % 16 == 0 or i == len(d2s) - 1):
+            on_progress(min(sent, total), total)
+    await client.send_raw(d4)
+
+    result = {"sent": min(sent, total), "total": total, "confirmed": None, "active_dial": None}
+    if confirm:
+        want = dial_wire_filename(dial_id)
+        reply = await client.request(files.build_dial_list_request(), files.OP_DIAL_LIST)
+        if reply is not None:
+            info = files.parse_dial_list_reply(reply.payload)
+            result["active_dial"] = info.get("active_dial")
+            result["confirmed"] = (info.get("active_dial") == want
+                                   or want in (info.get("filenames") or []))
+    return result
+
+
+# =============================================================================
+# CONTROL PLANE — activate an already-installed face  [SCHEMA / INFERRED opcode]
+# =============================================================================
+def build_dial_activate(dial_id: int = 1, *, color: int = 0, align: int = 0, seq: int = 0) -> bytes:
+    """[SCHEMA/INFERRED] Switch the active face to an already-installed dial by id.
+
+    Companion to ``dial-push`` (which auto-activates on install, so this is only needed to
+    switch *between* installed faces). Delegates to the single ``0x16``/``Notify.DialInfo``
+    builder in :mod:`~.files` — the opcode is uncaptured on this unit, so prefer ``--dry-run``
+    and confirm on a fresh capture before trusting on hardware.
+    """
+    return files.build_dial_switch(dial_id, color=color, align=align, seq=seq)
+
+
+# =============================================================================
+# CLI wiring — register(subparsers, client) + COMMANDS  (auto-discovered)
+# =============================================================================
+# COMMANDS holds single-frame C1 builders only (the smoke gate builds + validates each as a
+# 0xC1 frame). The bulk-plane ``dial-push`` is a multi-frame streaming op, so — exactly like
+# files.py's ota-preview/send-file — it is registered below but NOT listed here.
+COMMANDS = {
+    "dial-activate": build_dial_activate,
+}
+
+
+def _hexdump_push_plan(frames: List[bytes], blob: bytes, dial_id: int) -> None:
+    d2n = len(frames) - 3
+    print(f"dial-push plan for custom_id_{dial_id}.bin: {len(frames)} frames "
+          f"(D3 probe, D1 announce, {d2n} x D2 data, D4 finalize); blob={len(blob)}B")
+    print(f"  D3 : {frames[0].hex()}")
+    print(f"  D1 : {frames[1].hex()}")
+    print(f"  D2#0: {frames[2].hex()[:48]}... ({len(frames[2])} B)")
+    print(f"  D4 : {frames[-1].hex()}   (crc16/xmodem of the native blob)")
+    print("  install auto-activates on D4 (watchface-track.md §1.3)")
+
+
+def register(subparsers, client=None) -> None:
+    """Add ``dial-activate`` (C1) and ``dial-push`` (bulk). Both support ``--dry-run``."""
+
+    async def _activate(args) -> int:
+        frame = build_dial_activate(args.dial_id)
+        if getattr(args, "dry_run", False) or client is None:
+            print(frame.hex())
+            return 0
+        await client.send_raw(frame)
+        return 0
+
+    async def _push(args) -> int:
+        path = args.dial_file
+        if not os.path.isfile(path):
+            print(f"no such file: {path}")
+            return 1
+        try:
+            blob = load_dial_blob(path)
+        except (ValueError, dialfmt.DialFormatError) as e:
+            print(f"cannot push {path}: {e}")
+            return 1
+        parsed = dialfmt.parse_blob(blob)
+        frames = plan_dial_push(blob, args.dial_id, chunk=args.chunk)
+        if getattr(args, "dry_run", False) or client is None:
+            print(f"dial '{parsed.name}' ({len(parsed.assets)} assets)")
+            _hexdump_push_plan(frames, blob, args.dial_id)
+            if client is None and not getattr(args, "dry_run", False):
+                print("(no client connected — plan preview only; nothing sent)")
+            return 0
+
+        def _prog(done, tot):
+            print(f"  … {done}/{tot} bytes ({100 * done // max(tot, 1)}%)")
+
+        result = await push_dial(client, blob, dial_id=args.dial_id, chunk=args.chunk,
+                                 confirm=not args.no_confirm, on_progress=_prog)
+        print(f"streamed {result['sent']}/{result['total']} bytes as "
+              f"custom_id_{args.dial_id}.bin")
+        if result["confirmed"] is True:
+            print(f"install CONFIRMED — active dial is now {result['active_dial']!r}")
+            return 0
+        if result["confirmed"] is False:
+            print(f"install NOT confirmed — active dial is {result['active_dial']!r} "
+                  f"(expected custom_id_{args.dial_id}.bin)")
+            return 2
+        return 0  # confirm disabled / no reply
+
+    sp = subparsers.add_parser("dial-activate",
+                               help="[inferred opcode] switch active face to an installed dial id")
+    sp.add_argument("dial_id", type=int, help="installed dial id")
+    sp.add_argument("--dry-run", action="store_true", help="print the hex frame, don't send")
+    sp.set_defaults(func=_activate)
+
+    sp = subparsers.add_parser(
+        "dial-push", help="install a native dial container and auto-activate it (bulk plane)")
+    sp.add_argument("dial_file", help="path to a NATIVE dial blob (see watchface-track.md §2)")
+    sp.add_argument("--dial-id", dest="dial_id", type=int, default=25001,
+                    help="custom dial id -> custom_id_<id>.bin (default 25001)")
+    sp.add_argument("--chunk", type=int, default=CHUNK_MAX,
+                    help=f"D2 payload bytes per chunk (default/max {CHUNK_MAX})")
+    sp.add_argument("--no-confirm", action="store_true",
+                    help="skip the post-push dial-list confirm read")
+    sp.add_argument("--dry-run", action="store_true",
+                    help="print the transfer plan, don't stream")
+    sp.set_defaults(func=_push)
