@@ -206,3 +206,88 @@ def test_detailed_layout_matches_gb_field_map():
     f = {k: v for k, _w, v in pb.parse(fr.payload)}
     assert f[1] == 1 and f[2] == 2 and f[3] == 6 and f[4] == 7 and f[5] == 0
     assert f[6] == b"T" and f[7] == b"B"
+
+
+# ---------------------------------------------------------------- notification-enable (0x04+0x03)
+# Fix for "notify sends but the watch ignores it": the vendor app runs a 0x04 feature bitmap +
+# 0x03 profile/toggles bundle before any 0x11 (capture-derived, notif-enable-finding.md). These
+# assert our notify path now emits that enable exchange in order. (Display ALSO needs classic-BT
+# companion presence per notif-companion-verdict.md — out of scope for the LE frame ordering.)
+class _FakeClient:
+    def __init__(self):
+        self.sent = []
+        self._seq = 0
+
+    def next_seq(self):
+        self._seq += 1
+        return self._seq
+
+    async def send_raw(self, frame, response=False):
+        self.sent.append(bytes(frame))
+
+    async def disconnect(self):
+        pass
+
+
+def _ops(frames):
+    return [framing.parse_frame(f, direction=framing.DIR_APP_TO_WATCH).opcode for f in frames]
+
+
+def test_feature_bitmap_is_0x04_08011002():
+    from starmax_client.commands.settings import build_feature_bitmap, OP_FEATURE_BITMAP
+    fr = framing.parse_frame(build_feature_bitmap(), direction=framing.DIR_APP_TO_WATCH)
+    assert fr.opcode == OP_FEATURE_BITMAP == 0x04
+    assert fr.payload.hex() == "08011002"           # {f1:1, f2:2} — byte-exact vs the capture
+
+
+def test_enable_notifications_sends_0x04_then_0x03():
+    c = _FakeClient()
+    asyncio.run(N.enable_notifications(c, delay=0))
+    assert _ops(c.sent) == [0x04, 0x03]
+    assert framing.parse_frame(c.sent[0], direction=framing.DIR_APP_TO_WATCH).payload.hex() == "08011002"
+
+
+def test_cmd_notify_emits_enable_then_0x11(monkeypatch):
+    from starmax_client import cli
+    c = _FakeClient()
+
+    async def _fake_conn(addr):
+        return c
+
+    async def _fake_addr(args):
+        return "AA:BB:CC:DD:EE:FF"
+
+    async def _nosleep(*a, **k):
+        return None
+
+    monkeypatch.setattr(cli, "_connect_and_bind", _fake_conn)
+    monkeypatch.setattr(cli, "_resolve_address", _fake_addr)
+    monkeypatch.setattr(asyncio, "sleep", _nosleep)
+    ns = argparse.Namespace(title="hi", body=None, summary=False, no_enable=False,
+                            address=None, name=None)
+    rc = asyncio.run(cli.cmd_notify(ns))
+    assert rc == 0
+    assert _ops(c.sent) == [0x04, 0x03, 0x11]        # enable exchange THEN the notification
+
+
+def test_cmd_notify_no_enable_sends_only_0x11(monkeypatch):
+    from starmax_client import cli
+    c = _FakeClient()
+
+    async def _fake_conn(addr):
+        return c
+
+    async def _fake_addr(args):
+        return "AA:BB:CC:DD:EE:FF"
+
+    async def _nosleep(*a, **k):
+        return None
+
+    monkeypatch.setattr(cli, "_connect_and_bind", _fake_conn)
+    monkeypatch.setattr(cli, "_resolve_address", _fake_addr)
+    monkeypatch.setattr(asyncio, "sleep", _nosleep)
+    ns = argparse.Namespace(title="hi", body=None, summary=False, no_enable=True,
+                            address=None, name=None)
+    rc = asyncio.run(cli.cmd_notify(ns))
+    assert rc == 0
+    assert _ops(c.sent) == [0x11]                    # --no-enable skips the 0x04+0x03

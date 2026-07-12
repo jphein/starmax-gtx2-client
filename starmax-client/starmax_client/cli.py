@@ -148,6 +148,14 @@ async def cmd_notify(args) -> int:
     if not address:
         return 1
     client = await _connect_and_bind(address)
+    # The vendor app runs a notification-ENABLE exchange on connect before any 0x11 — 0x04
+    # feature bitmap + the 0x03 profile/toggles bundle. Without it the watch ignores the 0x11
+    # (capture-derived; scratch/full-impl/notif-enable-finding.md). NOTE: display also requires
+    # classic-BT/HFP companion presence, which an LE-only host can't provide
+    # (notif-companion-verdict.md) — so this enable is necessary but may not be sufficient.
+    if not getattr(args, "no_enable", False):
+        from .commands.notify import enable_notifications
+        await enable_notifications(client)
     if args.summary:
         frame = C.build_notification_summary(args.title, seq=client.next_seq())
     else:
@@ -359,6 +367,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--body", help="notification body (0x11 detailed only)")
     sp.add_argument("--summary", action="store_true",
                     help="send as 0x13 summary line instead of 0x11 detailed")
+    sp.add_argument("--no-enable", action="store_true",
+                    help="skip the 0x04+0x03 notification-enable exchange (it writes a default "
+                         "profile bundle; skip if you've already enabled / set your profile)")
     sp.set_defaults(func=cmd_notify)
 
     sp = sub.add_parser("find", help="ring/buzz the watch")

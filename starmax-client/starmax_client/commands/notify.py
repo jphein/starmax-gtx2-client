@@ -181,6 +181,37 @@ def parse_control_push(data: bytes) -> ControlPush:
     return ControlPush(ControlKind.UNKNOWN, f1 if f1 is not None else -1, f2, raw=payload)
 
 
+# =========================================================================== enable sequence
+async def enable_notifications(client, *, profile=None, delay: float = 0.3) -> None:
+    """Send the vendor notification-ENABLE exchange before pushing a ``0x11`` (capture-derived).
+
+    Order, exactly as the app does on connect (from ``notif-real``, see
+    scratch/full-impl/notif-enable-finding.md):
+
+      1. ``0x04`` feature bitmap (``08011002``) — the notification/feature enable.
+      2. ``0x03`` profile+toggles bundle — the per-category notification switches (all on).
+
+    ``client`` needs async ``send_raw`` + ``next_seq`` (real :class:`StarmaxClient` or a fake).
+    ``profile`` defaults to neutral placeholder biometrics; pass a real one to avoid overwriting
+    the watch's stored profile (the ``0x03`` bundle carries profile+goals alongside the toggles).
+
+    ⚠️ This is the LE-side enable only. On the vendor app the watch also requires **classic-BT /
+    HFP companion presence** to actually DISPLAY notifications (scratch/full-impl/
+    notif-companion-verdict.md); an LE-only host sends the enable but cannot be that companion, so
+    notifications may still not render. Kept correct + ready for if companion presence is solved.
+    """
+    import asyncio
+    from starmax_client.commands.settings import (
+        build_feature_bitmap, build_user_profile, UserProfile)
+    p = profile or UserProfile(height_cm=170, weight_kg=65.0, birth_year=1990)
+    await client.send_raw(build_feature_bitmap(seq=client.next_seq()))
+    if delay:
+        await asyncio.sleep(delay)
+    await client.send_raw(build_user_profile(p, seq=client.next_seq()))
+    if delay:
+        await asyncio.sleep(delay)
+
+
 # =========================================================================== registry
 COMMANDS: Dict[str, object] = {
     "notify-detailed": build_notification_detailed,   # reused from base (wire 0x11) [CAP]
