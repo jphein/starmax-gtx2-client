@@ -17,9 +17,12 @@ the watch ignores the notification:
 1. **`0x04` feature bitmap** — payload `08 01 10 02`; watch replies with its capability bitmap.
 2. **`0x03` profile+toggles bundle** — `{f1:2, f2:profile, f3:notif-toggles(all on), f4:goals}`.
 
-Wired into the `notify` path (`notify.enable_notifications()` + `settings.build_feature_bitmap()`;
-`--no-enable` opts out). **There is no per-app whitelist/registration** — the `0x11` `f3` is a
-category/icon index; the filter is the `0x03` per-category toggles gated by the `0x04` enable.
+Available in the `notify` path as **opt-in** (`notify.enable_notifications()` +
+`settings.build_feature_bitmap()`): default **off** — `notify --enable` sends it. Off by default
+because the `0x03` bundle writes a default profile (resetting the watch's profile/goals) and
+notifications won't display on LE-only anyway (§3). **There is no per-app whitelist/registration**
+— the `0x11` `f3` is a category/icon index; the filter is the `0x03` per-category toggles gated by
+the `0x04` enable.
 
 ## 3. Why it still doesn't DISPLAY — the classic-BT companion gate
 Live test: the full LE handshake **+ enable + `0x11` on a held LE connection still showed "app

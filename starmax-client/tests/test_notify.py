@@ -247,7 +247,8 @@ def test_enable_notifications_sends_0x04_then_0x03():
     assert framing.parse_frame(c.sent[0], direction=framing.DIR_APP_TO_WATCH).payload.hex() == "08011002"
 
 
-def test_cmd_notify_emits_enable_then_0x11(monkeypatch):
+def test_cmd_notify_default_sends_only_0x11(monkeypatch):
+    # Opt-in enable: plain `notify` (no --enable) sends ONLY the 0x11 — no 0x03 profile side-effect.
     from starmax_client import cli
     c = _FakeClient()
 
@@ -263,14 +264,15 @@ def test_cmd_notify_emits_enable_then_0x11(monkeypatch):
     monkeypatch.setattr(cli, "_connect_and_bind", _fake_conn)
     monkeypatch.setattr(cli, "_resolve_address", _fake_addr)
     monkeypatch.setattr(asyncio, "sleep", _nosleep)
-    ns = argparse.Namespace(title="hi", body=None, summary=False, no_enable=False,
+    ns = argparse.Namespace(title="hi", body=None, summary=False, enable=False,
                             address=None, name=None)
     rc = asyncio.run(cli.cmd_notify(ns))
     assert rc == 0
-    assert _ops(c.sent) == [0x04, 0x03, 0x11]        # enable exchange THEN the notification
+    assert _ops(c.sent) == [0x11]                    # default: no enable, no profile write
 
 
-def test_cmd_notify_no_enable_sends_only_0x11(monkeypatch):
+def test_cmd_notify_enable_flag_emits_full_exchange(monkeypatch):
+    # --enable opts in to the 0x04+0x03 exchange before the 0x11.
     from starmax_client import cli
     c = _FakeClient()
 
@@ -286,8 +288,8 @@ def test_cmd_notify_no_enable_sends_only_0x11(monkeypatch):
     monkeypatch.setattr(cli, "_connect_and_bind", _fake_conn)
     monkeypatch.setattr(cli, "_resolve_address", _fake_addr)
     monkeypatch.setattr(asyncio, "sleep", _nosleep)
-    ns = argparse.Namespace(title="hi", body=None, summary=False, no_enable=True,
+    ns = argparse.Namespace(title="hi", body=None, summary=False, enable=True,
                             address=None, name=None)
     rc = asyncio.run(cli.cmd_notify(ns))
     assert rc == 0
-    assert _ops(c.sent) == [0x11]                    # --no-enable skips the 0x04+0x03
+    assert _ops(c.sent) == [0x04, 0x03, 0x11]        # --enable: exchange THEN the notification

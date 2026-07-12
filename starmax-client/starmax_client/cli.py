@@ -148,12 +148,13 @@ async def cmd_notify(args) -> int:
     if not address:
         return 1
     client = await _connect_and_bind(address)
-    # The vendor app runs a notification-ENABLE exchange on connect before any 0x11 — 0x04
-    # feature bitmap + the 0x03 profile/toggles bundle. Without it the watch ignores the 0x11
-    # (capture-derived; scratch/full-impl/notif-enable-finding.md). NOTE: display also requires
-    # classic-BT/HFP companion presence, which an LE-only host can't provide
-    # (notif-companion-verdict.md) — so this enable is necessary but may not be sufficient.
-    if not getattr(args, "no_enable", False):
+    # OPT-IN notification-enable exchange (0x04 feature bitmap + 0x03 profile/toggles bundle) —
+    # the vendor app sends it before any 0x11. It is OFF by default because (a) the 0x03 bundle
+    # writes a default profile, resetting the watch's profile/goals, and (b) notifications still
+    # won't DISPLAY on LE-only anyway (classic-BT companion gate — docs/notifications.md). So
+    # plain `notify` just sends the 0x11 (no side-effect); pass --enable only when a companion
+    # link exists (or after porting to a context with a real profile).
+    if getattr(args, "enable", False):
         from .commands.notify import enable_notifications
         await enable_notifications(client)
     if args.summary:
@@ -367,9 +368,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--body", help="notification body (0x11 detailed only)")
     sp.add_argument("--summary", action="store_true",
                     help="send as 0x13 summary line instead of 0x11 detailed")
-    sp.add_argument("--no-enable", action="store_true",
-                    help="skip the 0x04+0x03 notification-enable exchange (it writes a default "
-                         "profile bundle; skip if you've already enabled / set your profile)")
+    sp.add_argument("--enable", action="store_true",
+                    help="ALSO send the 0x04+0x03 notification-enable exchange first. Off by "
+                         "default: it writes a default profile bundle (resets the watch profile) "
+                         "and notifications won't display on LE-only anyway (classic-BT gate, "
+                         "docs/notifications.md). Use only when a companion link exists.")
     sp.set_defaults(func=cmd_notify)
 
     sp = sub.add_parser("find", help="ring/buzz the watch")
