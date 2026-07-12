@@ -91,8 +91,16 @@ async def push_dial(client, blob: bytes, *, dial_id: int, chunk: int = CHUNK_MAX
     """Stream ``blob`` to the watch as ``custom_id_<dial_id>.bin`` and (optionally) confirm.
 
     Returns a result dict ``{sent, total, confirmed, active_dial}``. ``client`` must provide
-    async ``send_raw(frame)`` and (for ``confirm``) async ``request(frame, opcode)`` — the real
-    :class:`~starmax_client.transport.StarmaxClient` satisfies both; tests inject a fake.
+    async ``send_raw(frame, response=...)`` and (for ``confirm``) async ``request(frame, opcode)``
+    — the real :class:`~starmax_client.transport.StarmaxClient` satisfies both; tests inject a fake.
+
+    **Reliable delivery is mandatory.** The D-plane frames are sent **write-WITH-response**
+    (``response=True``). This was proven live on hardware: write-without-response fire-hoses the
+    989 chunks with no delivery guarantee and overruns the watch (~36% in, then the watch stops
+    acking and the tail is dropped → the D4 CRC rejects the incomplete blob). Awaiting each ATT
+    write-with-response paces the stream to what the watch can absorb, and the captured dial then
+    installs + auto-activates. (A future windowed pacing keyed on the watch's D2 byte-count acks
+    is an optional *speed* optimization, not needed for correctness.)
 
     Raw D-plane frames must go out as single ATT PDUs (no C1 fragmentation). We assert the
     negotiated payload is large enough for a full D2 chunk before sending anything.
@@ -109,15 +117,15 @@ async def push_dial(client, blob: bytes, *, dial_id: int, chunk: int = CHUNK_MAX
             f"frame would be C1-fragmented and corrupt the stream. Reduce --chunk or raise MTU.")
 
     total = len(blob)
-    await client.send_raw(d3)
-    await client.send_raw(d1)
+    await client.send_raw(d3, response=True)
+    await client.send_raw(d1, response=True)
     sent = 0
     for i, d2 in enumerate(d2s):
-        await client.send_raw(d2)
+        await client.send_raw(d2, response=True)
         sent += len(d2) - 2  # minus the 'd2 <ctr>' header
         if on_progress and (i % 16 == 0 or i == len(d2s) - 1):
             on_progress(min(sent, total), total)
-    await client.send_raw(d4)
+    await client.send_raw(d4, response=True)
 
     result = {"sent": min(sent, total), "total": total, "confirmed": None, "active_dial": None}
     if confirm:
@@ -168,14 +176,26 @@ def _hexdump_push_plan(frames: List[bytes], blob: bytes, dial_id: int) -> None:
 
 
 def register(subparsers, client=None) -> None:
-    """Add ``dial-activate`` (C1) and ``dial-push`` (bulk). Both support ``--dry-run``."""
+    """Add ``dial-activate`` (C1) and ``dial-push`` (bulk). Both support ``--dry-run``.
+
+    ``client`` is None at registration time (the CLI builds the parser via
+    ``register_all(sub, client=None)``). For a non-dry-run invocation the CLI's ``_run``
+    connects + binds and injects the live client as ``args._client`` — which is why each
+    subparser sets a ``_client`` default (so ``hasattr(args, "_client")`` is true) and the
+    handlers read ``getattr(args, "_client", None)`` rather than this closure. Mirrors the
+    health.py / files.py module pattern.
+    """
 
     async def _activate(args) -> int:
         frame = build_dial_activate(args.dial_id)
-        if getattr(args, "dry_run", False) or client is None:
+        if getattr(args, "dry_run", False):
             print(frame.hex())
             return 0
-        await client.send_raw(frame)
+        conn = getattr(args, "_client", None)
+        if conn is None:
+            print("no client connected; re-run with --dry-run to preview the frame")
+            return 1
+        await conn.send_raw(frame)
         return 0
 
     async def _push(args) -> int:
@@ -190,17 +210,19 @@ def register(subparsers, client=None) -> None:
             return 1
         parsed = dialfmt.parse_blob(blob)
         frames = plan_dial_push(blob, args.dial_id, chunk=args.chunk)
-        if getattr(args, "dry_run", False) or client is None:
+        conn = getattr(args, "_client", None)
+        if getattr(args, "dry_run", False) or conn is None:
             print(f"dial '{parsed.name}' ({len(parsed.assets)} assets)")
             _hexdump_push_plan(frames, blob, args.dial_id)
-            if client is None and not getattr(args, "dry_run", False):
-                print("(no client connected — plan preview only; nothing sent)")
+            if conn is None and not getattr(args, "dry_run", False):
+                print("no client connected; re-run with --dry-run to preview only")
+                return 1
             return 0
 
         def _prog(done, tot):
             print(f"  … {done}/{tot} bytes ({100 * done // max(tot, 1)}%)")
 
-        result = await push_dial(client, blob, dial_id=args.dial_id, chunk=args.chunk,
+        result = await push_dial(conn, blob, dial_id=args.dial_id, chunk=args.chunk,
                                  confirm=not args.no_confirm, on_progress=_prog)
         print(f"streamed {result['sent']}/{result['total']} bytes as "
               f"custom_id_{args.dial_id}.bin")
@@ -217,7 +239,7 @@ def register(subparsers, client=None) -> None:
                                help="[inferred opcode] switch active face to an installed dial id")
     sp.add_argument("dial_id", type=int, help="installed dial id")
     sp.add_argument("--dry-run", action="store_true", help="print the hex frame, don't send")
-    sp.set_defaults(func=_activate)
+    sp.set_defaults(func=_activate, _client=client)
 
     sp = subparsers.add_parser(
         "dial-push", help="install a native dial container and auto-activate it (bulk plane)")
@@ -230,4 +252,4 @@ def register(subparsers, client=None) -> None:
                     help="skip the post-push dial-list confirm read")
     sp.add_argument("--dry-run", action="store_true",
                     help="print the transfer plan, don't stream")
-    sp.set_defaults(func=_push)
+    sp.set_defaults(func=_push, _client=client)

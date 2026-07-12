@@ -153,11 +153,13 @@ class FakeClient:
 
     def __init__(self, active="custom_id_25001.bin", mtu=244):
         self.sent = []
+        self.responses = []
         self._mtu_payload = mtu
         self._active = active
 
-    async def send_raw(self, frame):
+    async def send_raw(self, frame, response=False):
         self.sent.append(bytes(frame))
+        self.responses.append(response)
 
     async def request(self, frame, opcode):
         payload = (ProtobufWriter()
@@ -180,6 +182,16 @@ def test_push_dial_sends_frames_in_order_and_confirms():
     assert result["sent"] == len(blob) == result["total"]
     assert result["confirmed"] is True
     assert result["active_dial"] == "custom_id_25001.bin"
+
+
+def test_push_dial_uses_write_with_response():
+    """Reliable delivery: every D-plane frame goes out write-WITH-response (verified live —
+    write-without-response overran the watch at ~36% and the install failed)."""
+    blob, _ = _synthetic_blob()
+    client = FakeClient()
+    asyncio.run(dials.push_dial(client, blob, dial_id=25001))
+    assert client.responses and all(client.responses), \
+        "D-plane frames must be sent with response=True (ATT-level pacing)"
 
 
 def test_push_dial_reports_unconfirmed_on_wrong_active():
@@ -213,3 +225,54 @@ def test_dial_activate_is_a_valid_c1_frame():
     assert frame[0] == framing.SOF
     assert fr.length_field == len(frame)
     assert fr.opcode == files.OP_DIAL_SET
+
+
+# --------------------------------------------------------------------------- CLI client wiring
+# Regression for the live-test bug: the CLI handlers must read the injected args._client, and
+# each subparser must declare a `_client` default so cli._run knows to connect + inject it.
+def test_cli_subparsers_declare_client_default_for_injection(tmp_path):
+    from starmax_client.cli import build_parser
+    blob, _ = _synthetic_blob()
+    p = tmp_path / "face.blob"
+    p.write_bytes(blob)
+    parser = build_parser()
+    push_ns = parser.parse_args(["dial-push", str(p), "--dial-id", "25001"])
+    act_ns = parser.parse_args(["dial-activate", "25001"])
+    # `hasattr(args, "_client")` is exactly what cli._run gates connect-and-inject on.
+    assert hasattr(push_ns, "_client") and push_ns._client is None
+    assert hasattr(act_ns, "_client") and act_ns._client is None
+
+
+def test_cli_dial_push_streams_to_injected_client(tmp_path):
+    from starmax_client.cli import build_parser
+    blob, _ = _synthetic_blob()
+    p = tmp_path / "face.blob"
+    p.write_bytes(blob)
+    ns = build_parser().parse_args(["dial-push", str(p), "--dial-id", "25001"])
+    ns._client = FakeClient(active="custom_id_25001.bin")  # what cli._run injects when connected
+    rc = asyncio.run(ns.func(ns))
+    assert rc == 0
+    # actually streamed the bulk plane to the injected client (not the None closure)
+    assert ns._client.sent, "handler streamed nothing — it read the wrong client reference"
+    assert ns._client.sent[0][0] == 0xD3 and ns._client.sent[-1][0] == 0xD4
+    assert any(f[0] == 0xD2 for f in ns._client.sent)
+
+
+def test_cli_dial_push_without_client_reports_and_errors(tmp_path):
+    from starmax_client.cli import build_parser
+    blob, _ = _synthetic_blob()
+    p = tmp_path / "face.blob"
+    p.write_bytes(blob)
+    ns = build_parser().parse_args(["dial-push", str(p), "--dial-id", "25001"])
+    # _client left as None (no injection) and not --dry-run -> report no client, nonzero rc
+    rc = asyncio.run(ns.func(ns))
+    assert rc == 1
+
+
+def test_cli_dial_activate_sends_to_injected_client():
+    from starmax_client.cli import build_parser
+    ns = build_parser().parse_args(["dial-activate", "25001"])
+    ns._client = FakeClient()
+    rc = asyncio.run(ns.func(ns))
+    assert rc == 0
+    assert len(ns._client.sent) == 1 and ns._client.sent[0][0] == 0xC1  # one C1 0x16 frame
