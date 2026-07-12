@@ -273,6 +273,26 @@ def parse_health_open(payload: bytes) -> dict:
     return {name: d.get(num, 0) for num, name in keys.items()}
 
 
+# 0x0e flag=0 READ reply field-number -> sync CATEGORY (spec §5), mirrors the GB coordinator's
+# SWITCH_FIELD_TO_CATEGORY. f8 is skipped (there is no category 6).
+SWITCH_FIELD_TO_CATEGORY = {2: 0, 3: 1, 4: 2, 5: 3, 6: 4, 7: 5, 9: 7}
+
+
+def parse_health_switch_state(payload: bytes) -> dict:
+    """[CAP] Category-keyed view of the 0x0e flag=0 READ reply (spec §5). G9 — mirrors GB
+    ``parseHealthSwitchState``: ``{category_index: enabled}`` for cats 0,1,2,3,4,5,7.
+
+    Requires ``f1=1`` (a READ reply); a WRITE ack (``f1=2, f2=273``) carries no per-category bits
+    and returns ``{}``, so callers can tell the two 0x0e flag=0 replies apart. This complements
+    :func:`parse_health_open` (metric-keyed labels) and is the form a category-indexed sync-gate
+    (audit G7) would consume.
+    """
+    d = _fields(payload)
+    if d.get(1) != 1:
+        return {}
+    return {cat: bool(d.get(field, 0)) for field, cat in SWITCH_FIELD_TO_CATEGORY.items()}
+
+
 def parse_realtime_data(payload: bytes) -> dict:
     """[SCHEMA] Parse a streamed ``Notify.RealTimeData`` sample."""
     d = _fields(payload)
@@ -350,7 +370,8 @@ COMMANDS = {
 
 PARSERS = {
     "history": parse_history, "health-detail": parse_health_detail,
-    "health-open": parse_health_open, "realtime-data": parse_realtime_data,
+    "health-open": parse_health_open, "health-switch-state": parse_health_switch_state,
+    "realtime-data": parse_realtime_data,
     "health-measure": parse_health_measure, "female-health": parse_female_health, "ecg": parse_ecg,
     "hr-config": parse_hr_config, "health-interval": parse_health_interval,
     "customized-hr": parse_customized_hr,

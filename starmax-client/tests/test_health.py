@@ -185,6 +185,22 @@ def test_parse_customized_hr():
     assert health.parse_customized_hr(payload)["heart_rate"] == 68
 
 
+def test_parse_health_switch_state_category_keyed():
+    from starmax_client.protobuf import ProtobufWriter
+    # READ reply (spec §5): f1=1, per-category bits at f2..f7,f9. f9 -> category 7 (mirrors GB).
+    payload = (ProtobufWriter().varint(1, 1).varint(2, 1).varint(3, 0).varint(4, 1)
+               .varint(5, 1).varint(6, 1).varint(7, 1).varint(9, 1).to_bytes())
+    state = health.parse_health_switch_state(payload)
+    assert state == {0: True, 1: False, 2: True, 3: True, 4: True, 5: True, 7: True}
+
+
+def test_parse_health_switch_state_write_ack_is_empty():
+    from starmax_client.protobuf import ProtobufWriter
+    # WRITE ack (f1=2, f2=273) carries no per-category bits -> {} (distinguishes the two replies).
+    payload = ProtobufWriter().varint(1, 2).varint(2, 273).to_bytes()
+    assert health.parse_health_switch_state(payload) == {}
+
+
 def test_every_command_builds_valid_c1_frame():
     """Mirror B5's dry-run gate: every COMMANDS builder yields a valid C1 frame (SMOKE_ARGS
     fills required params)."""
