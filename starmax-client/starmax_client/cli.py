@@ -194,8 +194,10 @@ async def cmd_sync_health(args) -> int:
         return 1
     client = await _connect_and_bind(address)
     cats = [args.category] if args.category is not None else list(C.SYNC_CATEGORIES)
-    labels = {0: "activity/HR", 1: "metric-A(?)", 2: "SpO2", 3: "(unused)",
-              4: "(unused)", 5: "sleep", 7: "metric-C(?)"}
+    # AUTHORITATIVE syncType labels (nebula creek decompile + live poll 2026-07-12).
+    labels = {0: "HR/activity", 1: "stress", 2: "SpO2", 3: "sleep",
+              4: "workout", 5: "activity/steps", 7: "HRV"}
+    from .records import extract_activity, CAT_ACTIVITY
     print(f"{'CAT':<4} {'LABEL':<14} {'DATE':<12} {'BYTES':<6} PRESENT")
     for cat in cats:
         fr = await client.request(C.build_health_sync(cat, seq=client.next_seq()),
@@ -207,6 +209,12 @@ async def cmd_sync_health(args) -> int:
         date = (f"{h.year:04d}-{h.month:02d}-{h.day:02d}"
                 if h.year else "-")
         print(f"{cat:<4} {labels.get(cat, '?'):<14} {date:<12} {h.length:<6} {h.present}")
+        if cat == CAT_ACTIVITY:
+            # cat-5 ActivityDataModel: decode the daily totals (steps/distance/calories).
+            act = extract_activity(fr.payload)
+            if act is not None:
+                print(f"      steps={act.steps}  distance={act.distance_m} m  "
+                      f"calories={act.calories}")
         if args.raw:
             # Biometric bytes: only dumped on explicit --raw (privacy).
             print(f"      raw: {fr.payload.hex()}")

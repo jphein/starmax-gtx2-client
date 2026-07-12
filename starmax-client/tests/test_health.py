@@ -46,9 +46,11 @@ def test_history_sync_byte_exact():
 
 def test_metric_wrappers_match_categories():
     assert health.build_hr_history(seq=0x0a).hex() == HIST_CAT0_SEQ0A
-    assert health.build_sleep_history(seq=0x12).hex() == HIST_CAT5_SEQ12
-    # spo2 -> category 2
+    # sleep is category 3 (CORRECTED — was mislabeled cat 5)
+    assert health.build_sleep_history(seq=0x12) == health.build_history_sync(3, seq=0x12)
     assert health.build_spo2_history(seq=0x01) == health.build_history_sync(2, seq=0x01)
+    assert health.build_activity_history(seq=0x01) == health.build_history_sync(5, seq=0x01)
+    assert health.build_workout_history(seq=0x01) == health.build_history_sync(4, seq=0x01)
 
 
 def test_history_status_subop():
@@ -147,7 +149,7 @@ def test_register_adds_subcommands_and_dry_run():
 def test_build_metric_history_rejects_unmapped():
     import pytest
     with pytest.raises(ValueError):
-        health.build_metric_history("hrv")
+        health.build_metric_history("temp")   # still unmapped (hrv is now cat 7)
     assert health.build_metric_history("hr", seq=0x0a).hex() == HIST_CAT0_SEQ0A
 
 

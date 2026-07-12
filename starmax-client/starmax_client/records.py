@@ -18,10 +18,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import List, Optional
 
-# Health categories (spec §6.3). RESOLVED where noted.
-CAT_DAILY_ACTIVITY = 0  # steps/cal/dist + intraday HR   [RESOLVED]
-CAT_SPO2 = 2            # blood oxygen                    [RESOLVED]
-CAT_SLEEP = 5          # sleep                            [RESOLVED]
+# Health categories = the watch syncType enum. Single source of truth: commands.base
+# (AUTHORITATIVE — sleep is cat 3, cat 5 is activity/steps; see base.py). Re-exported here so
+# `records.CAT_*` keeps working, now with the CORRECT values.
+from starmax_client.commands.base import (  # noqa: E402,F401
+    CAT_ACTIVITY_HR as CAT_DAILY_ACTIVITY, CAT_SPO2, CAT_SLEEP, CAT_ACTIVITY, CAT_WORKOUT)
 
 _FLAG_SHAPE_A = 0x02   # category 0
 _FLAG_SHAPE_B = 0x04   # categories 1,2,5,7 (0x05 = a fuller record variant)
@@ -181,7 +182,10 @@ def extract_spo2(data: bytes, min_pct: int = 70, max_pct: int = 100) -> List[int
 
 
 def extract_sleep_samples(data: bytes) -> List[int]:
-    """G3: raw sleep samples from a category-5 record's data region (spec §6.3).
+    """G3: raw sleep samples from a category-3 record's data region (spec §6.3).
+
+    (NB: sleep is category 3, not 5 — the earlier "near-empty cat-5 sleep stub" was actually the
+    *activity* record, cat 5; see :func:`extract_activity`.)
 
     Like SpO2, samples follow a `02 00 <u32 nsamp>` sub-header; returns the nsamp bytes after it.
 
@@ -200,3 +204,34 @@ def extract_sleep_samples(data: bytes) -> List[int]:
         return []
     end = min(start + nsamp, len(data))
     return list(data[start:end])
+
+
+@dataclass
+class ActivityData:
+    """A category-5 ActivityDataModel readout: daily totals."""
+    steps: int
+    distance_m: int
+    calories: int
+    raw_u32: List[int]  # the full decoded u32 array (for the unmapped fields / debugging)
+
+
+def extract_activity(payload: bytes) -> Optional[ActivityData]:
+    """[LIVE-CONFIRMED 2026-07-12] Decode a category-5 activity record → steps / distance / calories.
+
+    Field map (empirical, confirmed against the watch face): after the date marker
+    (``ea 07 <mm> <dd>``) there is a u16, then a little-endian u32 array
+    ``[totalStep, ?, active?, calories, distance_m, ?]``. Live check: steps=162 (matched the
+    face), distance_m=115 (~0.71 m/step), calories≈397 (ticked up over a poll). Polling ~1.5 s
+    gives an effectively-live step readout.
+
+    Returns ``None`` for a status reply or a record too short to reach ``distance_m`` (the watch
+    emits a near-empty activity record before any steps accrue).
+    """
+    h = parse_health_record_header(payload)
+    d = h.data
+    navail = (len(d) - 2) // 4 if len(d) >= 2 else 0
+    if h.is_status or navail < 5:            # need through distance_m (u32 index 4)
+        return None
+    n = min(navail, 6)
+    u32 = [_u32le(d, 2 + 4 * i) for i in range(n)]
+    return ActivityData(steps=u32[0], distance_m=u32[4], calories=u32[3], raw_u32=u32)
