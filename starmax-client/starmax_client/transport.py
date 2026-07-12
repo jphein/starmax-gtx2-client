@@ -43,6 +43,40 @@ class SeqCounter:
         return n
 
 
+class _NotifyDedup:
+    """Collapse the watch's back-to-back duplicate notifications WITHOUT losing real data.
+
+    On this link every GATT notification is delivered EXACTLY TWICE, consecutively (verified
+    on a live sync: strict pairwise, ``raw[2k] == raw[2k+1]`` for all k). A naive "drop a PDU
+    equal to the previous raw one" is UNSAFE: a large binary health record contains runs of
+    byte-identical fragments (empty samples encode as ``ff 00`` …), so two *distinct*
+    consecutive fragments can be byte-equal — seen live as a run of 6 identical PDUs = 3
+    genuine fragments each doubled. Collapsing that run would silently delete real data.
+
+    Skip-toggle: keep a PDU, then drop the NEXT one only when it equals the last KEPT PDU
+    (i.e. we are "armed" for that PDU's duplicate). A mismatch re-arms, self-healing a lost
+    duplicate. So N genuine identical fragments (⇒ 2N delivered) yield exactly N, while a
+    plain doubled pair (X, X) yields one X.
+    """
+
+    def __init__(self) -> None:
+        self._last: Optional[bytes] = None
+        self._armed = False
+
+    def reset(self) -> None:
+        self._last = None
+        self._armed = False
+
+    def accept(self, pdu: bytes) -> bool:
+        """Return True to keep ``pdu``, False to drop it as the 2nd copy of a delivered pair."""
+        if self._armed and pdu == self._last:
+            self._armed = False          # absorbed the duplicate of the last kept PDU
+            return False
+        self._last = pdu
+        self._armed = True
+        return True
+
+
 async def scan(timeout: float = 8.0, name_prefix: str = DEFAULT_NAME_PREFIX
                ) -> List[Tuple[str, str, Optional[int]]]:
     """Scan for advertising watches. Returns [(name, address, rssi), ...].
@@ -81,6 +115,7 @@ class StarmaxClient:
         self._client = None
         self._seq = SeqCounter()
         self._reasm = framing.Reassembler(direction=framing.DIR_WATCH_TO_APP)
+        self._dedup = _NotifyDedup()  # drops the watch's doubled notifications (see class doc)
         self._listeners: List[Callable[[Frame], None]] = []
         self._inbox: "asyncio.Queue[Frame]" = asyncio.Queue()
         self._mtu_payload = 20  # conservative until connected
@@ -124,6 +159,7 @@ class StarmaxClient:
         except Exception:  # noqa: BLE001 - best-effort; the 20-byte floor always works
             pass
         self._mtu_payload = max(20, payload)
+        self._dedup.reset()  # fresh de-dup state per session (survives reconnects)
         await self._client.start_notify(CMD_NOTIFY, self._on_notify)
         log.info("connected to %s (mtu=%d, pdu payload=%d)", self.address, mtu, self._mtu_payload)
 
@@ -138,10 +174,16 @@ class StarmaxClient:
 
     # ---------------------------------------------------------------- inbound
     def _on_notify(self, _char, data: bytearray) -> None:
+        pdu = bytes(data)
+        # The watch delivers every notification twice; drop the duplicate BEFORE reassembly
+        # so a >2-PDU record's real fragments aren't stranded as "orphan continuation"
+        # errors. _NotifyDedup preserves genuine identical fragments (empty 'ff 00' runs).
+        if not self._dedup.accept(pdu):
+            return
         try:
-            frames = self._reasm.feed(bytes(data))
+            frames = self._reasm.feed(pdu)
         except framing.FrameError as e:
-            log.warning("dropping malformed notification: %s (%s)", e, bytes(data).hex())
+            log.warning("dropping malformed notification: %s (%s)", e, pdu.hex())
             return
         for fr in frames:
             log.debug("recv op=0x%02x flag=%d crc_ok=%s len=%d",
