@@ -192,6 +192,49 @@ def test_binary_0e_record_large_reassembly():
         assert fr.payload == payload                                     # byte-exact, no loss
 
 
+def test_live_cat1_record_reassembly_and_dup_orphan_cause():
+    """Reproduces the issue #14 live sync-run1 cat-1 orphan, PII-free.
+
+    The real seq=0x82 record is a 888-byte 0x0e flag=1 binary frame whose C1 LEN field ==
+    888 (== the exact reassembled total: C1[240] + C2[240] + C2[240] + C3[174]). Structural
+    preamble is the real one; the HR data region is synthetic (no biometrics committed).
+
+    Proves: (a) with each fragment delivered ONCE the reassembler is correct — LEN==total,
+    one frame, ZERO orphans; (b) the live "orphan continuation" was purely the DOUBLE
+    DELIVERY (each notification arrived twice: C1,C1,C2,C2,C2,C2,C3,C3) — dup C2/C3 landing
+    after the frame already completed. i.e. a transport dedup concern, NOT a framing LEN bug.
+    """
+    total = 888
+    preamble = bytes.fromhex("030020e8060100280000000000000000")  # real record header shape, no bio
+    payload = preamble + bytes(total - framing.HEADER_LEN - len(preamble))  # synthetic body
+    hdr = bytes([framing.SOF, 0x82, framing.DIR_WATCH_TO_APP, framing.PROTO_VER,
+                 1, framing.OP_HEALTH_SYNC, total & 0xFF, (total >> 8) & 0xFF, 0, 0, 0])
+    frame = hdr + payload
+    assert len(frame) == total and (frame[6] | (frame[7] << 8)) == total   # LEN == total (diff 0)
+
+    # (a) clean (de-duped) fragments at the real ~240-B PDU size -> one frame, no orphan
+    pdus = _refragment(frame, 240, seq=0x82)   # -> C1[240] C2[240] C2[240] C3[174]
+    assert [len(p) for p in pdus] == [240, 240, 240, 174]
+    r = framing.Reassembler(direction=framing.DIR_WATCH_TO_APP)
+    done, orph = [], 0
+    for p in pdus:
+        done += r.feed(p)
+    assert len(done) == 1 and done[0].raw == frame and done[0].payload == payload
+
+    # (b) double-delivered fragments reproduce the live orphan (transport artifact)
+    r2 = framing.Reassembler(direction=framing.DIR_WATCH_TO_APP)
+    comps = 0
+    for p in pdus:
+        for _dup in (p, p):                     # each notification arrives twice
+            try:
+                comps += len(r2.feed(_dup))
+            except framing.FrameError as e:
+                if "orphan" in str(e):
+                    orph += 1
+    assert orph > 0            # dups DO cause orphan warnings ...
+    # ... which is why the fix belongs in transport (dedup), not framing (LEN is correct).
+
+
 # --------------------------------------------------------------- schema-derived (structural)
 def test_dial_switch_structure():
     fr = framing.parse_frame(FL.build_dial_switch(5123, color=2, align=1, seq=1))
