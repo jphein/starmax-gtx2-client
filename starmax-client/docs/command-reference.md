@@ -1,7 +1,10 @@
 # starmax-client — full command reference
 
-Every command the standalone client exposes: the **6 interactive core verbs** + the **35
-auto-discovered module commands** (health / settings / notify / files). This is the human-readable
+Every command the standalone client exposes: the **8 interactive core verbs** + the
+auto-discovered module commands — **36 today across 5 groups** (dials / files / health / notify /
+settings), **37 across 6** once the `weather` group lands ([PR #3]). For where each capability
+stands (live / pending / tabled / schema-unverified), see the
+[feature-status matrix](../README.md#feature-status-matrix) in the README. This is the human-readable
 companion to the live, always-authoritative listing:
 
 ```bash
@@ -40,8 +43,14 @@ trusting a command against real hardware.**
 | `set-time` | `0x02` | [CAP] | Set the watch clock to now (local timezone) |
 | `notify` | `0x11`/`0x13` | [CAP] | Push a notification (`--body` for detailed; `--summary` for a count line) |
 | `find` | `0x18` | [CAP] | Ring/buzz the watch (`--duration N`, `--stop`) |
-| `sync-health` | `0x0e` f1 | [CAP] | Pull health/history records (`--category N`, `--raw`) |
+| `sync-health` | `0x0e` f1 | [CAP] | Pull health/history records (`--category N`, `--raw`) — see [findings](#health-sync-findings) |
+| `monitor` | `0x0e` stream | [SCHEMA] | Live telemetry: realtime sensor stream (accel/HR/…) + link RSSI/MTU |
+| **watch-face verbs** | `0x16` / bulk | [CAP] | `dial-list` · `dial-build` · `dial-push` · `dial-activate`/`dial-switch` — see [Watch faces](#watch-faces--bulk-transfers) |
+| `weather` | `0x12` | [CAP] | Push current weather ([PR #3]) — see [weather group](#weather-group-1--0x12-push) |
 | `commands --list` | — | — | Print every auto-discovered module command, grouped, with a sample frame |
+
+[PR #3]: https://github.com/jphein/starmax-gtx2-client/pull/3
+[#5]: https://github.com/jphein/starmax-gtx2-client/issues/5
 
 ```bash
 ./venv/bin/python -m starmax_client scan
@@ -92,6 +101,14 @@ the BlueZ **LE-only** workaround below is applied.
 ./venv/bin/python -m starmax_client hr-history --dry-run
 ```
 
+> <a id="health-sync-findings"></a>**Health-sync findings (on-device):**
+> - **Consume-on-read** — a `0x0e` flag=1 detail record is handed over **once**; re-reading the
+>   same category then returns only a ~55-byte **status stub**. A sync drains the detail; persist it.
+> - **Step total is not in the record** — the head-of-record step/cal/distance u32s are **not** the
+>   displayed daily total (the `offset-36`→steps guess was **retracted** as a time-growing counter).
+>   `records.py` extracts **no** step count from history; the live total is in the realtime
+>   `HealthDetail` snapshot, not the synced record.
+
 ## `settings` group (14) — profile, reminders, display
 
 | Command | Tag | Wire | Purpose |
@@ -129,9 +146,13 @@ a best-effort carrier; the message body is schema-exact.
 | `music` | [SCHEMA, UNVERIFIED] | — | Push now-playing music state ("follow the phone") |
 | `camera` | [SCHEMA, UNVERIFIED] | — | Control the watch camera-remote UI |
 
-> Note: on Android/Gadgetbridge, **incoming-call ring and camera-shutter ride classic Bluetooth
-> (HFP / HID)**, not this command channel (`../docs/protocol-spec.md` §8, §9.6). The `call`/`camera`
-> commands here are schema-derived experiments for the standalone path.
+> **⛔ Notification display is TABLED ([#5]).** `notify-detailed`/`notify-summary` build+send a
+> **byte-correct** frame, but on an **LE-only** link the watch reports *"app not connected"* and
+> suppresses it: display is gated on a connected **classic-BT** companion (HFP/RFCOMM), which an
+> LE-only client can't be. The LE enable exchange (`0x04`+`0x03`) landed in **PR #4** — necessary,
+> not sufficient. `call`/`music`/`camera` are schema-derived experiments; on Android incoming-call
+> ring and camera-shutter ride **classic BT** (HFP/HID), not this channel (`../docs/protocol-spec.md`
+> §8, §9.6).
 
 ## `files` group (4) — dials, resources, sport
 
@@ -142,9 +163,50 @@ a best-effort carrier; the message body is schema-exact.
 | `nfc-list` | [SCHEMA/INFERRED] | — | Request the NFC card list |
 | `sport-control` | [SCHEMA/INFERRED] | — | Start / pause / resume / stop a sport session |
 
-> Dial **install**, AGPS, and firmware OTA ride the separate **bulk plane** (`D1`→`D2`→`D4` on the
-> same `0x0FF0` handles); see `../docs/firmware-dfu.md`. Those are library builders, not one-shot
-> CLI verbs.
+> `dial-list`/`dial-switch` read/select installed faces on the `0x16` command channel. **Installing**
+> a face, AGPS, and firmware OTA ride the separate **bulk plane** (`D1`→`D2`→`D4` on the same
+> `0x0FF0` handles); see [Watch faces](#watch-faces--bulk-transfers) and `../docs/firmware-dfu.md`.
+
+## Watch faces & bulk transfers
+
+The full **watch-face install** path is live-validated ([#1]/[#2]). Details in
+[`../docs/watchface-install.md`](../docs/watchface-install.md).
+
+| Command | Tag | Wire | Purpose |
+|---|---|---|---|
+| `dial-list` | [CAP] | `0x16` | List installed dials/resources + active dial + storage |
+| `dial-build <zip> <out>` | [CAP] | — (offline) | Transcode a dial `.bin` (ZIP of images) → native container (`transcode` extra) |
+| `dial-push <zip\|blob>` | [CAP] | bulk plane | Install a face and **auto-activate** (transcodes a ZIP on the fly); reliable via ATT write-with-response |
+| `dial-activate` / `dial-switch <id>` | [SCHEMA/INFERRED] | `0x16` | Switch the active face to an installed dial id |
+| `ota-preview` / `send-file` | preview | — | Build (but don't send) the bulk-transfer plan for a file / OTA |
+
+```bash
+./venv/bin/python -m starmax_client dial-build myface.bin myface.native   # offline
+./venv/bin/python -m starmax_client dial-push  myface.bin                 # install + activate
+./venv/bin/python -m starmax_client dial-list                             # what's installed
+```
+
+[#1]: https://github.com/jphein/starmax-gtx2-client/pull/1
+[#2]: https://github.com/jphein/starmax-gtx2-client/pull/2
+
+## `weather` group (1) — `0x12` push
+
+Ships in **[PR #3]** (auto-discovered like every other group — no `cli.py` edit). Pushes current
+conditions (protocol-spec §3.7). It maps CLI args onto `base.Weather` and delegates to
+`base.build_weather` (byte-parity with the Gadgetbridge `StarmaxMessages.buildWeather`).
+
+| Command | Tag | Wire | Purpose |
+|---|---|---|---|
+| `weather` | [CAP] | `0x12` | Push current weather (temp/condition/hi-lo/city + optional hourly[24]/daily[3]/pressure) |
+
+All args optional with PII-free defaults (city defaults to synthetic `Anytown`); only condition
+code `6` (clear) is capture-confirmed — `--condition` takes the watch's raw 1-based code.
+
+```bash
+./venv/bin/python -m starmax_client weather --temp 25 --condition 6 --city Anytown
+./venv/bin/python -m starmax_client weather --temp 25 --hi 30 --lo 18 --dry-run
+#   optional: --hourly 31/21,31/20,... (max 24)   --daily 33/22/6,... (max 3)   --pressure 1013.25
+```
 
 ---
 
