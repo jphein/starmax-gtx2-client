@@ -113,7 +113,17 @@ class StarmaxClient:
             pass
         # ATT MTU minus the 3-byte ATT write header = usable payload per PDU.
         mtu = getattr(self._client, "mtu_size", 23) or 23
-        self._mtu_payload = max(20, mtu - 3)
+        payload = mtu - 3
+        # Live-verified fallback: _acquire_mtu() can fail silently on BlueZ (observed: bleak
+        # reported 23 while the D-Bus characteristic MTU property said 247 and a 145-byte
+        # notification arrived whole). The write characteristic's max-write size is derived from
+        # that D-Bus property, so trust it when it's larger.
+        try:
+            char = self._client.services.get_characteristic(CMD_WRITE)
+            payload = max(payload, getattr(char, "max_write_without_response_size", 0) or 0)
+        except Exception:  # noqa: BLE001 - best-effort; the 20-byte floor always works
+            pass
+        self._mtu_payload = max(20, payload)
         await self._client.start_notify(CMD_NOTIFY, self._on_notify)
         log.info("connected to %s (mtu=%d, pdu payload=%d)", self.address, mtu, self._mtu_payload)
 

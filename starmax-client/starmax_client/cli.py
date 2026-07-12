@@ -1,6 +1,6 @@
 """Command-line interface: python -m starmax_client <subcommand>.
 
-Subcommands: scan, pair, set-time, notify, find, sync-health.
+Subcommands: scan, pair, set-time, notify, find, sync-health, monitor.
 
 All live subcommands (everything except ``scan``) connect, run the bind handshake, then
 perform the action. Bind is accountless on the BLE channel (see README "Bind / auth").
@@ -21,6 +21,7 @@ from .records import parse_health_record_header
 from .transport import DEFAULT_NAME_PREFIX, StarmaxClient, scan
 from . import framing
 from .commands import command_catalog, invoke_builder, register_all
+from .commands import health as _health
 
 
 # --------------------------------------------------------------------------- helpers
@@ -204,6 +205,111 @@ async def cmd_sync_health(args) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- monitor
+# Live realtime sensor stream + BLE link telemetry, wired into one verb. The realtime channel is
+# SCHEMA-derived and its wire opcode is UNRESOLVED (never captured), so build_realtime_open defaults
+# to the best-guess health opcode (0x0e). Running this live doubles as opcode discovery: we print
+# every inbound frame's opcode so a real stream is visible even before the opcode is confirmed.
+_MONITOR_SENSORS = ("accel", "hr", "steps", "spo2", "bp", "temp", "sugar")
+
+
+def _monitor_open_frame(sensors, seq: int) -> bytes:
+    """Build a RealTimeOpen frame enabling exactly the named sensors (empty list = close stream)."""
+    want = set(sensors)
+    return _health.build_realtime_open(
+        gsensor="accel" in want, heart_rate="hr" in want, steps="steps" in want,
+        blood_oxygen="spo2" in want, blood_pressure="bp" in want,
+        temp="temp" in want, blood_sugar="sugar" in want, seq=seq)
+
+
+async def cmd_monitor(args) -> int:
+    """Live telemetry: realtime sensor stream (accel/HR/…) + BLE link RSSI/MTU, in one dashboard.
+
+    EXPERIMENTAL: the realtime wire opcode is UNRESOLVED. We send the schema RealTimeOpen (best
+    guess 0x0e) and print each inbound frame; if no sensor frames appear, the opcode guess is wrong
+    (still useful — the 'opcodes seen' summary shows what the watch actually pushed).
+    """
+    sensors = list(args.sensors) if args.sensors else ["accel", "hr", "steps", "spo2"]
+    if "all" in sensors:
+        sensors = list(_MONITOR_SENSORS)
+
+    if args.dry_run:                       # offline: just show the frame we'd send
+        print(bytes(_monitor_open_frame(sensors, seq=0)).hex())
+        return 0
+
+    # Scan first so we can report link RSSI — a link metric measured by our adapter, never sent
+    # by the watch (§telemetry). --address skips the scan (then RSSI is unavailable).
+    address, scan_rssi = args.address, None
+    if not address:
+        found = await scan(timeout=args.scan_timeout)
+        if not found:
+            print("No GTX2 watch found. Is it free (disconnected from the phone) and awake?",
+                  file=sys.stderr)
+            return 1
+        name, address, scan_rssi = found[0]
+        print(f"Using {name} [{address}]", file=sys.stderr)
+
+    client = await _connect_and_bind(address)
+    mtu = getattr(client._client, "mtu_size", None)
+    print(f"\n  link   RSSI {scan_rssi if scan_rssi is not None else '?'} dBm    "
+          f"MTU {mtu or '?'}    streaming: {', '.join(sensors)}")
+    print(f"  {'-' * 64}")
+
+    seen_ops: dict = {}
+    counter = {"n": 0}
+    # Known protobuf opcodes that are NEVER realtime samples (bind/settings/pushes): parsing them
+    # as RealTimeData renders garbage (live-observed: the duplicate 0x01 bind descriptor showed
+    # its MAC bytes as "temp"). 0x0e and unknown opcodes stay eligible — that's the discovery path.
+    known_non_realtime = {0x01, 0x02, 0x03, 0x04, 0x05, 0x07, 0x10, 0x11, 0x12, 0x13, 0x16,
+                          0x18, 0x22}
+
+    def on_frame(fr: Frame) -> None:
+        seen_ops[fr.opcode] = seen_ops.get(fr.opcode, 0) + 1
+        if fr.opcode in known_non_realtime:
+            return
+        try:
+            rt = _health.parse_realtime_data(fr.payload)
+        except Exception:                  # noqa: BLE001 - a non-realtime frame must never crash
+            return
+        if not rt:
+            return
+        g = rt.get("gsensors") or []
+        parts = []
+        if g:
+            parts.append("accel " + " ".join(
+                f"[{s['x']:>6} {s['y']:>6} {s['z']:>6}]" for s in g[:3]))
+        for key, label in (("heart_rate", "HR"), ("steps", "steps"), ("calories", "cal"),
+                           ("distance", "dist"), ("blood_oxygen", "SpO2"), ("temp", "temp"),
+                           ("blood_sugar", "sugar")):
+            if rt.get(key):
+                parts.append(f"{label} {rt[key]}")
+        if parts:
+            counter["n"] += 1
+            print(f"  op=0x{fr.opcode:02x} | " + "   ".join(parts))
+        elif args.verbose:                 # discovery aid: show unclassified frames
+            print(f"  op=0x{fr.opcode:02x} flag={fr.flag} raw {fr.payload.hex()}")
+
+    client.add_listener(on_frame)
+    await client.send_raw(_monitor_open_frame(sensors, seq=client.next_seq()))
+    print(f"  streaming {args.duration:.0f}s — move your wrist!  (Ctrl-C to stop early)\n")
+    try:
+        await asyncio.sleep(args.duration)
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    try:
+        await client.send_raw(_monitor_open_frame([], seq=client.next_seq()))  # close the stream
+    except Exception:                      # noqa: BLE001 - best-effort close
+        pass
+    print(f"\n  {'-' * 64}")
+    ops = ", ".join(f"0x{op:02x}x{n}" for op, n in sorted(seen_ops.items())) or "none"
+    print(f"  {counter['n']} sensor sample-frame(s);  opcodes seen: {ops}")
+    if counter["n"] == 0:
+        print("  (no sensor frames: the realtime opcode guess (0x0e) is likely wrong. The opcodes "
+              "above are what the watch DID push — rerun with -v to see raw frames.)")
+    await client.disconnect()
+    return 0
+
+
 async def cmd_commands(args) -> int:
     """List every auto-discovered module command, grouped by module (offline, no BLE)."""
     cat = command_catalog()
@@ -220,7 +326,7 @@ async def cmd_commands(args) -> int:
             except Exception as e:  # noqa: BLE001 - listing must never crash on one builder
                 meta = f"(sample build failed: {e})"
             print(f"      {name:<24} {meta}")
-    print("\n  core (interactive top-level verbs): scan  pair  set-time  notify  find  sync-health")
+    print("\n  core (interactive top-level verbs): scan  pair  set-time  notify  find  sync-health  monitor")
     return 0
 
 
@@ -266,6 +372,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--raw", action="store_true",
                     help="also hex-dump raw record bytes (may include biometrics)")
     sp.set_defaults(func=cmd_sync_health)
+
+    sp = sub.add_parser("monitor",
+                        help="live telemetry: realtime sensor stream (accel/HR/…) + link RSSI/MTU")
+    sp.add_argument("--sensors", nargs="+", metavar="S", choices=["all", *_MONITOR_SENSORS],
+                    help="sensors to stream: accel hr steps spo2 bp temp sugar | all "
+                         "(default: accel hr steps spo2)")
+    sp.add_argument("--duration", type=float, default=30.0, help="stream seconds (default 30)")
+    sp.add_argument("--dry-run", action="store_true",
+                    help="print the realtime-open frame and exit (no BLE)")
+    sp.set_defaults(func=cmd_monitor)
 
     # Auto-discover feature-group command modules (health/settings/notify/files) and let each
     # register its own subcommands. client=None at build time; main() injects a live, bound
