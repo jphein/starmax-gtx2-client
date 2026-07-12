@@ -201,6 +201,10 @@ conditions (protocol-spec §3.7). It maps CLI args onto `base.Weather` and deleg
 
 All args optional with PII-free defaults (city defaults to synthetic `Anytown`); only condition
 code `6` (clear) is capture-confirmed — `--condition` takes the watch's raw 1-based code.
+**Live-validated** on-device (widget showed the sent hi/lo). Display is gated on the `0x04`
+feature-enable, so `weather` **auto-sends the `0x04` first by default** (Just Works without a
+separate `activate`); it's `0x04`-only (no profile reset, unlike notify's enable). Pass
+`--no-enable` to send the `0x12` weather frame alone.
 
 ```bash
 ./venv/bin/python -m starmax_client weather --temp 25 --condition 6 --city Anytown
