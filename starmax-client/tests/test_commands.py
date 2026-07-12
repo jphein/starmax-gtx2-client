@@ -12,11 +12,32 @@ def test_bind_matches_capture():
     assert C.build_bind(seq=0x01).hex() == F.BIND_SEQ01
 
 
-def test_set_time_matches_capture():
-    # The captured instant: local 2026-07-11 00:08:12 at UTC-7.
+def _set_time_fields(when):
+    """Decode the set-time sub-message into {field: value}."""
+    fr = framing.parse_frame(C.build_set_time(when, seq=0x07), direction=framing.DIR_APP_TO_WATCH)
+    return pb.to_dict(pb.to_dict(fr.payload)[2])
+
+
+def test_set_time_pdt_matches_capture_except_derived_tz():
+    # The captured instant: local 2026-07-11 00:08:12 at UTC-7. All time fields still reproduce the
+    # capture; f9 is now DERIVED (G5, ported from GB) rather than the old hardcoded 1140 constant:
+    # -420 min wraps to 1020. (f9 units are UNRESOLVED §10.7; the watch uses f8+f4-6, so low-impact.)
     tz = dt.timezone(dt.timedelta(hours=-7))
     when = dt.datetime(2026, 7, 11, 0, 8, 12, tzinfo=tz)
-    assert C.build_set_time(when, seq=0x07).hex() == F.SET_TIME_SEQ07
+    t = _set_time_fields(when)
+    assert (t[1], t[2], t[3], t[4], t[5], t[6], t[7]) == (2026, 7, 11, 0, 8, 12, 5)  # Sat=5
+    assert t[8] == int(when.timestamp())   # epoch still capture-faithful
+    assert t[9] == 1020                    # derived tz (was the 1140 capture constant)
+
+
+def test_set_time_tz_derivation_utc_and_offsets():
+    def f9(hours):
+        w = dt.datetime(2026, 7, 11, 12, 0, 0, tzinfo=dt.timezone(dt.timedelta(hours=hours)))
+        return _set_time_fields(w)[9]
+    assert f9(0) == 0        # UTC
+    assert f9(-7) == 1020    # PDT (supersedes the old 1140 constant)
+    assert f9(8) == 480      # +8h
+    assert f9(-12) == 720    # -12h wraps non-negative
 
 
 def test_set_time_requires_aware_datetime():

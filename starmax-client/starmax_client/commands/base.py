@@ -25,8 +25,18 @@ OP_WEATHER = 0x12
 OP_NOTIFY_SUMMARY = 0x13
 OP_FIND_DEVICE = 0x18
 
-# f9 of the set-time payload -- constant 1140 across all captures (§10 item 7).
-_TIME_CONST_F9 = 1140
+def _tz_field(when: _dt.datetime) -> int:
+    """set-time f9: total UTC offset (incl. DST) in minutes, wrapped non-negative.
+
+    Ported from the GB coordinator's `buildSetTime` (parity audit #10 G5), which is
+    behaviour-verified on-device. Supersedes the earlier hardcoded ``1140`` — that was a single
+    (PDT) capture constant; f9 units are UNRESOLVED (§10.7), but the watch drives its displayed
+    clock from f8 (epoch) + f4-6 (local), so f9 is low-impact. ``int(.../60)`` truncates toward
+    zero to mirror GB's integer ``/60000``; the ``((x%1440)+1440)%1440`` wrap matches GB exactly
+    (identical result in Python and Kotlin). e.g. UTC->0, -7h(PDT)->1020, +8h->480.
+    """
+    minutes = int(when.utcoffset().total_seconds() / 60)
+    return ((minutes % 1440) + 1440) % 1440
 
 
 # --------------------------------------------------------------------------- 0x01 bind
@@ -41,7 +51,8 @@ def build_set_time(when: _dt.datetime, seq: int = 0) -> bytes:
 
     ``when`` MUST be timezone-aware: the local wall-clock fields are taken from it and the
     UTC epoch (f8) from its POSIX timestamp, matching how the app frames the watch's local
-    time plus an absolute epoch. Weekday is Monday=0 (Python ``weekday()``).
+    time plus an absolute epoch. Weekday is Monday=0 (Python ``weekday()``). f9 = derived tz
+    (see :func:`_tz_field`; G5 — ported from GB, replaces the old 1140 constant).
     """
     if when.tzinfo is None:
         raise ValueError("set-time requires a timezone-aware datetime")
@@ -55,7 +66,7 @@ def build_set_time(when: _dt.datetime, seq: int = 0) -> bytes:
                 .varint(6, when.second)
                 .varint(7, when.weekday())       # Monday=0 (§3.2 f7)
                 .varint(8, epoch)                 # Unix epoch seconds, UTC (§3.2 f8)
-                .varint(9, _TIME_CONST_F9))       # observed constant (§10 item 7)
+                .varint(9, _tz_field(when)))      # derived tz, wrapped (§3.2 f9; G5)
     payload = ProtobufWriter().varint(1, 2).message(2, time_msg).to_bytes()
     return framing.build_command(OP_SET_TIME, payload, flag=0, seq=seq)
 
