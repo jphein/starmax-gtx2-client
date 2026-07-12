@@ -14,6 +14,12 @@ Implemented by `starmax_client/dialfmt.py` (container codec) and
 `starmax_client/commands/dials.py` (the `dial-push` CLI command + streaming driver), with
 byte-exact regression tests in `tests/test_dials.py`.
 
+> **PORTABLE — candidate for the Gadgetbridge coordinator.** Because this protocol + container
+> format are `[CAP]` (derived only from our BLE captures, never the APK/SDK), they are safe to
+> port into the Gadgetbridge `starmax` device support to give Gadgetbridge **custom watch-face
+> install**. The transport (bulk plane) and the native-container codec map directly onto a
+> future `installDial()` there; only the CLI/bleak glue is standalone-specific.
+
 ## Evidence
 
 Source: the app pushing a market dial (`CWR05G_23687`) as a custom face over the
