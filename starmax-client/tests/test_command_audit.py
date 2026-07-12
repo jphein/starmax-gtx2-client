@@ -52,6 +52,7 @@ EXPECTED_OPCODE = {
     ("settings", "user-profile"): 0x03,
     ("settings", "world-clock"): 0x22,
     ("settings", "wrist-raise"): 0x82,
+    ("weather", "weather"): 0x12,
 }
 
 # Commands whose WIRE opcode is NOT capture-confirmed (SDK REV / placeholder / guess). Kept
