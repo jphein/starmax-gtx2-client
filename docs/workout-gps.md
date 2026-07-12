@@ -51,6 +51,32 @@ layout is implemented here.
 `gpstrack`: `decode_gps_track(trail) -> [TrackPoint(lat, lng)]` (signed-E7, drops (0,0) padding) +
 `to_gpx(points)` (GPX 1.1, dependency-free).
 
+### 3.1 Workout record framing — KLV (nebula §12.4) — block framing CRACKED
+The cat-4 record is a **fixed head preamble then a KLV block stream** (`starmax_client.workout`):
+
+```
+data[0 : 0x64]                 fixed head preamble (100 B) — summary; NOT a keyed block
+then repeated:  [key:u8] [length:u32 LE] [value]      (5-byte block header)
+```
+
+Block framing is **CONFIRMED from the real record** — proven exactly by the HR block
+`01 1a000000` → key=1(hr), len=26, value = the 26 bpm bytes. Keys (SyncSportKey): 0=head, 1=hr,
+2=kmSpeed, 3=step, 4=kmPace, 5=stepStride, 6=trailData, 7=imSpeed, 8=imPace, 9=elevation,
+10=speedPace. `workout.parse_workout_klv()` splits the preamble + keyed blocks (stopping cleanly at
+the first zero-padding/anomaly, returning `remainder`+`clean`) and hands `key=6` to
+`gpstrack.decode_gps_track`. The real record has blocks **hr(26) + step(513) only, no key=6** —
+confirming the empty trail.
+
+**TWO open items — NOT guessed (need ONE fresh GPS-locked workout):**
+- **(a) head-field byte offsets.** `data[0:0x64]` is NOT clean int32-LE from offset 0; nebula's
+  "all int32-LE" is partly wrong — avg/max/min HR read as consecutive *bytes* (95/105/84) at
+  `data[12:15]`. Pin by value-correlation once JP reads the exact workout stats off the watch.
+- **(b) post-step tail framing.** After the `step` block the tail (3678 B, ~194 non-zero) does not
+  tile as clean `[u8][u32]` blocks. Resolve with a second record.
+
+**A single fresh GPS-locked workout resolves everything:** head offsets by value-correlation, the
+tail framing by a second record, and the trail-point decode (§3) by real coordinates.
+
 ## 4. Live-confirm plan (team-lead's on-watch pull)
 1. Do a GPS workout that actually locks (outdoors, wait for fix), then `build_workout_history()`
    (`--force` if gated) and CAPTURE the cat-4 record.
