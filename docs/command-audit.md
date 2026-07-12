@@ -44,7 +44,8 @@ send is a no-op at best, misinterpreted at worst.
 | `aod`, `world-clock`, `date-format` | settings | 0x22 [CAP-opcode] | ride the real generic setting-KV 0x22; the key/value layout is schema-derived |
 
 ### 🟢 LOW — [CAP], wire-trustworthy (live-safe frames)
-`bind` (0x01) · `set-time` (0x02) · `user-profile` (0x03) · `alarm-get`/`alarm-set` (0x07) ·
+`bind` (0x01) · `set-time` (0x02) · `user-profile` (0x03) · `feature-bitmap` (0x04 — the real
+notification/feature enable; note the `camera` 0x04 collision flagged above) · `alarm-get`/`alarm-set` (0x07) ·
 `health-switch-read`/`-write`, `history-status`/`-sync`, `hr-`/`spo2-`/`sleep-history` (0x0e) ·
 `notify-detailed` (0x11) · `weather` (0x12) · `notify-summary` (0x13) · `find` (0x18) ·
 `dial-list` (0x16) · `setting-query` (0x22) · core verbs `scan`/`pair`/`activate`/`set-time`/

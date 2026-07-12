@@ -45,6 +45,7 @@ EXPECTED_OPCODE = {
     ("settings", "dnd"): 0xB4,
     ("settings", "drink-water"): 0xB7,
     ("settings", "event-reminders"): 0xBB,
+    ("settings", "feature-bitmap"): 0x04,
     ("settings", "sedentary"): 0xB6,
     ("settings", "setting-query"): 0x22,
     ("settings", "sport-goals"): 0x8A,
