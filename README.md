@@ -18,7 +18,7 @@ Reverse-engineering the **Starmax GTX2** smartwatch (vendor app "Runmefit", sold
 
 ## Protocol at a glance
 
-- **Transport:** Nordic UART Service over BLE. Write (app→watch) char `6E400002-…`, notify (watch→app) `6E400003-…`.
+- **Transport:** a **custom GATT command service `0x0FF0`** (`00000ff0-…`), **not** Nordic UART. Write (app→watch) char `0x0001` at ATT handle `0x0026`; notify (watch→app) char `0x0002` at `0x0028`. (The Runmefit SDK declares NUS-style UUIDs, but the firmware exposes `0x0FF0` instead.)
 - **Framing:** `0xC1 | seq | dir | 0x01 | flag | opcode | len | 00000000 | protobuf | CRC16-LE`. `0xC3` = continuation fragment; `0xD2` = separate bulk channel (firmware + watch-face blobs).
 - **CRC:** CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF), whole frame, little-endian.
 - **Payload:** protobuf. Not encrypted. Key opcodes: `0x01` device-info/bind, `0x02` set-time, `0x11`/`0x13` notification (with text), `0x16` watch-face list.

@@ -193,7 +193,7 @@ Implications (all SOURCED, HIGH):
 
 ### E.3 THE DECISIVE FINDING — no user recovery cable
 - **The GTX2 charges via a 2-pin magnetic pogo cable = VBUS + GND, power only, NO USB data lines.** Verified in the FCC **External Photos** exhibit (2ASAU-GTX2, Fig. 9: exactly two gold pogo contacts; Fig. 1: 2-pin magnetic charging pucks). Firmware corroborates: `board_cfg.h` routes **no USB pins**. The ATS3085 *has* a USB-FS controller and the ROM supports USB ADFU, but **those USB lines are not brought out to the charger** — they exist only as internal die/PCB pads.
-- **⇒ There is NO cable-based recovery for an end user.** The BROM ADFU (USB) / UART / SWD paths are reachable **only by opening the watch and soldering/probing internal test pads**, with the Actions Windows tool. FCC internal photos show battery pads (`B+/B-`, `A+/A-`) and assorted gold pads (possible test points) but **no labeled/broken-out SWD/UART debug header**; whether UART0/SWD/USB-D± are on solderable pads is **not determinable from the photos** (would require the physical board — out of scope; no teardown authorized).
+- **⇒ There is NO cable-based recovery for an end user.** The BROM ADFU (USB) / UART / SWD paths are reachable **only by opening the watch and soldering/probing internal test pads**, with the Actions Windows tool. FCC internal photos show battery pads (`B+/B-`, `A+/A-`) and assorted gold pads (possible test points) but **no labeled/broken-out SWD/UART debug header**; whether UART0/SWD/USB-D± are on solderable pads is **not determinable from the photos** (would require the physical board — off the main BLE task; spare-unit teardown is now tracked in the reopened CFW investigation, #17).
 
 ### E.4 Secure-boot posture (does not block app reflash)
 - **PSA Certified = Level 1 only** (self-assessed questionnaire; cert `0632793519836-10100`, refs TF-M v1.4.0). **PSA L1 does NOT attest hardware-enforced secure boot or signed-image enforcement** (that is L2/L3). So it is *not* evidence of signing enforcement — if anything, consistent with its absence.
@@ -208,6 +208,11 @@ lean on.
 ---
 
 ## F. Raw-accelerometer-over-BLE — the specific gap & effort estimate
+
+> **Status (2026-07): CFW track REOPENED** as [issue #17](https://github.com/jphein/starmax-gtx2-client/issues/17)
+> (feasibility + recovery-path + expose raw accelerometer), with spare-unit teardown (formerly
+> issue #9) folded in as its hardware path. Still brick-risky and off the main BLE task, but no
+> longer closed — this section is the investigation's starting point.
 
 This is the objective the custom-firmware track exists to serve. Three layered facts:
 
@@ -227,7 +232,7 @@ On the **ATS3085S4 `bt_watch` app** you would: (a) tap the LIS2DH12 FIFO/OUT rea
 |---|---|---|
 | Retail board bring-up (panel/touch/sensors/GPIO/flash geometry) in a `bt_watch` build | **weeks** | NOR dump (teardown L3) |
 | Reverse `FA EE EB DE` repacker fully (or use direct-programmer flash) | days | `checksum_A@0x2C` (BLE route only) |
-| Prove a recovery path (dump `golden.bin`, prove restore) | days–weeks | **teardown + spare (§E, out of scope)** |
+| Prove a recovery path (dump `golden.bin`, prove restore) | days–weeks | **teardown + spare (§E; CFW track #17)** |
 | Determine which MCU masters the LIS2DH12 bus (ATS3085 vs WTM2101) | hours–days | NOR dump / on-device probe |
 | **The raw-accel feature itself** (tap driver + notify frame + client decoder), on a *booting* custom base | **~1–3 engineer-days** (Zephyr+creek fluent); **×2 if WTM2101-owned** | a booting custom app on retail HW |
 
@@ -257,7 +262,7 @@ of these hold:
 
 **Bottom line (document-only recommendation):** Do **not** attempt custom-firmware BLE flashing on
 this unit until, at minimum, (i) a working `FA EE EB DE` repacker is proven, (ii) a test-pad recovery
-path is validated on a **sacrificial** unit (teardown — explicitly out of scope for this project),
+path is validated on a **sacrificial** unit (teardown — now tracked as the reopened CFW investigation #17 on a spare unit, not the main BLE task),
 and (iii) the candidate app guarantees BLE + OTA re-entry on boot. Absent (ii), treat every BLE
 custom flash as **effectively one-way**. Stock re-flash via the vendor app remains the safe fallback
 for a still-alive device.
@@ -269,5 +274,5 @@ for a still-alive device.
 **Is there a *proven* un-brick path today? NO — therefore custom-firmware flashing is NO-GO.**
 
 - ✅ **Stock BLE OTA is fail-safe** (verified at source: `firmware.xml` → only `fw0_sys`/`fw0_sdfs` are `enable_ota=true`; `mbrec`/`param`/`recovery` are `enable_ota=false`; `recovery_main.c` → stage-to-TEMP → `REC_OTA_FLAG=="yes"` gate → `ota_upgrade_check` → reboot-to-system). A bad *stock* flash reverts. **GO for stock re-flash.**
-- 🔴 **No user-recoverable path for a bad *custom* flash.** The charger is 2-pin power-only (no USB data), so the only non-invasive channel is BLE — which vanishes if a custom app fails to re-advertise. The recovery paths that *do* exist (external SPI programmer on the leadless WSON-8 NOR with a `golden.bin` restore; ADFU-over-UART on internal pads) are sound **in principle** but **UNPROVEN on this exact unit** (pad exposure, secure-boot eFuse state, and reflash acceptance all unverified) and require a **teardown (out of scope) + a spare**, with **no community playbook**.
+- 🔴 **No user-recoverable path for a bad *custom* flash.** The charger is 2-pin power-only (no USB data), so the only non-invasive channel is BLE — which vanishes if a custom app fails to re-advertise. The recovery paths that *do* exist (external SPI programmer on the leadless WSON-8 NOR with a `golden.bin` restore; ADFU-over-UART on internal pads) are sound **in principle** but **UNPROVEN on this exact unit** (pad exposure, secure-boot eFuse state, and reflash acceptance all unverified) and require a **teardown (CFW track #17) + a spare**, with **no community playbook**.
 - **Verdict:** the gate defined for this track — *a demonstrated recovery* — is **NOT met by research**. It can only be closed by physical work on a **spare** (teardown ladder L1→L4 in `hardware-teardown-guide.md`: teardown → pad-probe → NOR dump → **prove restore**), tracked in gadgetbridge issue #9. **Only after L4 is proven + explicit JP go/no-go should any L5 custom flash be considered.** Until then: **NO-GO on flashing; stay on stock; pursue the non-CFW live-motion proxies (§F.4) for the immediate want.**

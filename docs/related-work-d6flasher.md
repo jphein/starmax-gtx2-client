@@ -48,7 +48,7 @@ Every axis that matters is different:
 
 Two of these are decisive on their own:
 1. **Different BLE application protocol.** DaFit (MoYoung ODM) ≠ Starmax. Gadgetbridge *already* has a MoYoung/DaFit coordinator; our GTX2 is a distinct protobuf protocol (our `decode-notes.md` has the `0xC1`/CRC-16 envelope). No opcode or struct carries over.
-2. **Our task is BLE-only and keeps stock firmware.** D6Flasher's entire purpose (custom-firmware flashing) is explicitly **out of scope** for us and brick-risky per the brief. Even our OTA notes (the `0xD2` bulk channel) use a completely different mechanism than Nordic DFU.
+2. **Primary task is BLE-only on stock firmware.** The custom-firmware angle (which is D6Flasher's whole purpose) is now tracked separately as a **reopened investigation** — [issue #17](https://github.com/jphein/starmax-gtx2-client/issues/17) (CFW feasibility + recovery-path + expose raw accelerometer), with spare-unit teardown as its hardware path. It remains brick-risky and off the main BLE path. Even our OTA notes (the `0xD2` bulk channel) use a completely different mechanism than Nordic DFU.
 
 ---
 

@@ -30,6 +30,12 @@ demo app at `RunmefitSDKDemo/RunmefitSDK.framework/Headers/` plus the demo's own
 
 ### GATT profile — Nordic UART Service (NUS)
 
+> ⚠️ **SDK header vs. actual firmware:** these are the UUIDs the *SDK/APK* declares. The GTX2
+> firmware does **not** expose Nordic UART — on-device GATT discovery shows a **custom `0x0FF0`
+> command service** (char `0x0001`/`0x0002` at ATT handles `0x0026`/`0x0028`; see
+> [`decode-notes.md`](decode-notes.md) / [`protocol-spec.md`](protocol-spec.md)). This table
+> documents the SDK's declaration, not the wire truth.
+
 Defined in `RunmefitSDK.framework/Headers/RunmefitSDK.h`:
 
 | Role | UUID | Notes |
