@@ -12,6 +12,7 @@ A live flash is NEVER performed — the driver talks only to a fake in-memory cl
 from __future__ import annotations
 
 import asyncio
+import os
 import struct
 
 import pytest
@@ -84,6 +85,35 @@ def test_flash_firmware_guards_fragmenting_mtu():
     assert client.sent == []                       # nothing streamed before the guard fired
 
 
+# =========================================================================== captured-session self-test
+# Checkpoints published by lucid-firmware from the captured OTA session
+# (captures/fw-complete-20260711-005044-btsnoop_hci.log; docs/firmware-dfu.md §29). They are
+# deterministic functions of the PUBLIC stock image — asserting our plan reproduces them proves the
+# flasher's D3/D1/D2*/D4 byte-stream is wire-correct with NO watch attached (the offline self-test
+# rung). The image lives outside this repo (research tree); skip when it is absent.
+_STOCK_OTA = os.path.join(os.path.dirname(__file__), "..", "..", "firmware",
+                          "cb05_yhzn01_v1.0.3_20241218_02.ota")
+_CAP_D1 = "d100e0c62000e0c620000f7265732e6f746100"      # D1 announce: res.ota, size==field2
+_CAP_D4 = "d400000daa0000"                              # D4 finalize: whole-file crc16/xmodem 0xAA0D
+_CAP_RUNNING_CRC = {3510: 0xD1F8, 7020: 0xB037, 10530: 0x59BE}  # running CRC at 15/30/45-chunk acks
+
+
+@pytest.mark.skipif(not os.path.isfile(_STOCK_OTA), reason="stock OTA image not present locally")
+def test_wire_stream_matches_captured_fw_session():
+    image = open(_STOCK_OTA, "rb").read()
+    assert otafmt.parse_ota_image(image).valid              # both CRC-32s + section magic verify
+    d3, d1, *d2s, d4 = files.plan_bulk_transfer(files.FILE_FIRMWARE, image)
+    assert d3 == files.build_d3_query()
+    assert d1.hex() == _CAP_D1                              # exact D1 announce from the capture
+    assert d2s[0][:2].hex() == "d200"                       # D2 chunk#0 header (ctr 0)
+    assert d2s[0][2:].hex().startswith("faeeebde23bbe6e6")  # ...carries the image from offset 0
+    assert d4.hex() == _CAP_D4                              # exact D4 finalize from the capture
+    # running CRC-16/XMODEM at the watch's 15-chunk ack windows == the capture's ack CRCs
+    for off, want in _CAP_RUNNING_CRC.items():
+        assert files.crc16_xmodem(image[:off]) == want, f"running CRC diverges at offset {off}"
+    assert sum(len(f) - 2 for f in d2s) == len(image)       # the D2 chunks tile the whole image
+
+
 # =========================================================================== the hard gates
 def test_recovery_proven_is_false_by_default():
     """Guard against an accidental RECOVERY_PROVEN=True landing in a commit before #17."""
@@ -154,4 +184,4 @@ def test_cli_flash_firmware_arms_when_recovery_proven(tmp_path, monkeypatch, cap
     assert rc == 0
     assert ns._client.sent[0][0] == 0xD3 and ns._client.sent[-1][0] == 0xD4
     assert all(ns._client.responses)               # streamed write-WITH-response
-    assert "applies + reboots" in out
+    assert "reboots" in out and "IMPLICIT" in out  # implicit apply/reboot, no activate frame

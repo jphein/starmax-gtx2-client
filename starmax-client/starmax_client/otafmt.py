@@ -16,11 +16,15 @@ Two integrity gates, **both brute-reproduced** (byte-map §TL;DR), both stock CR
   * outer ``payload_crc32 @0x04 = zlib.crc32(file[0x2C:EOF])``   (covers the whole payload)
   * inner ``data_crc32    @0x38 = zlib.crc32(file[0x6C:0x6C+data_len])``
 
-One residual field — ``checksum_A @0x2C`` — is **UNRESOLVED** (byte-map §4: offline avenues
-exhausted; not a stock CRC-32/additive-sum of any obvious range/identity string; only resolvable
-by a deferred device-accept test). It is parsed and surfaced but **does NOT gate** ``valid`` —
-:data:`CHECKSUM_A_UNRESOLVED`. When lucid-firmware pins its algorithm, wire it into
-:func:`OtaImage._checksum_a_ok` and add it to the integrity gate (see the TODO there).
+The word at ``0x2C`` is a **fixed Actions sub-image MAGIC** ``0xA578875A`` (:data:`SECTION_MAGIC`)
+— **not** a checksum (byte-map §4, resolved by lucid-firmware 2026-07-13: it recurs verbatim as a
+code literal inside the Zephyr stream and no CRC/sum reproduces it over any range). So it is
+**never recomputed**: a repacked — even app-modified — image leaves it byte-identical; only
+``data_crc32@0x38`` and ``payload_crc32@0x04`` change. We treat it as a **format-sanity gate**
+(``section_magic_ok``): a valid Actions section-0 descriptor must carry it. There is **no signature
+on the app path** — acceptance beyond the two CRC-32s is only a device/version-compat check in the
+watch's ``os_ota`` (the ``"firmware partition signature is 0x%04x"`` string is a 16-bit partition
+compat word, not crypto and not this field).
 
 Clean-room: STANDALONE lane (Track B). This is a capture/analysis-derived container reader; no
 APK/SDK bytes ship here. It reads bytes and verifies checksums — it does **not** repack images
@@ -46,15 +50,15 @@ OFF_VERSION = 0x10        # version/build/flags (not a CRC)               [E]
 OFF_OUTER_NAME = 0x14     # TOC entry-0 name, 16 bytes NUL-padded         [C]
 OFF_PAYLOAD_OFF = 0x24    # = 0x2C                                        [C]
 OFF_PAYLOAD_LEN = 0x28    # = filesize - 0x2C                             [C]
-OFF_CHECKSUM_A = 0x2C     # UNRESOLVED — see module docstring / byte-map §4
+OFF_SECTION_MAGIC = 0x2C  # fixed Actions sub-image MAGIC (see SECTION_MAGIC) — NOT a checksum
 OFF_INNER_CRC = 0x38      # zlib.crc32(file[0x6C:0x6C+data_len])          [C]
 OFF_INNER_LEN = 0x3C      # inner image length                           [C]
 OFF_INNER_LEN2 = 0x40     # duplicate length (orig/load size)            [E]
 OFF_INNER_NAME = 0x4C     # section-0 name, 20 bytes                      [C]
 
-# ``checksum_A @0x2C`` cannot yet be recomputed/verified offline (byte-map §4). Kept as a named
-# flag so the CLI and callers can say so honestly rather than silently "passing" it.
-CHECKSUM_A_UNRESOLVED = True
+# The fixed Actions sub-image magic a valid section-0 descriptor carries at 0x2C (byte-map §4,
+# lucid-firmware 2026-07-13). Format-sanity only — never recomputed, left byte-identical on repack.
+SECTION_MAGIC = 0xA578875A
 
 
 class OtaFormatError(ValueError):
@@ -73,9 +77,10 @@ def _cstr(b: bytes, o: int, n: int) -> str:
 class OtaImage:
     """Parsed + integrity-checked view of a ``FA EE EB DE`` OTA image.
 
-    ``valid`` is the integrity gate: correct magic, **both** brute-reproduced CRC-32s match, and
-    the declared inner-data range lies within the file. ``checksum_A @0x2C`` is reported
-    (:attr:`checksum_a`) but does NOT gate ``valid`` (byte-map §4 — UNRESOLVED).
+    ``valid`` is the integrity gate: correct container magic + section-0 magic
+    (:data:`SECTION_MAGIC` @0x2C), **both** brute-reproduced CRC-32s match, and the declared
+    inner-data range lies within the file. The section magic is a fixed constant (never
+    recomputed), not a content checksum.
     """
     filesize: int
     ok_magic: bool
@@ -91,7 +96,7 @@ class OtaImage:
     payload_len_stored: int
     payload_len_expected: int
     # inner section-0 header
-    checksum_a: int          # UNRESOLVED (byte-map §4) — not verified
+    section_magic: int       # fixed Actions sub-image MAGIC @0x2C (see SECTION_MAGIC) — not a CRC
     inner_crc_stored: int
     inner_crc_computed: int
     inner_data_len: int
@@ -116,27 +121,32 @@ class OtaImage:
     def payload_len_ok(self) -> bool:
         return self.payload_len_stored == self.payload_len_expected
 
-    def _checksum_a_ok(self) -> bool:
-        # TODO(#29 / lucid-firmware): once checksum_A@0x2C's algorithm is pinned, compute it here
-        # over the confirmed range and fold the result into `valid` / `problems()`. Until then it
-        # is UNRESOLVED (byte-map §4) and deliberately NOT part of the integrity gate.
-        raise NotImplementedError("checksum_A@0x2C is UNRESOLVED (byte-map §4)")
+    @property
+    def section_magic_ok(self) -> bool:
+        """The section-0 descriptor carries the fixed Actions sub-image magic at 0x2C.
+
+        A format-sanity gate (byte-map §4): it is a constant, NOT a content checksum, so it is
+        never recomputed and stays byte-identical across a repack.
+        """
+        return self.section_magic == SECTION_MAGIC
 
     # --- overall verdict -----------------------------------------------------------------------
     @property
     def valid(self) -> bool:
-        """True iff the image passes the confirmed integrity gate (magic + both CRC-32s + range).
-
-        Excludes ``checksum_A @0x2C`` (UNRESOLVED) and the single-sample size fields, which are
-        surfaced separately (:meth:`warnings`).
+        """True iff the image passes the integrity gate: container magic + section magic + both
+        CRC-32s + in-range inner length. Excludes the single-sample size fields (see :meth:`warnings`).
         """
-        return self.ok_magic and self.outer_crc_ok and self.inner_crc_ok
+        return (self.ok_magic and self.section_magic_ok
+                and self.outer_crc_ok and self.inner_crc_ok)
 
     def problems(self) -> List[str]:
         """Human-readable integrity failures (empty iff :attr:`valid`)."""
         out: List[str] = []
         if not self.ok_magic:
             out.append("bad magic (not a FA-EE-EB-DE container)")
+        if not self.section_magic_ok:
+            out.append(f"section magic@0x2C 0x{self.section_magic:08X} != 0x{SECTION_MAGIC:08X} "
+                       f"(not a valid Actions section-0 descriptor)")
         if not self.inner_range_ok:
             out.append(f"inner data range 0x6C+{self.inner_data_len} overruns the {self.filesize}-byte file")
         if not self.outer_crc_ok:
@@ -195,7 +205,7 @@ def parse_ota_image(data: bytes) -> OtaImage:
         payload_offset=_u32(data, OFF_PAYLOAD_OFF),
         payload_len_stored=_u32(data, OFF_PAYLOAD_LEN),
         payload_len_expected=len(data) - OUTER_HDR_LEN,
-        checksum_a=_u32(data, OFF_CHECKSUM_A),
+        section_magic=_u32(data, OFF_SECTION_MAGIC),
         inner_crc_stored=_u32(data, OFF_INNER_CRC),
         inner_crc_computed=inner_crc_computed,
         inner_data_len=inner_data_len,

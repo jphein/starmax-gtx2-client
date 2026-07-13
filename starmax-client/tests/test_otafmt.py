@@ -22,7 +22,7 @@ from starmax_client import otafmt
 
 def build_synth_ota(inner_data: bytes, *, trailing_zeros: int = 0,
                     outer_name: str = "zephyr.bin", inner_name: str = "firmware/zephyr.bin",
-                    version: int = 0x0FD9, checksum_a: int = 0xA578875A) -> bytes:
+                    version: int = 0x0FD9, section_magic: int = otafmt.SECTION_MAGIC) -> bytes:
     """Build a minimal VALID FA-EE-EB-DE container around ``inner_data`` (synthetic, correct CRCs)."""
     data_len = len(inner_data)
     payload = inner_data + b"\x00" * trailing_zeros          # payload = inner DATA (+ optional pad)
@@ -36,7 +36,7 @@ def build_synth_ota(inner_data: bytes, *, trailing_zeros: int = 0,
     struct.pack_into("<I", buf, otafmt.OFF_PAYLOAD_OFF, otafmt.OUTER_HDR_LEN)
     struct.pack_into("<I", buf, otafmt.OFF_PAYLOAD_LEN, len(buf) - otafmt.OUTER_HDR_LEN)
     # inner section-0 header
-    struct.pack_into("<I", buf, otafmt.OFF_CHECKSUM_A, checksum_a)
+    struct.pack_into("<I", buf, otafmt.OFF_SECTION_MAGIC, section_magic)
     struct.pack_into("<I", buf, otafmt.OFF_INNER_LEN, data_len)
     struct.pack_into("<I", buf, otafmt.OFF_INNER_LEN2, data_len)
     buf[otafmt.OFF_INNER_NAME:otafmt.OFF_INNER_NAME + len(inner_name)] = inner_name.encode()
@@ -58,8 +58,8 @@ def test_valid_container_parses_and_validates():
     assert img.outer_crc_ok and img.inner_crc_ok and img.inner_range_ok
     assert img.outer_name == "zephyr.bin" and img.inner_name == "firmware/zephyr.bin"
     assert img.version_flags == 0x0FD9
-    assert img.checksum_a == 0xA578875A          # surfaced, but NOT part of the integrity gate
-    assert otafmt.CHECKSUM_A_UNRESOLVED is True
+    assert img.section_magic == otafmt.SECTION_MAGIC == 0xA578875A  # fixed Actions magic, gates valid
+    assert img.section_magic_ok
 
 
 def test_valid_with_trailing_zero_padding():
@@ -90,14 +90,23 @@ def test_corrupt_inner_data_fails_inner_crc():
 
 
 def test_corrupt_outer_only_fails_outer_crc():
-    # checksum_A@0x2C sits in the outer-CRC range [0x2C:] but OUTSIDE the inner DATA [0x6C:] —
-    # flipping it breaks ONLY the outer gate, isolating the two CRCs.
+    # the reserved bytes @0x30 sit in the outer-CRC range [0x2C:] but OUTSIDE the inner DATA [0x6C:]
+    # AND are not a gating field — flipping one breaks ONLY the outer gate, isolating the two CRCs.
     b = bytearray(build_synth_ota(b"payload" * 10))
-    b[otafmt.OFF_CHECKSUM_A] ^= 0xFF
+    b[0x31] ^= 0xFF
     img = otafmt.parse_ota_image(bytes(b))
     assert not img.outer_crc_ok and not img.valid
-    assert img.inner_crc_ok                      # inner DATA untouched -> inner gate still passes
+    assert img.inner_crc_ok and img.section_magic_ok   # inner DATA + section magic untouched
     assert any("outer CRC32" in p for p in img.problems())
+
+
+def test_wrong_section_magic_fails_validity():
+    # section magic @0x2C is packed BEFORE the CRCs are computed, so the CRCs stay self-consistent
+    # — this isolates the section-magic gate from the CRC gates.
+    img = otafmt.parse_ota_image(build_synth_ota(b"w" * 40, section_magic=0xDEADBEEF))
+    assert img.outer_crc_ok and img.inner_crc_ok       # CRCs verify...
+    assert not img.section_magic_ok and not img.valid  # ...but the section magic is wrong
+    assert any("section magic" in p for p in img.problems())
 
 
 def test_inner_range_overrun_is_invalid():
@@ -106,12 +115,6 @@ def test_inner_range_overrun_is_invalid():
     img = otafmt.parse_ota_image(bytes(b))
     assert not img.inner_range_ok and not img.valid
     assert any("overruns" in p for p in img.problems())
-
-
-def test_checksum_a_helper_is_explicitly_unresolved():
-    img = otafmt.parse_ota_image(build_synth_ota(b"q" * 40))
-    with pytest.raises(NotImplementedError):
-        img._checksum_a_ok()
 
 
 # --------------------------------------------------------------------------- non-fatal warnings
@@ -139,5 +142,5 @@ def test_real_stock_image_matches_byte_map():
     assert img.filesize == 2148064
     assert img.outer_crc_stored == 0xE6E6BB23                  # byte-map §2 [C]
     assert img.inner_crc_stored == 0xE78749BE                  # byte-map §3 [C]
-    assert img.checksum_a == 0xA578875A                        # byte-map §4 (UNRESOLVED)
+    assert img.section_magic == 0xA578875A and img.section_magic_ok   # byte-map §4 (fixed magic)
     assert img.outer_name == "zephyr.bin" and img.inner_name == "firmware/zephyr.bin"

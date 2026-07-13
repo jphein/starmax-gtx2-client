@@ -197,10 +197,17 @@ async def flash_firmware(client, image: bytes, *, chunk: int = CHUNK_MAX,
     image — defence in depth even though the CLI handler already gated. ``client`` needs async
     ``send_raw(frame, response=...)`` (the real transport; tests inject a fake).
 
-    Returns ``{sent, total, applied}``. ``applied`` is always ``None``: after a good D4 the watch
-    verifies the whole-file CRC-16 then applies + reboots, but the transport's inbound path runs
-    every notification through the C1 Reassembler — which drops raw D-plane ack frames — so the D4
-    ack is not observable here (the same limitation documented for dial-push).
+    The watch windows the transfer with a D2 ack every 15 chunks (``d2 00 00 <cum_off> <running
+    CRC-16/XMODEM>``, docs/firmware-dfu.md §29). We do NOT consume those acks for flow control —
+    the transport's inbound path runs every notification through the C1 Reassembler, which drops
+    raw D-plane frames — so write-WITH-response ATT pacing is what keeps the watch from overrunning
+    (proven on the dial push). The running-CRC checkpoints are asserted offline in the
+    captured-session self-test (tests/test_firmware_flash.py) instead.
+
+    Returns ``{sent, total, applied}``. ``applied`` is always ``None``: apply is IMPLICIT — on the
+    D4 ack the watch stages -> verifies -> commits -> reboots (~28 s silence), with **no** activate
+    frame; confirm by reconnecting and re-reading the bind descriptor (C1 0x01). The D4 ack itself
+    is not observable here (reassembler drops raw D-plane frames), as documented for dial-push.
     """
     img = otafmt.parse_ota_image(image)  # OtaFormatError if it isn't a FA-EE-EB-DE container
     if not img.valid:
@@ -239,7 +246,8 @@ def _print_ota_report(img: otafmt.OtaImage, path: str) -> None:
           f"computed 0x{img.outer_crc_computed:08X}  [{tag(img.outer_crc_ok)}]")
     print(f"  inner crc32@0x38 : stored 0x{img.inner_crc_stored:08X}  "
           f"computed 0x{img.inner_crc_computed:08X}  [{tag(img.inner_crc_ok)}]")
-    print(f"  checksum_A @0x2C : 0x{img.checksum_a:08X}  [UNRESOLVED — not verified (byte-map §4)]")
+    print(f"  sect magic @0x2C : 0x{img.section_magic:08X}  "
+          f"[fixed Actions magic (never recomputed), {tag(img.section_magic_ok)}]")
     for w in img.warnings():
         print(f"  warn             : {w}")
     verdict = "VALID" if img.valid else ("INVALID — " + "; ".join(img.problems()))
@@ -523,9 +531,10 @@ def register(subparsers, client=None) -> None:
         finally:
             if self_conn and conn is not None:
                 await conn.disconnect()
-        print(f"streamed {result['sent']}/{result['total']} bytes as {FILE_FIRMWARE}; the watch "
-              f"verifies the D4 CRC-16 then applies + reboots (D4 ack not observable — see "
-              f"flash_firmware docstring).")
+        print(f"streamed {result['sent']}/{result['total']} bytes as {FILE_FIRMWARE}. On the D4 "
+              f"ack the watch stages -> verifies -> commits -> reboots (~28 s silence), then "
+              f"advertises again; reconnect and re-read the bind descriptor (C1 0x01) to confirm "
+              f"the new version. Apply is IMPLICIT — no activate frame (docs/firmware-dfu.md §29).")
         return 0
 
     def _add(name, help_):
