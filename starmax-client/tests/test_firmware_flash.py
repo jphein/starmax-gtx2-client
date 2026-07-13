@@ -257,6 +257,7 @@ def test_cli_force_flash_allowlisted_passes_gate_without_recovery(capsys):
     out = capsys.readouterr().out
     assert rc == 0
     assert "[allowlist]" in out and "stock v1.0.3" in out
+    assert "SPARE" in out                           # loud spare-only warning (lucid's governance rider)
     assert ns._client.sent[0][0] == 0xD3 and ns._client.sent[-1][0] == 0xD4   # actually streamed
     assert "ACCEPTED" in out                        # the fake delivered a d4-accept
 

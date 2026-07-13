@@ -185,8 +185,13 @@ RECOVERY_GATE_MSG = "only after wired recovery (#17) is proven"
 
 # Narrow verified-safe allowlist: a --force-flash of an image whose sha256 is here is permitted on
 # a SPARE before #17 (these exact images are verified guaranteed-boot). Everything NOT here stays
-# refused behind RECOVERY_PROVEN=False. Hashes confirmed against firmware/*.ota with lucid-firmware;
-# update via a one-line constant. This does NOT weaken the default-deny for the infinite custom space.
+# refused behind RECOVERY_PROVEN=False. Both hashes independently confirmed by lucid-firmware
+# (2026-07-13); update via a one-line constant. This does NOT weaken the default-deny for custom images.
+#
+# GOVERNANCE — keep this to EXACTLY these two hashes. Adding any image requires the same per-image
+# review lucid did: a pure-DATA-only change + ``version_flags@0x10`` UNTOUCHED (so os_ota's
+# version-compat decision is identical to stock) + both CRC-32s valid + it demonstrably boots.
+# NEVER allowlist a non-guaranteed-boot image — that is exactly what RECOVERY_PROVEN / #17 gates.
 STOCK_V103_SHA256 = "5dac413b0e8e68581d5de1d6916f022727ef9a96bacc4003e1751f86c2967cc0"
 LUCIDPOC_SHA256 = "9865fe25473c739e6ab0d58f2a0e58bd0aa819d10cf363a4a39aa98db2ab0c48"
 FLASH_ALLOWLIST = {
@@ -655,12 +660,16 @@ def register(subparsers, client=None) -> None:
             return 3
         if allow_name is not None:
             print(f"[allowlist] image sha256 matches '{allow_name}' (verified guaranteed-boot) — "
-                  f"permitted on a SPARE before #17. RECOVERY_PROVEN stays False for every other image.")
+                  f"permitted before #17. RECOVERY_PROVEN stays False for every other image.")
+            print("⚠️  POINT THIS AT A DESIGNATED SPARE ONLY. The allowlist authorizes the IMAGE, "
+                  "not the target — the CLI cannot tell a spare from your daily driver. Flashing "
+                  "the daily driver is operator error this gate cannot catch.")
         else:
             print("[recovery] #17 proven (RECOVERY_PROVEN=True) — full flash permitted.")
-        print("[flash] NOTE: v1.0.3 may be a DOWNGRADE vs the unit's build — a D4 version-compat "
-              "reject is EXPECTED + SAFE (image not committed; not a brick). Compatibility is "
-              "checked AT FLASH, so byte-identical is not assumed to be same-version.")
+        print("[flash] NOTE: compatibility is checked AT FLASH. The unit most likely already runs "
+              "this v1.0.3, so this is probably a SAME-version reflash (accept + apply); if it is "
+              "instead a downgrade the watch gracefully rejects it (image not committed). Either "
+              "outcome is SAFE — not a brick. 'Byte-identical' is not assumed to be same-version.")
         conn = getattr(args, "_client", None)
         self_conn = conn is None
         if self_conn:  # lazy import avoids a cli<->commands import cycle
