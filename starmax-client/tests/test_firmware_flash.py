@@ -20,6 +20,8 @@ import pytest
 from starmax_client import otafmt
 from starmax_client.cli import build_parser
 from starmax_client.commands import files
+from starmax_client.transport import StarmaxClient
+from tests import fixtures as F
 from tests.test_otafmt import build_synth_ota
 
 
@@ -185,3 +187,120 @@ def test_cli_flash_firmware_arms_when_recovery_proven(tmp_path, monkeypatch, cap
     assert ns._client.sent[0][0] == 0xD3 and ns._client.sent[-1][0] == 0xD4
     assert all(ns._client.responses)               # streamed write-WITH-response
     assert "reboots" in out and "IMPLICIT" in out  # implicit apply/reboot, no activate frame
+
+
+# =========================================================================== read-only probe
+class ProbeFakeClient:
+    """Fake for the read-only probe: records sent frames + raw taps, and (optionally) delivers a
+    D3 reply to the tap when the D3 query is sent — simulating the watch's notification."""
+
+    def __init__(self, reply=b"\xd3\x00\x00" + b"\x00" * 8, mtu=244):
+        self.sent = []
+        self.responses = []
+        self._raw = []
+        self._reply = reply
+        self._mtu_payload = mtu
+
+    def add_raw_listener(self, cb):
+        self._raw.append(cb)
+
+    def remove_raw_listener(self, cb):
+        if cb in self._raw:
+            self._raw.remove(cb)
+
+    async def send_raw(self, frame, response=False):
+        self.sent.append(bytes(frame))
+        self.responses.append(response)
+        if bytes(frame) == files.build_d3_query() and self._reply is not None:
+            for cb in list(self._raw):        # simulate the watch's raw D3 reply notification
+                cb(self._reply)
+
+
+def test_probe_sends_only_d3_and_parses_state():
+    client = ProbeFakeClient()
+    result = asyncio.run(files.probe_firmware(client))
+    assert client.sent == [files.build_d3_query()]        # EXACTLY one frame — the D3 query
+    assert result["state"] == {"staged_offset": 0, "field2": 0}
+    assert result["reply"] == b"\xd3\x00\x00" + b"\x00" * 8
+    assert client._raw == []                              # the tap was unregistered (finally)
+
+
+def test_probe_never_sends_firmware_frames():
+    client = ProbeFakeClient()
+    asyncio.run(files.probe_firmware(client))
+    assert all(f[0] not in (0xD1, 0xD2, 0xD4) for f in client.sent), \
+        "probe must NEVER emit an announce/chunk/finalize frame"
+
+
+def test_probe_times_out_cleanly_without_reply():
+    client = ProbeFakeClient(reply=None)                  # watch says nothing
+    result = asyncio.run(files.probe_firmware(client, timeout=0.05))
+    assert result["state"] is None and result["reply"] is None
+    assert client.sent == [files.build_d3_query()]        # still only the D3 query went out
+    assert client._raw == []                              # tap removed even on timeout
+
+
+def test_probe_reports_resume_offset():
+    reply = b"\xd3\x00\x00" + struct.pack("<II", 84210, 0)  # staged_offset != 0 -> resume point
+    result = asyncio.run(files.probe_firmware(ProbeFakeClient(reply=reply)))
+    assert result["state"]["staged_offset"] == 84210
+
+
+def test_cli_probe_is_read_only(tmp_path, capsys):
+    ns = _flash_ns(tmp_path, "--probe")
+    ns._client = ProbeFakeClient()                        # injected 'connected' client
+    rc = asyncio.run(ns.func(ns))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "[probe] read-only" in out and "OTA state" in out and "nothing was written" in out
+    assert "SINGLE-OWNER" in out                          # single-owner note surfaced
+    assert ns._client.sent == [files.build_d3_query()]    # only D3 — never firmware
+
+
+def test_cli_probe_incompatible_with_force_flash(tmp_path, capsys):
+    ns = _flash_ns(tmp_path, "--probe", "--force-flash")
+    ns._client = ProbeFakeClient()
+    rc = asyncio.run(ns.func(ns))
+    assert rc == 2
+    assert "cannot be combined" in capsys.readouterr().err
+    assert ns._client.sent == []                          # refused before any send
+
+
+def test_cli_probe_timeout_returns_2(tmp_path, capsys):
+    ns = _flash_ns(tmp_path, "--probe")
+    ns._client = ProbeFakeClient(reply=None)
+    rc = asyncio.run(ns.func(ns))
+    assert rc == 2
+    assert "no D3 reply" in capsys.readouterr().err
+
+
+# --- transport raw-PDU tap (the read-only hook the probe relies on) ---
+def test_transport_raw_tap_sees_dropped_d3_reply():
+    c = StarmaxClient("00:11:22:33:44:55")
+    seen = []
+    c.add_raw_listener(seen.append)
+    d3_reply = bytes.fromhex("d300000000000000000000")
+    c._on_notify(None, bytearray(d3_reply))
+    assert seen == [d3_reply]         # the tap saw the raw D3 PDU...
+    assert c._inbox.empty()           # ...which the C1 reassembler drops (never reaches the inbox)
+
+
+def test_transport_raw_tap_does_not_disturb_c1_delivery():
+    c = StarmaxClient("00:11:22:33:44:55")
+    raw_seen, frames = [], []
+    c.add_raw_listener(raw_seen.append)
+    c.add_listener(frames.append)
+    pdu = bytes.fromhex(F.SETTING_REPLY_SEQ82)             # a complete watch->app 0x22 C1 reply
+    c._on_notify(None, bytearray(pdu))
+    assert raw_seen == [pdu]                               # tap sees the raw pdu...
+    assert len(frames) == 1 and frames[0].opcode == 0x22   # ...and the C1 frame still delivers
+
+
+def test_transport_remove_raw_listener_is_noop_when_absent():
+    c = StarmaxClient("00:11:22:33:44:55")
+    cb = lambda p: None                                    # noqa: E731
+    c.add_raw_listener(cb)
+    assert cb in c._raw_listeners
+    c.remove_raw_listener(cb)
+    assert cb not in c._raw_listeners
+    c.remove_raw_listener(cb)                              # second remove must not raise

@@ -117,6 +117,7 @@ class StarmaxClient:
         self._reasm = framing.Reassembler(direction=framing.DIR_WATCH_TO_APP)
         self._dedup = _NotifyDedup()  # drops the watch's doubled notifications (see class doc)
         self._listeners: List[Callable[[Frame], None]] = []
+        self._raw_listeners: List[Callable[[bytes], None]] = []  # raw inbound-PDU taps (OTA probe)
         self._inbox: "asyncio.Queue[Frame]" = asyncio.Queue()
         self._mtu_payload = 20  # conservative until connected
 
@@ -180,6 +181,14 @@ class StarmaxClient:
         # errors. _NotifyDedup preserves genuine identical fragments (empty 'ff 00' runs).
         if not self._dedup.accept(pdu):
             return
+        # Raw tap (read-only): observe D-plane PDUs (d1/d2/d3/d4 acks+replies) that the C1
+        # Reassembler drops — used by the OTA probe to read the D3 resume/state reply. Runs after
+        # de-dup, before reassembly; must never affect the normal frame path below.
+        for cb in self._raw_listeners:
+            try:
+                cb(pdu)
+            except Exception:  # noqa: BLE001 - a tap must never break inbound processing
+                pass
         try:
             frames = self._reasm.feed(pdu)
         except framing.FrameError as e:
@@ -195,6 +204,22 @@ class StarmaxClient:
     def add_listener(self, cb: Callable[[Frame], None]) -> None:
         """Register a callback invoked for every fully-reassembled inbound frame."""
         self._listeners.append(cb)
+
+    def add_raw_listener(self, cb: Callable[[bytes], None]) -> None:
+        """Register a callback for RAW inbound PDUs, before C1 reassembly (after de-dup).
+
+        The C1 Reassembler drops raw D-plane frames (d1/d2/d3/d4 acks+replies), so a caller that
+        must observe them — e.g. the read-only OTA probe reading the D3 resume/state reply — taps
+        here. Read-only: taps never affect delivery to :meth:`add_listener` / :meth:`request`.
+        """
+        self._raw_listeners.append(cb)
+
+    def remove_raw_listener(self, cb: Callable[[bytes], None]) -> None:
+        """Unregister a raw-PDU tap added via :meth:`add_raw_listener` (no-op if absent)."""
+        try:
+            self._raw_listeners.remove(cb)
+        except ValueError:
+            pass
 
     # ---------------------------------------------------------------- outbound
     def next_seq(self) -> int:

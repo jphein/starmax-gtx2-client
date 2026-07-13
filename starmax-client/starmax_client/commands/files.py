@@ -25,6 +25,7 @@ helper builds and *previews* the transfer plan; it never streams to a device fro
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import struct
 import sys
@@ -233,6 +234,52 @@ async def flash_firmware(client, image: bytes, *, chunk: int = CHUNK_MAX,
             on_progress(min(sent, total), total)
     await client.send_raw(d4, response=True)
     return {"sent": min(sent, total), "total": total, "applied": None}
+
+
+async def probe_firmware(client, *, timeout: float = 5.0) -> Dict[str, object]:
+    """READ-ONLY on-watch OTA probe: send ONLY the D3 resume/state query and read the reply.
+
+    This path is **physically incapable of transmitting firmware** — it builds and sends the 2-byte
+    D3 query and NOTHING else (no D1 announce, no D2 chunks, no D4 — zero image bytes leave the
+    host). D3 is a **non-arming** state/resume query, capture-confirmed on the fw-complete session:
+    it was sent once, standalone (`d3 00` -> `d3 00 00 <staged_off> <field2>`), and the AGPS
+    transfers in the same capture started on D1 with **no D3 at all** — so D1 (announce), not D3,
+    is what arms a transfer. Hence this probe is exempt from ``RECOVERY_PROVEN`` (#17): no write to
+    a firmware partition occurs.
+
+    The D3 reply is a raw D-plane PDU (``d3 00 00 <u32 staged_off> <u32 field2>``) which the C1
+    Reassembler drops, so we read it via a transport raw-PDU tap (:meth:`StarmaxClient.add_raw_
+    listener`). Returns ``{reply, state}`` where ``state`` is :func:`parse_d3_reply`'s dict (or
+    ``None`` on timeout / an unparseable reply).
+    """
+    loop = asyncio.get_running_loop()
+    fut: "asyncio.Future" = loop.create_future()
+
+    def _set(pdu: bytes) -> None:
+        if not fut.done():
+            fut.set_result(pdu)
+
+    def _tap(pdu: bytes) -> None:
+        if pdu[:1] == bytes([D3]):
+            loop.call_soon_threadsafe(_set, bytes(pdu))
+
+    client.add_raw_listener(_tap)
+    try:
+        await client.send_raw(build_d3_query(), response=True)   # the ONLY frame sent — read-only
+        try:
+            reply = await asyncio.wait_for(fut, timeout=timeout)
+        except asyncio.TimeoutError:
+            reply = None
+    finally:
+        client.remove_raw_listener(_tap)
+
+    state = None
+    if reply is not None:
+        try:
+            state = parse_d3_reply(reply)
+        except ValueError:
+            state = None
+    return {"reply": reply, "state": state}
 
 
 def _print_ota_report(img: otafmt.OtaImage, path: str) -> None:
@@ -499,6 +546,42 @@ def register(subparsers, client=None) -> None:
         frames = plan_bulk_transfer(FILE_FIRMWARE, image, chunk=args.chunk)
         _print_flash_plan(frames, image, args.chunk)
 
+        # READ-ONLY on-watch probe: offline dry-run above, then a D3-only state query. Separate
+        # code path — it never references D1/D2/D4/flash_firmware, so it cannot transmit firmware.
+        if getattr(args, "probe", False):
+            if getattr(args, "force_flash", False):
+                print("--probe is read-only and cannot be combined with --force-flash.",
+                      file=sys.stderr)
+                return 2
+            print("[probe] read-only — sending ONLY the D3 resume/state query; NO firmware bytes "
+                  "(D1/D2/D4) will be transmitted.")
+            print("[probe] the watch is SINGLE-OWNER — disconnect it from the phone (Gadgetbridge) "
+                  "first, or the CLI cannot connect.")
+            conn = getattr(args, "_client", None)
+            self_conn = conn is None
+            if self_conn:  # lazy import avoids a cli<->commands import cycle
+                from starmax_client.cli import _connect_and_bind, _resolve_address
+                address = await _resolve_address(args)
+                if not address:
+                    return 1
+                conn = await _connect_and_bind(address)
+            try:
+                result = await probe_firmware(conn)
+            finally:
+                if self_conn and conn is not None:
+                    await conn.disconnect()
+            st = result["state"]
+            if st is None:
+                print("[probe] no D3 reply seen (timeout) — watch may be busy / not OTA-ready. "
+                      "Nothing was written.", file=sys.stderr)
+                return 2
+            fresh = "fresh — no partial transfer staged" if st["staged_offset"] == 0 else \
+                    f"RESUME point at offset {st['staged_offset']}"
+            print(f"[probe] watch OTA state: staged_offset={st['staged_offset']} ({fresh}), "
+                  f"field2={st['field2']}  [raw {result['reply'].hex()}]")
+            print("[probe] read-only complete — nothing was written to the watch.")
+            return 0
+
         if not getattr(args, "force_flash", False):
             print(f"(DRY-RUN — nothing transmitted. A real flash needs --force-flash, and "
                   f"{RECOVERY_GATE_MSG}.)")
@@ -579,4 +662,8 @@ def register(subparsers, client=None) -> None:
     sp.add_argument("--force-flash", dest="force_flash", action="store_true",
                     help="ARM a real flash. Refused until wired recovery (#17) is proven; a "
                          "CRC-invalid image is refused regardless. Default is dry-run.")
+    sp.add_argument("--probe", action="store_true",
+                    help="READ-ONLY on-watch probe: after the offline dry-run, connect + bind, "
+                         "send ONLY the D3 state query, print the watch's OTA state, disconnect. "
+                         "Never sends firmware (D1/D2/D4); exempt from --force-flash / #17.")
     sp.set_defaults(func=_flash)
