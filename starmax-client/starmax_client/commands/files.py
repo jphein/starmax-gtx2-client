@@ -27,9 +27,10 @@ from __future__ import annotations
 import argparse
 import os
 import struct
-from typing import Dict, Iterator, List, Optional, Tuple
+import sys
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
-from starmax_client import framing
+from starmax_client import framing, otafmt
 from starmax_client.protobuf import ProtobufWriter, parse as pb_parse
 
 # =============================================================================
@@ -159,6 +160,104 @@ def parse_d1_ack(frame: bytes) -> bool:
 def parse_d4_ack(frame: bytes) -> bool:
     """[CAP] Whole-file verify OK iff ``d4 00 00`` (watch then applies + reboots, §B.2)."""
     return len(frame) >= 3 and frame[0] == D4 and frame[1] == 0 and frame[2] == 0
+
+
+# =============================================================================
+# FIRMWARE FLASH (res.ota) — DEFERRED / recovery-gated  (issue #29; docs/firmware-dfu.md VERDICT)
+# =============================================================================
+# ⚠️ HARD SAFETY. A firmware flash CAN brick the watch. THREE gates guard a real transmit; by
+# default this path is 100% OFFLINE (parse + validate the image + print the frame plan, no radio):
+#
+#   1. --force-flash     explicit operator intent. Absent -> DRY-RUN, never transmits.
+#   2. RECOVERY_PROVEN   issue #17 — a wired unbrick path must be PROVEN first. False here, so
+#                        --force-flash currently REFUSES *before any byte goes out*.
+#   3. image.valid       both brute-reproduced CRC-32 gates must pass — refuse a corrupt image
+#                        even when 1+2 pass (a truncated/garbled flash is exactly how you brick).
+#
+# The first real use, once #17 gates this open, is re-flashing the *STOCK* image to validate the
+# transport end-to-end (re-flashing identical firmware cannot brick). Flip RECOVERY_PROVEN to True
+# ONLY after wired recovery (#17) is proven.
+RECOVERY_PROVEN = False
+RECOVERY_GATE_MSG = "only after wired recovery (#17) is proven"
+
+
+async def flash_firmware(client, image: bytes, *, chunk: int = CHUNK_MAX,
+                         on_progress: Optional[Callable[[int, int], None]] = None
+                         ) -> Dict[str, Optional[int]]:
+    """[CAP] Stream an OTA ``image`` to the watch as ``res.ota`` over the bulk plane.
+
+    Same live-proven transport as the dial push (``D3 -> D1 -> D2* -> D4``): raw D-plane frames go
+    out **write-WITH-response** so the ATT link-layer acks pace the stream to what the watch can
+    absorb. (Write-without-response fire-hoses the chunks and overruns the watch — the tail is
+    dropped and the D4 whole-file CRC-16 then rejects the truncated image; proven on hardware with
+    the 231 KB dial push stalling at ~84 KB.) Raw D-plane frames must each fit one ATT PDU, so we
+    assert the negotiated payload is large enough before sending anything.
+
+    Validates the container (both CRC-32 gates) BEFORE touching the radio and refuses a CRC-invalid
+    image — defence in depth even though the CLI handler already gated. ``client`` needs async
+    ``send_raw(frame, response=...)`` (the real transport; tests inject a fake).
+
+    Returns ``{sent, total, applied}``. ``applied`` is always ``None``: after a good D4 the watch
+    verifies the whole-file CRC-16 then applies + reboots, but the transport's inbound path runs
+    every notification through the C1 Reassembler — which drops raw D-plane ack frames — so the D4
+    ack is not observable here (the same limitation documented for dial-push).
+    """
+    img = otafmt.parse_ota_image(image)  # OtaFormatError if it isn't a FA-EE-EB-DE container
+    if not img.valid:
+        raise ValueError("refusing to stream a CRC-invalid OTA image: " + "; ".join(img.problems()))
+
+    frames = plan_bulk_transfer(FILE_FIRMWARE, image, chunk=chunk)
+    d3, d1, *d2s, d4 = frames
+    mtu_payload = getattr(client, "_mtu_payload", 244)
+    biggest = max(len(f) for f in frames)
+    if biggest > mtu_payload:
+        raise RuntimeError(
+            f"link payload {mtu_payload}B < largest D-plane frame {biggest}B — a raw D-plane frame "
+            f"would be C1-fragmented and corrupt the stream. Reduce --chunk or raise MTU.")
+
+    total = len(image)
+    await client.send_raw(d3, response=True)
+    await client.send_raw(d1, response=True)
+    sent = 0
+    for i, d2 in enumerate(d2s):
+        await client.send_raw(d2, response=True)
+        sent += len(d2) - 2  # minus the 'd2 <ctr>' header
+        if on_progress and (i % 16 == 0 or i == len(d2s) - 1):
+            on_progress(min(sent, total), total)
+    await client.send_raw(d4, response=True)
+    return {"sent": min(sent, total), "total": total, "applied": None}
+
+
+def _print_ota_report(img: otafmt.OtaImage, path: str) -> None:
+    """Print the parse + integrity verdict for an OTA image (the dry-run diagnostic)."""
+    tag = lambda ok: "OK" if ok else "BAD"  # noqa: E731
+    print(f"OTA image: {path}  ({img.filesize} bytes)")
+    print(f"  magic            : {'FA EE EB DE  OK' if img.ok_magic else 'BAD'}")
+    print(f"  inner section    : name={img.inner_name!r}  data_len={img.inner_data_len}  "
+          f"version=0x{img.version_flags:08X}")
+    print(f"  outer crc32@0x04 : stored 0x{img.outer_crc_stored:08X}  "
+          f"computed 0x{img.outer_crc_computed:08X}  [{tag(img.outer_crc_ok)}]")
+    print(f"  inner crc32@0x38 : stored 0x{img.inner_crc_stored:08X}  "
+          f"computed 0x{img.inner_crc_computed:08X}  [{tag(img.inner_crc_ok)}]")
+    print(f"  checksum_A @0x2C : 0x{img.checksum_a:08X}  [UNRESOLVED — not verified (byte-map §4)]")
+    for w in img.warnings():
+        print(f"  warn             : {w}")
+    verdict = "VALID" if img.valid else ("INVALID — " + "; ".join(img.problems()))
+    print(f"  integrity        : {verdict}")
+
+
+def _print_flash_plan(frames: List[bytes], image: bytes, chunk: int) -> None:
+    """Print the exact bulk-transfer frame plan (offsets / chunk count / finalize CRC)."""
+    d2n = len(frames) - 3
+    last_d2 = len(frames[-2]) - 2  # last chunk payload size (frame minus 'd2 <ctr>')
+    last_off = (d2n - 1) * chunk if d2n else 0
+    print(f"flash plan (res.ota via bulk plane D3->D1->D2*->D4): {len(frames)} frames, "
+          f"{len(image)} bytes")
+    print(f"  D3 probe    : {frames[0].hex()}")
+    print(f"  D1 announce : {frames[1].hex()}")
+    print(f"  D2 data     : {d2n} chunks x up to {chunk} B  "
+          f"(chunk#0 @offset 0, chunk#{max(d2n - 1, 0)} @offset {last_off}, last chunk {last_d2} B)")
+    print(f"  D4 finalize : {frames[-1].hex()}   (crc16/xmodem of the whole image)")
 
 
 # =============================================================================
@@ -376,6 +475,59 @@ def register(subparsers, client=None) -> None:
         await client.send_raw(frame)
         return 0
 
+    async def _flash(args) -> int:
+        """``flash-firmware`` — DRY-RUN by default; a real flash needs --force-flash AND #17."""
+        path = args.image
+        if not os.path.isfile(path):
+            print(f"no such file: {path}")
+            return 1
+        image = open(path, "rb").read()
+        try:
+            img = otafmt.parse_ota_image(image)
+        except otafmt.OtaFormatError as e:
+            print(f"not a flashable OTA image: {e}")
+            return 1
+        _print_ota_report(img, path)
+        frames = plan_bulk_transfer(FILE_FIRMWARE, image, chunk=args.chunk)
+        _print_flash_plan(frames, image, args.chunk)
+
+        if not getattr(args, "force_flash", False):
+            print(f"(DRY-RUN — nothing transmitted. A real flash needs --force-flash, and "
+                  f"{RECOVERY_GATE_MSG}.)")
+            return 0
+
+        # --force-flash: real-flash INTENT. Mandatory recovery-gate notice, then the hard gates.
+        print(f"--force-flash given: a real flash proceeds {RECOVERY_GATE_MSG}.")
+        if not img.valid:
+            print(f"REFUSING to flash: image is CRC-invalid — {'; '.join(img.problems())}",
+                  file=sys.stderr)
+            return 2
+        if not RECOVERY_PROVEN:
+            print(f"REFUSING to flash: wired recovery (#17) is NOT yet proven. A failed flash with "
+                  f"no unbrick path can brick the watch. Flashing is enabled {RECOVERY_GATE_MSG} "
+                  f"(set files.RECOVERY_PROVEN=True once #17 lands).", file=sys.stderr)
+            return 3
+        # ---- reached only once #17 is proven -------------------------------------------------
+        conn = getattr(args, "_client", None)
+        self_conn = conn is None
+        if self_conn:  # lazy import avoids a cli<->commands import cycle
+            from starmax_client.cli import _connect_and_bind, _resolve_address
+            address = await _resolve_address(args)
+            if not address:
+                return 1
+            conn = await _connect_and_bind(address)
+        try:
+            def _prog(done, tot):
+                print(f"  … {done}/{tot} bytes ({100 * done // max(tot, 1)}%)")
+            result = await flash_firmware(conn, image, chunk=args.chunk, on_progress=_prog)
+        finally:
+            if self_conn and conn is not None:
+                await conn.disconnect()
+        print(f"streamed {result['sent']}/{result['total']} bytes as {FILE_FIRMWARE}; the watch "
+              f"verifies the D4 CRC-16 then applies + reboots (D4 ack not observable — see "
+              f"flash_firmware docstring).")
+        return 0
+
     def _add(name, help_):
         sp = subparsers.add_parser(name, help=help_)
         sp.add_argument("--dry-run", action="store_true",
@@ -403,3 +555,19 @@ def register(subparsers, client=None) -> None:
     sp.add_argument("path", help="local file to transfer")
     sp.add_argument("--name", help="on-watch filename (default = basename)")
     sp.set_defaults(_files_preview="file")
+
+    # flash-firmware — DRY-RUN by default (parse + validate + print plan, never transmits). A real
+    # flash needs --force-flash AND RECOVERY_PROVEN (#17); it is registered with its OWN handler
+    # (not the generic one) and deliberately has NO ``_client`` default, so cli._run never auto-
+    # connects for it — the default path cannot touch the radio (see the FIRMWARE FLASH section).
+    sp = subparsers.add_parser(
+        "flash-firmware",
+        help="validate a FA-EE-EB-DE OTA image + preview the flash plan (DRY-RUN; "
+             "--force-flash gated on wired recovery #17)")
+    sp.add_argument("image", help="path to a FA-EE-EB-DE .ota firmware image")
+    sp.add_argument("--chunk", type=int, default=CHUNK_MAX,
+                    help=f"D2 payload bytes per chunk (default/max {CHUNK_MAX})")
+    sp.add_argument("--force-flash", dest="force_flash", action="store_true",
+                    help="ARM a real flash. Refused until wired recovery (#17) is proven; a "
+                         "CRC-invalid image is refused regardless. Default is dry-run.")
+    sp.set_defaults(func=_flash)
