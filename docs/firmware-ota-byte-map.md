@@ -9,7 +9,7 @@
 - **Outer integrity gate:** `crc32@0x04 = zlib.crc32(file[0x2C:EOF])` → reproduces stored `0xE6E6BB23`. **[C]**
 - **Inner image gate:** `crc32@0x38 = zlib.crc32(file[0x6C : 0x6C+0x20A1F4])` → reproduces stored `0xE78749BE`. **[C]**
 - Both are stock **CRC-32/ISO-HDLC (zlib)**. **No signature, no hash, no encryption at any layer** — repack needs no key.
-- One residual 32-bit field (`word@0x2C = 0xA578875A`) has undetermined coverage — see §4. It does **not** gate whether the format is signed (it isn't); it's a checksum/ID to reproduce or test-around.
+- `word@0x2C = 0xA578875A` is **RESOLVED (§4): a fixed Actions sub-image MAGIC, not a checksum** (it appears verbatim as a code literal at file `0x15DDF4`; no CRC/sum reproduces it). ⇒ a repack **leaves `@0x2C` byte-identical**; only `@0x38` (inner CRC) and `@0x04` (outer CRC) are recomputed. There is **no** residual unknown gating a deterministic repack, and **no** signature anywhere.
 
 ---
 
@@ -40,7 +40,7 @@ Outer `file_count=1`; the multi-section structure lives one layer down. `app.bin
 ## 3. INNER section 0 header — "firmware/zephyr.bin", bytes `0x2C–0x6B` (64 bytes)
 | Off | Sz | Field | Value | Meaning / status |
 |----|----|-------|-------|------------------|
-| 0x2C | 4 | `checksum_A` | `0xA578875A` | **UNRESOLVED** coverage (see §4) `[?]` |
+| 0x2C | 4 | `magic` (sub-image) | `0xA578875A` | **section/sub-image MAGIC constant** — fixed, not a checksum (§4). Leave untouched on repack. `[C]` |
 | 0x30 | 8 | `reserved` | `0` | zero |
 | 0x38 | 4 | `data_crc32` | `0xE78749BE` | **zlib.crc32(file[0x6C : 0x6C+0x20A1F4])** — reproduced exactly **[C]** |
 | 0x3C | 4 | `data_len` | `0x0020A1F4` (2,138,612) | inner image length **[C]** |
@@ -49,16 +49,26 @@ Outer `file_count=1`; the multi-section structure lives one layer down. `app.bin
 | 0x4C | 20 | `name` | `"firmware/zephyr.bin"` + NUL | section name (NUL/zero-padded to 0x6C) **[C]** |
 | 0x6C | — | **DATA** | — | inner image begins here **[C]** |
 
-## 4. Unresolved field `word@0x2C = 0xA578875A`  `[?]`
-**Offline resolution exhausted** — none of the following reproduce it:
+## 4. `word@0x2C = 0xA578875A` — RESOLVED: it's a MAGIC, not a checksum  `[C]`
+**2026-07-13 (Lucid):** the year-old "unresolved checksum" is resolved — **`0x2C` is an Actions section/sub-image MAGIC constant (`0xA578875A`), not a checksum of anything.** Three independent lines of evidence:
+1. **It recurs verbatim inside the payload's CODE.** `0xA578875A` (LE `5a 87 78 a5`) appears at **exactly two** file offsets: `0x2C` (the section-descriptor magic slot) and **`0x15DDF4`**, which sits in a stream of ARM Thumb-2 instructions (`48xx/49xx/4axx` LDR, `9ef7…` BL, `4605` MOV) — i.e. it's a **literal constant compiled into the Zephyr firmware** (the value the OTA code writes/compares). A checksum computed *over* the payload can never also appear verbatim *inside* that payload's code.
+2. **Header position = magic slot.** The section-0 descriptor is `[0x2C: 0xA578875A][0x30: 8 reserved zero bytes][0x38: data_crc32][0x3C/0x40: len][0x4C: name]` — a textbook `MAGIC · reserved · CRC · length · name` layout. `0x2C` is the head-of-descriptor magic; the *real* integrity field is `data_crc32@0x38`.
+3. **No checksum reproduces it.** Confirmed by two independent sweeps (prior byte-map sweep + a fresh broad sweep: CRC-32 ISO-HDLC/BZIP2/MPEG-2/POSIX + adler32 over inner-data/header/whole-file ranges) — **zero matches**, exactly as expected for a magic.
+
+**⇒ Implication for repack (decisive):** `0x2C` is a **fixed constant** — a modified app-only image **keeps `0x2C` byte-identical**; it does **not** need recomputation and does **not** gate acceptance of a content change. The only fields a repack recomputes are inner `data_crc32@0x38` and outer `payload_crc32@0x04` (which `ota_repack.py` already does; leaving `@0x2C` untouched is now *confirmed correct*, not a guess). **No device-accept test is needed to clear this field** — the earlier "DEFERRED device-accept test for `@0x2C`" is obsolete.
+
+<details><summary>Historical: algorithms ruled out before the magic was identified (kept for the record)</summary>
+
+**Offline checksum resolution had been exhausted** — none of the following reproduce it:
 - **zlib-CRC32 AND Actions additive-sum** (`sum(u32)`, `0xFFFFFFFF-sum`) over: inner data `[0x6C:IDE]`, `[0x6C:content_end]`, `[0x6C:EOF]`; 64-B descriptor `[0x2C:0x6C]`/`[0x30:0x6C]`; descriptor+data `[0x2C:IDE]`; data+descriptor; self-zeroed descriptor+data (0x2C and/or 0x38 zeroed).
 - Transforms of `data_crc32`: `~`, `^0xFFFFFFFF`.
 - **String/identity hashes** (crc32): `"cb05_yhzn01"`, `"cb05_yhzn01_v1.0.3_20241218_02"`, `"cb05_yhzn01_v1.0.3"`, `"zephyr.bin"`, `"firmware/zephyr.bin"`, `"v1.0.3"`, `"1.0.3"`, `"20241218"`, `"cb05"`, `"yhzn01"`.
 - **Composite ranges**: name+data, data+name, len[8]+data, name-field(0x4C:0x6C)+data.
 - **Range sweeps**: inner-data END swept `IDE-256 … IDE+12000` (step 4); START swept `0x2C…0x6C` (step 4) with end=IDE. No hit.
 
-The **2nd-sample diff** that would classify it (varies-with-content ⇒ checksum, vs fixed ⇒ ID/magic) is **not possible** — only one firmware version exists (§8). Conclusion: not a stock CRC-32 / additive-sum of any obvious range or identity string. Candidates remaining: non-standard CRC poly/init, packed CRC-16 pair, Fletcher/custom, or a non-derived value (build ID / timestamp / nonce). **Not** a cryptographic signature (single 32-bit word; every other field is CRC).
-**Only remaining resolution path: a device-accept test** — repack with only `@0x38`+`@0x04` recomputed, `@0x2C` left as-is; watch accepts ⇒ not enforced ⇒ blind repack is deterministic. **This test is DEFERRED / off-limits** (brick risk; explicit user go/no-go required). Until then `@0x2C` stays open.
+A 2nd firmware sample (to diff varies-with-content vs fixed) was never obtainable (§8) — but the **code-literal + magic-slot evidence in the RESOLVED banner above settled it without a 2nd sample**: it's a fixed magic (the "candidate remaining: non-derived value" branch), not any checksum.
+
+</details>
 
 ## 5. INNER section 1 — "sdfs.bin", 32-byte dir-entry @`0x20A260`
 `name[12]="sdfs.bin"` · `+0x0C=0x00000002` (type?) · `+0x10=0x00002480` (size≈9 KB tail) · `+0x14=0` · `+0x18=0x49DE21BB` · `+0x1C=0x99C13D1A` (checksum-ish). **Different descriptor shape than section 0** (name-first, 32 B) — vendor quirk; resembles Actions `ota_dir_entry`. Not app-relevant; documented for completeness.
@@ -67,7 +77,7 @@ The **2nd-sample diff** that would classify it (varies-with-content ⇒ checksum
 `app.bin` is inside section-0 data (`0x6C..0x20A260`). After editing those bytes:
 1. **Keep the total size identical** if possible (patch in place / re-pad) so offsets/lengths don’t shift. If size changes, update `data_len@0x3C`+`@0x40`, section-1 offset, `length@0x28`, and `total_size@0x08`.
 2. Recompute **inner** `data_crc32@0x38 = zlib.crc32(file[0x6C : 0x6C+data_len])`; write LE.
-3. Resolve/repro **`checksum_A@0x2C`** (§4) — or test whether the device ignores it.
+3. **Leave `magic@0x2C` (`0xA578875A`) untouched** — it's a fixed sub-image magic, not a checksum (§4); a content change never alters it.
 4. Recompute **outer** `payload_crc32@0x04 = zlib.crc32(file[0x2C : EOF])`; write LE. **(do this LAST — it covers @0x38 and @0x2C.)**
 5. If filesize changed, set `total_size@0x08 = filesize + 0x2C`.
 6. BLE DFU transport recomputes per-chunk **CRC-16/XMODEM** on the fly (Lucid; not stored in the file).

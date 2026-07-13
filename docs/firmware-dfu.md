@@ -114,6 +114,42 @@ designed-in (D3 + staged offset) but only observed from-scratch.
 
 ---
 
+## §29 — OTA FLASHER IMPLEMENTATION SPEC (offline RE; for morpheus-dial's flasher)
+
+> **HARD GATE:** everything here is buildable + testable **offline** (against captures + the OTA files). **No live watch flash** until #17's wired **backup + restore is proven** on the spare. The offline steps below need no watch.
+
+**1. Transport (recap of §A — the flasher's channel).**
+`0x0FF0` service · **write char `0x0001` @ ATT handle `0x0026`** (Write Command, ATT op `0x52`) · **notify char `0x0002` @ `0x0028`** (enable CCCD `0x0029`). **Negotiate ATT_MTU ≥ 247 before streaming** (chunk writes are 236-B ATT values). The `0xD2` bulk plane rides the **same write char** as `0xC1`. All bulk fields little-endian.
+
+**2. Upload sequence (deliverable #1) — build to the §B state machine:**
+`QUERY → ANNOUNCE → STREAM → FINALIZE → (implicit apply/reboot) → reconnect`
+- **D3** `d3 00` → watch `d3 00 00 <u32 staged_off> <u32 ?>` (`staged_off=0` ⇒ fresh; `>0` ⇒ **resume** from there).
+- **D1** `d1 00 <u32 size> <u32 size> 0f "<name>\0"` → ack `d1 00 00`. Firmware name = **`res.ota`**; `size` = whole `FA EE EB DE` file length.
+- **D2** `d2 <ctr:1> <≤234 payload>`; `ctr` resets to 0 at file start, wraps at 256. Stream the file in 234-B chunks. **Pace to the watch's ack cadence** (don't blast).
+- **D2-ack** (watch → app) every **15 chunks (3510 B)**: `d2 00 00 <u32 cum_offset> <u32 running_CRC16X>` — verify `cum_offset` advances and `running_CRC16X == CRC16/XMODEM(image[0:cum_offset])`.
+- **D4** `d4 00 00 <u32 CRC16X(whole file)>` → ack `d4 00 00` = accepted. Then **~28 s silence** = watch stages→verifies→commits→reboots; reconnect and re-read `C1 op 0x01` to confirm version.
+- **Resume-on-interrupt:** on disconnect/mismatch, reconnect → D3 → resume from `staged_off` (designed-in; only from-scratch was captured — exercise it on the spare).
+
+**3. Validation gate (deliverable #3) — what the watch actually checks:**
+| Layer | Check | Algorithm |
+|---|---|---|
+| Transport (per-chunk + final) | running + whole-file | **CRC-16/XMODEM** (poly 0x1021, init 0x0000) |
+| Container outer | `payload_crc32@0x04` | zlib **CRC-32** over `file[0x2C:EOF]` |
+| Container inner | `data_crc32@0x38` | zlib **CRC-32** over `file[0x6C:0x6C+data_len]` |
+| Section magic | `magic@0x2C = 0xA578875A` | **fixed constant, NOT a checksum** (byte-map §4) |
+| Compatibility | device/version accept | `os_ota` "does not support this ota-firmware(%d)" — a **device/version match**, *not* crypto |
+
+- **No signature / secure-boot on the OTA/app path.** RSA/ECDSA/SHA absent; mbrec's optional BROM signature is off the app-reflash path (OTA never rewrites mbrec).
+- **What makes stock OTA ACCEPT a modified app-only image:** a valid `FA EE EB DE` `res.ota` where (a) inner `data_crc32@0x38` and outer `payload_crc32@0x04` are recomputed, (b) **`magic@0x2C` left byte-identical** (it's a constant — resolved, byte-map §4, so **no device-accept test needed for it**), (c) the device/version-compat fields stay valid, (d) it streams with correct CRC-16, and (e) the app keeps stock `mbrec`/`param`/`recovery` (only `app.bin`+resources change). No signing key at any step.
+
+**4. Safe first milestone (deliverable #4) — STOCK round-trip, zero image modification:**
+The lowest-risk proof of the whole protocol is to push the **byte-identical stock image** and confirm a same-version reflash — no checksum work, no content change, and stock OTA is fail-safe (stage→verify→commit; can't touch mbrec/recovery). Validation ladder, **radio only at the last rung**:
+1. **Offline A (done):** `ota_unpack`→`ota_repack` round-trip of the stock image is **byte-identical** (sha256 matches).
+2. **Offline B (build this next):** the flasher emits its `D3/D1/D2*/D4` byte stream for the stock image and **asserts it against the captured `fw-complete` session** — `D1 == d1 00 e0c62000 e0c62000 0f "res.ota"\0`; `D2#0 == d2 00 faeeebde23bbe6e6…`; running-CRC checkpoints `3510→0xD1F8, 7020→0xB037, 10530→0x59BE`; `D4 == d4 00 00 0daa0000` (= `CRC16X(image)=0xAA0D`). This proves the flasher's wire output is byte-correct **with no watch**.
+3. **LIVE (gated on #17 recovery proven + explicit JP go):** push the stock image to the **spare**, confirm same-version reflash + clean reconnect. Only after that: a modified app-only image (per §3).
+
+---
+
 ## C. The `.ota` image format
 
 Parsed directly from the bytes (`analyze` scripts + `xxd`), cross-checked against
