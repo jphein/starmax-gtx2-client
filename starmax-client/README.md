@@ -10,9 +10,12 @@ from this Linux desktop. It speaks the watch's custom BLE command protocol direc
 > [`../docs/decode-notes.md`](../docs/decode-notes.md).
 
 > **📖 Full command reference:** [`docs/command-reference.md`](docs/command-reference.md) — the
-> **8 core verbs** + every auto-discovered module command (36 today; **37 with the `weather` group
-> once [PR #3] lands**), each with `[CAP]`/`[SCHEMA]` confidence tags, wire opcodes, and examples.
-> Run `commands --list` for the always-authoritative set.
+> **8 core verbs** + **40 auto-discovered module commands across 6 groups**, each with
+> `[CAP]`/`[SCHEMA]` confidence tags, wire opcodes, and examples. Run `commands --list` for the
+> always-authoritative set. **306 offline tests** green.
+>
+> 🖥️ Big picture: the [project README](../README.md) and the live
+> [status &amp; control dashboard](../site/index.html) (`xdg-open site/index.html`).
 
 ## What it does
 
@@ -175,11 +178,12 @@ Two behaviours to know when pulling `0x0e` flag=1 history (both verified on-devi
 - **Consume-on-read.** A detail record is handed over **once**; a re-read of the same category
   returns only a ~55-byte **status stub**, not the detail again. Treat a sync as draining — persist
   what you read, don't expect to re-fetch the same detail bytes.
-- **The daily step total is *not* in the synced record.** The step/cal/distance counters at the head
-  of a category-0 record are **not** the displayed daily total (the earlier `offset-36` guess was a
-  time-growing sample index and has been **retracted**). `records.py` deliberately extracts **no**
-  step count from the record; the live total comes from the realtime snapshot (`HealthDetail`
-  `total_steps`), not history. Don't port any `offset-36`→steps logic.
+- **The daily step total is in the category-5 activity record** (live-confirmed 2026-07-12) — the
+  `u32` at **date-marker+6** (162 & 225 matched the watch face). The head-of-record counters in
+  **cat 0** are HR, not steps (the earlier `offset-36`→steps guess *there* was retracted); once the
+  category map was corrected (activity = cat 5, not the old "cat 5 = sleep"), steps decode cleanly.
+  Distance/calories (adjacent u32s) remain PROVISIONAL. Full decode:
+  [`../docs/health-metrics.md`](../docs/health-metrics.md).
 
 ### Notifications — tabled (needs a classic-BT companion)
 
