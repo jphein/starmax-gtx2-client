@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import os
 import struct
 import sys
@@ -166,25 +167,42 @@ def parse_d4_ack(frame: bytes) -> bool:
 # =============================================================================
 # FIRMWARE FLASH (res.ota) — DEFERRED / recovery-gated  (issue #29; docs/firmware-dfu.md VERDICT)
 # =============================================================================
-# ⚠️ HARD SAFETY. A firmware flash CAN brick the watch. THREE gates guard a real transmit; by
-# default this path is 100% OFFLINE (parse + validate the image + print the frame plan, no radio):
+# ⚠️ HARD SAFETY. A firmware flash CAN brick the watch (no BLE recovery, no A/B slot). By default
+# this path is 100% OFFLINE (parse + validate the image + print the frame plan, no radio). A real
+# transmit requires --force-flash AND a CRC-valid image (image.valid) AND one of:
 #
-#   1. --force-flash     explicit operator intent. Absent -> DRY-RUN, never transmits.
-#   2. RECOVERY_PROVEN   issue #17 — a wired unbrick path must be PROVEN first. False here, so
-#                        --force-flash currently REFUSES *before any byte goes out*.
-#   3. image.valid       both brute-reproduced CRC-32 gates must pass — refuse a corrupt image
-#                        even when 1+2 pass (a truncated/garbled flash is exactly how you brick).
+#   • RECOVERY_PROVEN (issue #17) — a wired unbrick path PROVEN. FALSE here, so every CUSTOM image
+#     stays refused until #17 lands. Do NOT flip this to unblock one image — it unblocks ALL.
+#   • the image's sha256 is on FLASH_ALLOWLIST — a NARROW carve-out for verified guaranteed-boot
+#     images (stock v1.0.3 + the benign LUCIDPOC) safe to flash a SPARE with no teardown
+#     (lucid's recovery verdict, 2026-07-13).
 #
-# The first real use, once #17 gates this open, is re-flashing the *STOCK* image to validate the
-# transport end-to-end (re-flashing identical firmware cannot brick). Flip RECOVERY_PROVEN to True
-# ONLY after wired recovery (#17) is proven.
+# So an allowlisted image may flash pre-#17; every other image needs #17. The stock round-trip is
+# COMPAT-CHECKED AT FLASH — the watch's os_ota accepts (same/compatible) or gracefully rejects a
+# downgrade (image never commits; NOT a brick) — so "byte-identical" is never assumed same-version.
 RECOVERY_PROVEN = False
 RECOVERY_GATE_MSG = "only after wired recovery (#17) is proven"
 
+# Narrow verified-safe allowlist: a --force-flash of an image whose sha256 is here is permitted on
+# a SPARE before #17 (these exact images are verified guaranteed-boot). Everything NOT here stays
+# refused behind RECOVERY_PROVEN=False. Hashes confirmed against firmware/*.ota with lucid-firmware;
+# update via a one-line constant. This does NOT weaken the default-deny for the infinite custom space.
+STOCK_V103_SHA256 = "5dac413b0e8e68581d5de1d6916f022727ef9a96bacc4003e1751f86c2967cc0"
+LUCIDPOC_SHA256 = "9865fe25473c739e6ab0d58f2a0e58bd0aa819d10cf363a4a39aa98db2ab0c48"
+FLASH_ALLOWLIST = {
+    STOCK_V103_SHA256: "stock v1.0.3 (cb05_yhzn01_v1.0.3_20241218_02.ota)",
+    LUCIDPOC_SHA256: "LUCIDPOC (benign guaranteed-boot repack of stock)",
+}
+
+
+def allowlisted(image: bytes) -> Optional[str]:
+    """Return the allowlist label if ``image``'s sha256 is a verified-safe hash, else ``None``."""
+    return FLASH_ALLOWLIST.get(hashlib.sha256(image).hexdigest())
+
 
 async def flash_firmware(client, image: bytes, *, chunk: int = CHUNK_MAX,
-                         on_progress: Optional[Callable[[int, int], None]] = None
-                         ) -> Dict[str, Optional[int]]:
+                         on_progress: Optional[Callable[[int, int], None]] = None,
+                         ack_timeout: float = 10.0) -> Dict[str, object]:
     """[CAP] Stream an OTA ``image`` to the watch as ``res.ota`` over the bulk plane.
 
     Same live-proven transport as the dial push (``D3 -> D1 -> D2* -> D4``): raw D-plane frames go
@@ -205,10 +223,14 @@ async def flash_firmware(client, image: bytes, *, chunk: int = CHUNK_MAX,
     (proven on the dial push). The running-CRC checkpoints are asserted offline in the
     captured-session self-test (tests/test_firmware_flash.py) instead.
 
-    Returns ``{sent, total, applied}``. ``applied`` is always ``None``: apply is IMPLICIT — on the
-    D4 ack the watch stages -> verifies -> commits -> reboots (~28 s silence), with **no** activate
-    frame; confirm by reconnecting and re-reading the bind descriptor (C1 0x01). The D4 ack itself
-    is not observable here (reassembler drops raw D-plane frames), as documented for dial-push.
+    Returns ``{sent, total, applied, d4_ack}``. We read the raw D4 finalize ack via a transport
+    raw-PDU tap (the same mechanism the probe uses; the C1 Reassembler drops raw D-plane frames):
+    ``applied`` is ``True`` if the watch acked ``d4 00 00`` (accepted -> it then stages -> verifies
+    -> commits -> reboots ~28 s, no activate frame; confirm by reconnecting + re-reading the bind
+    descriptor C1 0x01), ``False`` if it replied with a different D4 frame (most likely a
+    version-compat REJECT — EXPECTED + SAFE, the image is not committed, not a brick), or ``None``
+    if no D4 ack was seen within ``ack_timeout`` (or the transport exposes no raw tap). ``d4_ack``
+    is the raw reply hex, or ``None``.
     """
     img = otafmt.parse_ota_image(image)  # OtaFormatError if it isn't a FA-EE-EB-DE container
     if not img.valid:
@@ -223,17 +245,46 @@ async def flash_firmware(client, image: bytes, *, chunk: int = CHUNK_MAX,
             f"link payload {mtu_payload}B < largest D-plane frame {biggest}B — a raw D-plane frame "
             f"would be C1-fragmented and corrupt the stream. Reduce --chunk or raise MTU.")
 
+    # Raw tap to observe the D4 finalize ack (accept vs version-reject) — the C1 Reassembler drops
+    # it. Best-effort: a minimal fake client without a raw tap simply yields applied=None.
+    loop = asyncio.get_running_loop()
+    d4_fut = loop.create_future()
+
+    def _set(pdu: bytes) -> None:
+        if not d4_fut.done():
+            d4_fut.set_result(pdu)
+
+    def _tap(pdu: bytes) -> None:
+        if pdu[:1] == bytes([D4]):
+            loop.call_soon_threadsafe(_set, bytes(pdu))
+
+    tap_ok = hasattr(client, "add_raw_listener")
+    if tap_ok:
+        client.add_raw_listener(_tap)
     total = len(image)
-    await client.send_raw(d3, response=True)
-    await client.send_raw(d1, response=True)
     sent = 0
-    for i, d2 in enumerate(d2s):
-        await client.send_raw(d2, response=True)
-        sent += len(d2) - 2  # minus the 'd2 <ctr>' header
-        if on_progress and (i % 16 == 0 or i == len(d2s) - 1):
-            on_progress(min(sent, total), total)
-    await client.send_raw(d4, response=True)
-    return {"sent": min(sent, total), "total": total, "applied": None}
+    try:
+        await client.send_raw(d3, response=True)
+        await client.send_raw(d1, response=True)
+        for i, d2 in enumerate(d2s):
+            await client.send_raw(d2, response=True)
+            sent += len(d2) - 2  # minus the 'd2 <ctr>' header
+            if on_progress and (i % 16 == 0 or i == len(d2s) - 1):
+                on_progress(min(sent, total), total)
+        await client.send_raw(d4, response=True)
+        ack = None
+        if tap_ok:
+            try:
+                ack = await asyncio.wait_for(d4_fut, timeout=ack_timeout)
+            except asyncio.TimeoutError:
+                ack = None
+    finally:
+        if tap_ok:
+            client.remove_raw_listener(_tap)
+
+    applied = parse_d4_ack(ack) if ack is not None else None
+    return {"sent": min(sent, total), "total": total, "applied": applied,
+            "d4_ack": ack.hex() if ack is not None else None}
 
 
 async def probe_firmware(client, *, timeout: float = 5.0) -> Dict[str, object]:
@@ -587,18 +638,29 @@ def register(subparsers, client=None) -> None:
                   f"{RECOVERY_GATE_MSG}.)")
             return 0
 
-        # --force-flash: real-flash INTENT. Mandatory recovery-gate notice, then the hard gates.
-        print(f"--force-flash given: a real flash proceeds {RECOVERY_GATE_MSG}.")
+        # --force-flash: real-flash INTENT. CRC gate, then EITHER the verified-safe allowlist OR
+        # RECOVERY_PROVEN (#17). RECOVERY_PROVEN stays False, so every CUSTOM image still needs #17.
         if not img.valid:
             print(f"REFUSING to flash: image is CRC-invalid — {'; '.join(img.problems())}",
                   file=sys.stderr)
             return 2
-        if not RECOVERY_PROVEN:
-            print(f"REFUSING to flash: wired recovery (#17) is NOT yet proven. A failed flash with "
-                  f"no unbrick path can brick the watch. Flashing is enabled {RECOVERY_GATE_MSG} "
-                  f"(set files.RECOVERY_PROVEN=True once #17 lands).", file=sys.stderr)
+        allow_name = allowlisted(image)
+        digest = hashlib.sha256(image).hexdigest()
+        if allow_name is None and not RECOVERY_PROVEN:
+            print(f"REFUSING to flash: wired recovery (#17) is NOT proven AND this image is not on "
+                  f"the verified-safe allowlist (sha256={digest}). A custom image with no unbrick "
+                  f"path can hard-brick the watch (no BLE recovery, no A/B slot). Only the stock "
+                  f"v1.0.3 image and the benign LUCIDPOC may flash a spare pre-#17; everything else "
+                  f"stays gated {RECOVERY_GATE_MSG}.", file=sys.stderr)
             return 3
-        # ---- reached only once #17 is proven -------------------------------------------------
+        if allow_name is not None:
+            print(f"[allowlist] image sha256 matches '{allow_name}' (verified guaranteed-boot) — "
+                  f"permitted on a SPARE before #17. RECOVERY_PROVEN stays False for every other image.")
+        else:
+            print("[recovery] #17 proven (RECOVERY_PROVEN=True) — full flash permitted.")
+        print("[flash] NOTE: v1.0.3 may be a DOWNGRADE vs the unit's build — a D4 version-compat "
+              "reject is EXPECTED + SAFE (image not committed; not a brick). Compatibility is "
+              "checked AT FLASH, so byte-identical is not assumed to be same-version.")
         conn = getattr(args, "_client", None)
         self_conn = conn is None
         if self_conn:  # lazy import avoids a cli<->commands import cycle
@@ -614,10 +676,19 @@ def register(subparsers, client=None) -> None:
         finally:
             if self_conn and conn is not None:
                 await conn.disconnect()
-        print(f"streamed {result['sent']}/{result['total']} bytes as {FILE_FIRMWARE}. On the D4 "
-              f"ack the watch stages -> verifies -> commits -> reboots (~28 s silence), then "
-              f"advertises again; reconnect and re-read the bind descriptor (C1 0x01) to confirm "
-              f"the new version. Apply is IMPLICIT — no activate frame (docs/firmware-dfu.md §29).")
+        base = f"streamed {result['sent']}/{result['total']} bytes as {FILE_FIRMWARE}"
+        if result["applied"] is True:
+            print(f"{base}. Watch ACCEPTED (D4 ack {result['d4_ack']}) — it now stages -> verifies "
+                  f"-> commits -> reboots (~28 s), no activate frame; reconnect + re-read the bind "
+                  f"descriptor (C1 0x01) to confirm the new version.")
+        elif result["applied"] is False:
+            print(f"{base}, but the watch did NOT ack D4 as accepted (reply {result['d4_ack']}). "
+                  f"Most likely a VERSION-COMPAT REJECT (e.g. v1.0.3 is a downgrade) — EXPECTED + "
+                  f"SAFE: the image is not committed, NOT a brick.")
+        else:
+            print(f"{base}. No D4 ack observed — the watch verifies the D4 CRC then applies + "
+                  f"reboots (~28 s); a version-compat reject would also land here (safe, "
+                  f"uncommitted). Reconnect + re-read C1 0x01 to confirm.")
         return 0
 
     def _add(name, help_):

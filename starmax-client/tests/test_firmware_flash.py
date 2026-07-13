@@ -30,16 +30,29 @@ def _valid_ota() -> bytes:
 
 
 class FlashFakeClient:
-    """Records outbound frames + their response flag. No ``request`` — firmware has no confirm."""
+    """Records outbound frames; delivers a configurable D4 finalize ack to the raw tap so the
+    accept/version-reject path is exercised. ``d4_reply=None`` = watch stays silent."""
 
-    def __init__(self, mtu: int = 244) -> None:
+    def __init__(self, mtu: int = 244, d4_reply=b"\xd4\x00\x00") -> None:
         self.sent = []
         self.responses = []
+        self._raw = []
         self._mtu_payload = mtu
+        self._d4_reply = d4_reply
+
+    def add_raw_listener(self, cb):
+        self._raw.append(cb)
+
+    def remove_raw_listener(self, cb):
+        if cb in self._raw:
+            self._raw.remove(cb)
 
     async def send_raw(self, frame, response=False):
         self.sent.append(bytes(frame))
         self.responses.append(response)
+        if bytes(frame)[:1] == b"\xd4" and self._d4_reply is not None:  # simulate the D4 ack
+            for cb in list(self._raw):
+                cb(self._d4_reply)
 
 
 # =========================================================================== driver mechanics
@@ -55,7 +68,21 @@ def test_flash_firmware_streams_res_ota_bulk_plane():
     # D1 announces the firmware filename; D4 finalize = crc16/xmodem of the whole image
     assert b"res.ota\x00" in client.sent[1]
     assert struct.unpack_from("<I", client.sent[-1], 3)[0] & 0xFFFF == files.crc16_xmodem(image)
-    assert result == {"sent": len(image), "total": len(image), "applied": None}
+    assert result["sent"] == len(image) == result["total"]
+    assert result["applied"] is True and result["d4_ack"] == "d40000"   # watch acked d4 00 00
+
+
+def test_flash_firmware_reports_version_reject():
+    # a D4 reply that isn't `d4 00 00` -> not accepted (most likely a version-compat reject)
+    client = FlashFakeClient(d4_reply=b"\xd4\x01\x00")
+    result = asyncio.run(files.flash_firmware(client, _valid_ota()))
+    assert result["applied"] is False and result["d4_ack"] == "d40100"
+
+
+def test_flash_firmware_no_ack_when_silent():
+    client = FlashFakeClient(d4_reply=None)              # watch says nothing / reboots first
+    result = asyncio.run(files.flash_firmware(client, _valid_ota(), ack_timeout=0.05))
+    assert result["applied"] is None and result["d4_ack"] is None
 
 
 def test_flash_firmware_uses_write_with_response():
@@ -145,11 +172,14 @@ def test_cli_flash_firmware_default_is_dry_run(tmp_path, capsys):
 
 
 def test_cli_flash_firmware_force_flash_refused_until_recovery(tmp_path, capsys):
+    # a synthetic (valid-CRC) image is NOT on the allowlist -> refused behind RECOVERY_PROVEN=False
     ns = _flash_ns(tmp_path, "--force-flash")
+    ns._client = FlashFakeClient()
     rc = asyncio.run(ns.func(ns))
     err = capsys.readouterr().err
-    assert rc == 3                                 # recovery-not-proven exit code
-    assert "#17" in err and "NOT yet proven" in err
+    assert rc == 3                                 # not-recovery + not-allowlisted exit code
+    assert "#17" in err and "not on the verified-safe allowlist" in err
+    assert ns._client.sent == []                   # refused before any byte went out
 
 
 def test_cli_flash_firmware_force_flash_refuses_crc_invalid(tmp_path, capsys):
@@ -186,7 +216,49 @@ def test_cli_flash_firmware_arms_when_recovery_proven(tmp_path, monkeypatch, cap
     assert rc == 0
     assert ns._client.sent[0][0] == 0xD3 and ns._client.sent[-1][0] == 0xD4
     assert all(ns._client.responses)               # streamed write-WITH-response
-    assert "reboots" in out and "IMPLICIT" in out  # implicit apply/reboot, no activate frame
+    assert "[recovery] #17 proven" in out          # synthetic image not allowlisted -> recovery path
+    assert "ACCEPTED" in out and "reboots" in out   # D4-accept surfaced from the ack
+
+
+# =========================================================================== verified-safe allowlist
+_POC_OTA = os.path.join(os.path.dirname(__file__), "..", "..", "firmware",
+                        "cb05_yhzn01_v1.0.3_LUCIDPOC.ota")
+
+
+def test_allowlist_hashes_are_pinned():
+    """Guard against accidental edits to the verified-safe hashes / the allowlist size / the gate."""
+    assert files.STOCK_V103_SHA256 == "5dac413b0e8e68581d5de1d6916f022727ef9a96bacc4003e1751f86c2967cc0"
+    assert files.LUCIDPOC_SHA256 == "9865fe25473c739e6ab0d58f2a0e58bd0aa819d10cf363a4a39aa98db2ab0c48"
+    assert len(files.FLASH_ALLOWLIST) == 2
+    assert files.RECOVERY_PROVEN is False          # the narrow allowance must NOT flip the broad gate
+
+
+def test_allowlisted_rejects_unknown_blob():
+    assert files.allowlisted(b"definitely not a verified image" * 4) is None
+
+
+@pytest.mark.skipif(not (os.path.isfile(_STOCK_OTA) and os.path.isfile(_POC_OTA)),
+                    reason="stock/POC OTA images not present locally")
+def test_allowlist_matches_stock_and_poc_exactly():
+    assert files.allowlisted(open(_STOCK_OTA, "rb").read()) == files.FLASH_ALLOWLIST[files.STOCK_V103_SHA256]
+    assert files.allowlisted(open(_POC_OTA, "rb").read()) == files.FLASH_ALLOWLIST[files.LUCIDPOC_SHA256]
+    # exact-hash gate: a 1-byte tamper is NOT allowlisted
+    tampered = bytearray(open(_STOCK_OTA, "rb").read()); tampered[-1] ^= 0xFF
+    assert files.allowlisted(bytes(tampered)) is None
+
+
+@pytest.mark.skipif(not os.path.isfile(_STOCK_OTA), reason="stock OTA image not present locally")
+def test_cli_force_flash_allowlisted_passes_gate_without_recovery(capsys):
+    """The narrow allowance: an allowlisted image flashes pre-#17 while RECOVERY_PROVEN stays False."""
+    assert files.RECOVERY_PROVEN is False
+    ns = build_parser().parse_args(["flash-firmware", _STOCK_OTA, "--force-flash"])
+    ns._client = FlashFakeClient()                  # injected 'connected' client (no real BLE)
+    rc = asyncio.run(ns.func(ns))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "[allowlist]" in out and "stock v1.0.3" in out
+    assert ns._client.sent[0][0] == 0xD3 and ns._client.sent[-1][0] == 0xD4   # actually streamed
+    assert "ACCEPTED" in out                        # the fake delivered a d4-accept
 
 
 # =========================================================================== read-only probe
