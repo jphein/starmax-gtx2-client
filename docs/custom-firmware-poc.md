@@ -4,7 +4,7 @@
 **Scope of writes:** `firmware/` (gitignored) + this doc. Gadgetbridge tree untouched.
 **Companion:** `firmware-ota-byte-map.md` (container spec), `hardware-teardown-guide.md` (recovery/flash), `scratch/recovery-research/nebula.md` (boot chain).
 
-> ⚠️ **DEFERRED / recovery-gated.** The patched image here is a **software validity proof only**. Do **not** flash it. A real device flash needs (a) a proven unbrick path (teardown L4 — external programmer + golden.bin) and (b) explicit JP go/no-go. `checksum_A@0x2C` is still unresolved and *might* be device-enforced (see §1.4).
+> ⚠️ **DEFERRED / recovery-gated.** The patched images here are **software validity proofs**. Do **not** flash them. A real device flash needs (a) a proven unbrick path (teardown L4 — external programmer + golden.bin) and (b) explicit JP go/no-go. **Update 2026-07-13:** `word@0x2C` is **RESOLVED** — it's a fixed Actions sub-image **magic** (`0xA578875A`), *not* a checksum (byte-map §4), so it is **left byte-identical** on repack and is **not** a device-enforcement risk. The only remaining gate is the physical recovery path (#17).
 
 ---
 
@@ -84,6 +84,46 @@ Output: `firmware/cb05_yhzn01_v1.0.3_20241218_02_PATCHED.ota` (gitignored). Inte
 
 ---
 
+## Part 1b — VISIBLE-marker POC + flasher validation (2026-07-13, Lucid)
+
+**Goal (#17 offline prep):** produce a **ready-to-flash custom image** carrying a change we can recognise post-flash, and prove it passes the **merged** `otafmt` parser + `flash-firmware` dry-run — so we can flash it **first** (right after the byte-identical stock image) the instant #17 recovery is proven.
+
+### 1b.1 The patch (minimal, safe, reversible, length-preserving)
+Target = the free-form provenance text inside the git-describe **build string** (pure ASCII data, unique, not a format specifier, not control-flow):
+```
+section0 offset 2083347  (.ota offset 0x1FCA7F):
+  before: cws05_v1.0.0_24073101_updated_based_on_this_version-517-ge0346cbb7086
+  after:  cws05_v1.0.0_24073101_LUCID_customfw_poc_flashtest_-517-ge0346cbb7086
+```
+`updated_based_on_this_version` → `LUCID_customfw_poc_flashtest_` — **29 bytes, exact length-preserving**, unmistakably ours, trivially revertible (re-flash stock). Chose the build-identity string because it is the **safest** editable byte range (pure data) and the natural "is this our firmware?" marker.
+
+### 1b.2 Repack + validation (all offline, verified)
+Ran `ota_repack.py` (preserves `magic@0x2C`, recomputes inner `@0x38` then outer `@0x04`), then re-`ota_unpack.py`:
+| Field | Stock | POC |
+|---|---|---|
+| inner `data_crc32@0x38` | `0xE78749BE` | **`0x8DCB824F`** (recomputed, re-verifies) |
+| outer `payload_crc32@0x04` | `0xE6E6BB23` | **`0x97AD30C6`** (recomputed, re-verifies) |
+| `magic@0x2C` | `0xA578875A` | `0xA578875A` (**byte-identical**) |
+| file size | 2,148,064 | 2,148,064 (unchanged) |
+
+**Byte-diff vs stock = exactly 37 bytes, all expected:** `0x04–0x07` (outer CRC) · `0x38–0x3B` (inner CRC) · `0x1FCA7F–0x1FCA9B` (the 29 marker bytes). Nothing else; `@0x2C` untouched.
+
+**Validated against the merged #29 flasher (`starmax_client.otafmt` + `flash-firmware`):**
+- `parse_ota_image(poc)` → **`valid=True`, `section_magic_ok=True`, integrity_errors=(none)** — identical verdict to stock.
+- `flash-firmware <poc>` (default **dry-run**) → `integrity: VALID`; plan = `9183 frames / 2,148,064 B`; `D1 = d100e0c62000e0c620000f7265732e6f746100`; `D2 = 9180 chunks`; **`D4 = d400001b0d0000`** (whole-file CRC-16/XMODEM `0x0D1B`, correctly recomputed for the new content); `sect magic @0x2C 0xA578875A [never recomputed, OK]`; **"nothing transmitted"** (force-flash + `RECOVERY_PROVEN(#17)` gates hold).
+
+**Ready payload:** `firmware/cb05_yhzn01_v1.0.3_LUCIDPOC.ota` (gitignored). Regenerate: `ota_unpack` stock → patch the 29 bytes → `ota_repack`.
+
+### 1b.3 Honest note on "visible" (no overpromise)
+This POC **proves the patch→repack→valid-container→flasher-accepts pipeline** and yields a ready payload. **Where the marker is *observable* post-flash is a hypothesis to confirm at flash time**, because the watch's on-screen version is **numeric-computed** (`##version V%d.%02d.%02d` from `fw_*_version` fields), *not* a rendered copy of this string — so the build string may **not** appear on the About screen. Confirmation channels, best-first:
+1. **UART0 console** (available during the #17 teardown) — the boot/`os_ota` path prints build identity; most reliable "our fw is running" signal.
+2. **Our BLE client** device-info readback — *if* the descriptor surfaces the build tag.
+3. **About screen** — only if it shows the build string (uncertain; version there is numeric).
+
+⚠️ **Do NOT** patch the numeric version fields to force an on-screen change — the OTA acceptance path includes a **device/version-compat check** (`os_ota "does not support this ota-firmware"`), so altering the version could get the image **rejected**. If a *guaranteed on-screen* marker is wanted, the safe escalation is a **rendered UI/resource string** (confirm it's in `app.bin` vs the resource partition first) — a follow-up, higher-RE-effort step. For proving custom firmware *runs*, the build-string marker + UART confirmation is the right first move.
+
+---
+
 ## Part 2 — Zephyr build scoping (plan only; full build NOT run)
 
 **Question:** can we build a minimal custom `app.bin` from the LVGL Actions SDK for the `ats3085s4_dev_watch_ext_nor` board, and how far is that from a GTX2-flashable image?
@@ -115,6 +155,27 @@ Output: `firmware/cb05_yhzn01_v1.0.3_20241218_02_PATCHED.ota` (gitignored). Inte
 | Flash safely | **Yes, once teardown L3/L4 done** | external programmer + golden.bin restore (spare in hand) |
 
 **Bottom line:** the software pipeline is **proven** (Part 1) and the SDK is a **real Zephyr 2.7 build** for an ATS3085S4 board. The distance to a GTX2-booting custom firmware is **not the container and not signing — it's board bring-up + retail partition/calibration reuse**, which is gated on a NOR dump (teardown L3) and a proven programmer recovery (L4). First sensible milestone once the spare is open: a minimal LVGL app that drives the retail panel, programmer-flashed to the app partition with `golden.bin` as the safety net.
+
+---
+
+## Part 3 — Raw-accel-over-BLE feasibility: binary-patch vs SDK rebuild (honest verdict, 2026-07-13)
+
+**Question:** can an app-only mod expose the discrete **ST LIS2DH12** raw XYZ as a BLE characteristic/stream by **binary-patching** the Zephyr `app.bin`, or does it need an **SDK rebuild from source**?
+
+**The sensor side is trivial; the plumbing is not.** Reading raw XYZ is datasheet-easy (LIS2DH12: OUT regs `0x28–0x2D`, 32-level FIFO, I²C/SPI; a mainline Zephyr `st,lis2dh` driver exists, and the app already reads it internally for steps/raise-wrist/sleep). The hard part is **getting those samples onto a BLE pipe** — and stock has **no** raw-accel path at all (creek decompile: `sensor`/`0x21` is ack-only, **no data model, no streaming mechanism**, §10/§11 of realtime-opcode-hunt).
+
+### 3.1 Binary-patching the app image — **NOT viable for this feature**
+A binary patch can change constants/strings (Part 1b), NOP a check, or redirect an existing call. Exposing raw accel needs **new code + new state**: a periodic sampler (FIFO/OUT read or a hook into the step-counter's accel reads), a **new GATT characteristic** (attribute-table entry + CCCD + handle) *or* a new creek/bulk notify frame, notify buffers in RAM, and wiring into the BLE event loop / scheduler. That is hundreds of bytes of hand-assembled Thumb-2, free-space hunting, RAM allocation, and main-loop hooks — **beyond what patching can practically do**; fragile and unmaintainable even if attempted.
+- **A lighter "hijack an existing stream" patch is also a dead end here:** the usual trick (redirect accel data into an existing realtime/notify frame) needs an existing stream to piggyback on — and the creek decompile confirms **there is none** (no realtime receiver anywhere). Nothing to repurpose.
+
+### 3.2 SDK rebuild from source — **the realistic path**
+Add the feature in C to the Actions LVGL Zephyr SDK (`lv_port_actions_technology`, Zephyr 2.7): a LIS2DH12 sampling work-item + a notify characteristic/frame + a periodic sender → build `app.bin` → repack into `FA EE EB DE` (proven, Part 1/1b) → flash (gated on #17).
+- **The feature itself is small: ~1–3 engineer-days** for someone fluent in Zephyr + the BLE stack.
+- **The real cost is producing a BOOTABLE image on the retail board** (per firmware-dfu.md §F): the SDK ships EVB/dev-watch targets, not the GTX2 `CB05-MTL`. You must port panel/touch/**sensor**/flash-geometry/GPIO and reuse the retail `mbrec`/`param`/`nvram`/resources — **weeks** of board bring-up.
+- **Open unknown that can ~2× it:** whether the LIS2DH12 hangs off the **ATS3085** (app-only mod) or the **WTM2101** co-processor (its own firmware). If WTM2101-owned, you also touch that firmware or find the ATS3085↔WTM2101 IPC. Resolved only by the teardown/NOR-dump (#17).
+
+### 3.3 Verdict (no overpromise)
+**Feasible only via an SDK-rebuilt custom app — NOT by binary-patching.** No signing barrier (app path is CRC-only; keep stock `mbrec`). The cost is the **retail board port + the recovery gate**, not the accel feature: **days for the feature on a booting base, weeks for the board bring-up beneath it, +unknown for the WTM2101 question.** This is a real project, consistent with the earlier honest negatives (stock BLE exposes no raw accel; the platform is the cost — not the sensor). The pragmatic sequencing: prove recovery (#17) → stock re-flash → the Part-1b visible-marker POC (confirms a custom image *runs*) → *then* invest in the board port + accel feature. If raw motion is wanted sooner with zero risk, the stock proxies still stand (live HR `monitor` 0x0a; sport-session cadence/steps `sport` 0x15).
 
 ---
 
