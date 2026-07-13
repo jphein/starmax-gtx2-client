@@ -26,11 +26,21 @@
 ### 0.5.1 JP FIELD CHECKLIST — teardown photo shot-list (do this first; JP executes, then routes photos to the team)
 > Setup: watch **off**; clean anti-static mat; strong light; a **macro-capable camera** (phone macro or a cheap USB microscope is ideal). Opening the case **voids water resistance** (gasket + adhesive) and exposes the LiPo — go slow near the battery and the FPC ribbons. Warm (~50 °C heat pad) to soften adhesive; plastic spudger/picks, not metal, near the LiPo.
 
+**OPEN METHOD — INSPECT FIRST; direction not yet settled (2026-07-13):**
+- **The FCC set does NOT settle the entry direction.** The lab photos show the watch *fully disassembled* (back puck off in Fig 1, a front module off in Fig 2), so they reveal which components sit on which face but **not the intended service seam** — every seam was already broken. Neither a front nor a back read is conclusive from these photos alone.
+- **Evidence LEANS FRONT (inference, not proof):** the **component side** (ATS3085 + XT25F128F flash + debug-pad cluster) carries the **two display/touch FPC connectors** (Figs 12/13), so that face most likely sits **under the display**; the opposite face is bare solder (Figs 8/9/10) and the back cover is the PPG puck (Fig 1) + battery (Figs 5–7). That *suggests* front access — but the FPC routing is an inference and doesn't prove the service direction.
+- **THE DECIDER = the real CLOSED spare (JP → `docs/teardown-photos/`):**
+  1. **Back:** removable plate? Look for **screws** (under HR ring / label / rubber plugs) or a **pry seam/gasket line**. Back screws or a clean back seam ⇒ back-service.
+  2. **Front:** a **bonded display with no seam** ⇒ front-service (heat + pick the display; it's tethered by the 2 FPCs).
+  3. Photograph **closed** back/front/edge; report **screws (count/head) vs glued seam; which face has the removable cover.** Then finalize this section + teardown.html step 01.
+- **Safety — holds EITHER direction:** **no heat gun** (heat pad/hair-dryer ≤70 °C only); **never force the bonded AMOLED glass or the LiPo**; plastic tools only; the **2 display/touch FPCs** release by flipping the latch, never pull the ribbon.
+- **Once in (either way):** target the component side; macro the pad cluster **NW of the SoC** (Fig-13 red arrow) — the SWD/TP candidate.
+
 Take these shots (label each; **in focus, edge-to-edge**). Reference: FCC internal photos (Figs 11–13) + §1 inventory below.
 
 | # | Shot | Why it matters |
 |---|---|---|
-| 1 | **Back cover just off — skin-side PCB in situ** (before lifting) | PPG/HR optical sensor (HX3918); skin-side pads; adhesive/gasket layout |
+| 1 | **Whole watch + front face, in situ** (before opening) | baseline; bezel/glass seam; confirms front-entry starting state |
 | 2 | **Whole component-side PCB, straight down** | master overview — SoC / flash / FPCs |
 | 3 | **Whole skin-side PCB, straight down** | the other half of the pad hunt |
 | 4 | **Macro: main SoC laser marking** | confirm **eagle logo · `S4` · `ATS3085` · `ZR62AM0W`** ⇒ Actions **ATS3085S4** |
