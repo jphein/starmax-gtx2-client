@@ -42,8 +42,17 @@ OP_CONTROL_PUSH = 0x10       # watch->app control channel [CAP] (protocol-spec �
 
 # UNVERIFIED wire opcodes — schema-derived, NOT capture-confirmed. The prefix keeps them from
 # being mistaken for observed values; a real-watch capture must confirm the true opcode/flag.
-UNVERIFIED_OP_PHONE_CONTROL = 0x14   # Notify.PhoneControl  (incoming call)  -- GUESS
-UNVERIFIED_OP_MUSIC_CONTROL = 0x15   # Notify.MusicControl  (music state)    -- GUESS
+#
+# DECOMPILE UPDATE (docs/opcode-resolution.md): these guesses were seeded from the Java
+# com.starmax.bluetoothsdk SDK, which is a DIFFERENT Starmax watch family (0xDA-framed,
+# CRC-16/ARC) — NOT the GTX2 (0xC1, CRC-CCITT-FALSE). So the values here are wrong-family, and the
+# real GTX2 opcodes live in the Dart creek_blue_manage plugin (Dart-AOT-only). More importantly:
+#   * incoming-call is classic-BT HFP on the GTX2 — there is NO C1 call opcode at all (§8).
+#   * the watch->app MUSIC/media *control* (play/pause/next/prev) that IS an HA trigger rides the
+#     captured 0x10 control push (see parse_control_push / OP_CONTROL_PUSH below), NOT these sends.
+# Keep all three --force-gated; do not treat them as resolved.
+UNVERIFIED_OP_PHONE_CONTROL = 0x14   # Notify.PhoneControl  (incoming call)  -- GUESS (call=HFP, no C1 op)
+UNVERIFIED_OP_MUSIC_CONTROL = 0x15   # Notify.MusicControl  (music state)    -- GUESS (wrong-family)
 UNVERIFIED_OP_CAMERA_CONTROL = 0x1D  # Notify.CameraControl; wire opcode UNRESOLVED — placeholder.
 # NB: was 0x04, which COLLIDES with the real [CAP] feature-bitmap opcode (settings.OP_FEATURE_BITMAP)
 # — sending it there would write a feature bitmap, not a camera control. Moved to an unused

@@ -46,6 +46,13 @@ OP_SETTING_KV = 0x22        # [CAP] generic setting key/value query (§3.8)
 # SDK-level opcodes (docs/runmefit-sdk-opcodes.md). NB per protocol-spec §1.4 these are the SDK's
 # REV_TYPE values and are NOT guaranteed to be the wire opcode — used here as the best available
 # carrier for [SCHEMA] commands that never appeared in a capture. Verify on-device before trusting.
+#
+# DECOMPILE VERDICT (docs/opcode-resolution.md §3): these REV_TYPE values are PROVEN wrong-family.
+# They come from the Java com.starmax.bluetoothsdk SDK, which frames with 0xDA + CRC-16/ARC and is
+# a DIFFERENT Starmax watch — NOT the GTX2 (0xC1 + CRC-CCITT-FALSE). The real GTX2 opcodes are in
+# the Dart creek_blue_manage plugin (Dart-AOT-only, not extractable without blutter); DND /
+# sedentary / drink were additionally never seen on the C1 channel (protocol-spec §10). So these
+# are UNRESOLVED, not merely unverified — keep every command below --force-gated.
 SDK_OP_DEVICE_STATE = 0x82  # SET_Device_State: time/unit/temp format, language, backlight, brightness, raise-wrist
 SDK_OP_USER_INFO = 0x89     # SET_User_Info (on the wire the profile is carried inside the 0x03 bundle)
 SDK_OP_SPORT_GOAL = 0x8A    # SET_Goal_Sport: step / calories / distance

@@ -459,6 +459,10 @@ def parse_dial_info(payload: bytes) -> Dict[str, object]:
 # protocol-spec §E: no sport/workout/GPS frame was ever observed on this watch (C1, bulk,
 # or 0x0e history). Layouts are from the schema; opcodes are placeholders. Parsers are safe
 # (decode a given payload); request builders carry [INFERRED] opcodes.
+# DECOMPILE UPDATE (docs/opcode-resolution.md): the GTX2's sport control lives in the Dart
+# creek_blue_manage plugin (proto/sport.pb.dart), opcode Dart-AOT-only. Watch->app workout
+# start/stop MIGHT be a 0x10 control push (f1=3 "routine status"), but that overlaps the
+# records-available ping and was never cleanly captured — still UNRESOLVED, needs a capture.
 OP_SPORT = 0x1A       # [INFERRED] no capture; placeholder
 OP_GPS = 0x1B         # [INFERRED] no capture; placeholder
 
