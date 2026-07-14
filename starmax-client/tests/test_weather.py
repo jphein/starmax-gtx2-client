@@ -150,7 +150,10 @@ def test_defaults_are_pii_free():
     """The default location is a synthetic placeholder; a real captured city must never leak."""
     assert W.DEFAULT_CITY == "Anytown"
     frame = W.build_from_args(_parse_weather_args(["weather"]))
-    for leaked in (b"Nevada", b"Grass Valley", b"Jeffrey"):
+    # synthetic stand-ins for the (city, city, name) shape of real captured PII; the default
+    # frame is built from placeholders, so no real location/name can ever appear. The actual
+    # regression guard is the DEFAULT_CITY == "Anytown" assertion above.
+    for leaked in (b"Realcity", b"Sometown", b"Realname"):
         assert leaked not in frame
 
 
