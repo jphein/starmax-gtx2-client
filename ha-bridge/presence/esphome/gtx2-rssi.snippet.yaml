@@ -1,0 +1,47 @@
+# =============================================================================
+# GTX2 watch — passive presence RSSI sensor (ESPHome, per-proxy-node)
+#
+# WHY THIS IS DIFFERENT FROM THE iTAGS:
+#   The iTags are GATT-connected (ble_client) and the node that HOLDS the
+#   connection *is* the room (winner-take-all claim; see itag_lights.yaml).
+#   The GTX2 CANNOT be connected that way — it speaks a custom protocol, so a
+#   ble_client connect is useless for room detection. Instead we read the RSSI
+#   of its BLE ADVERTISEMENT passively, on every proxy node. The node hearing it
+#   loudest = the room it's in (argmax RSSI, computed HA-side in gtx2_presence.yaml).
+#
+# WHERE THIS GOES:
+#   Paste the ONE list item below under the EXISTING `sensor:` key of each of the
+#   five tag/proxy nodes (do NOT add a second top-level `sensor:` — merge it in):
+#       bedroom-ble-proxy.yaml   kitchen-ble-proxy.yaml   laundry-ble-proxy.yaml
+#       lunas-room-ble-proxy.yaml   shed-tag-node.yaml   (NOT shed-ble-proxy.yaml)
+#   Every node already has esp32_ble_tracker running (continuous scan), which is
+#   all ble_rssi needs — it does NOT consume a GATT connection slot, so
+#   esp32_ble.max_connections is unaffected.
+#
+# MAC: replace the placeholder with YOUR watch's static public MAC on ALL nodes.
+#   The GTX2 uses a fixed public address, so this is a one-time edit (unlike the
+#   iTags' rotating random-static MACs). Use the same MAC you set in
+#   input_text.gtx2_target_mac. Never commit the real MAC.
+# =============================================================================
+
+# ---- merge THIS item under each node's existing `sensor:` list ----
+sensor:
+  - platform: ble_rssi
+    mac_address: AA:BB:CC:DD:EE:FF        # <-- YOUR GTX2 MAC (same on every node)
+    name: "GTX2 RSSI"                     # -> sensor.<node_prefix>_gtx2_rssi
+    id: gtx2_rssi
+    icon: mdi:watch
+    # ble_rssi publishes ONCE PER ADVERT (no update_interval / no polling). The
+    # GTX2 adverts are slow (~every 4 s on stock fw), so smooth + time-out here:
+    filters:
+      # Averaging window: mean of the last 3 adverts (~12 s of history) rejects
+      # single-sample RSSI spikes so the room pick doesn't twitch. Smaller window
+      # = snappier but flappier; larger = steadier but laggier. Tune to taste.
+      - sliding_window_moving_average:
+          window_size: 3
+          send_every: 1
+          send_first_at: 1
+      # Absence: if no advert arrives for 30 s, publish NaN. ESPHome sends that as
+      # "unavailable", which HA's gtx2_room treats as "this node no longer hears
+      # the watch" -> drops out of the argmax -> eventually "Away".
+      - timeout: 30s
