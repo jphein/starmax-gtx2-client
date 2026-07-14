@@ -107,3 +107,60 @@ def test_extract_activity_field_map():
 def test_extract_activity_none_on_empty():
     # a near-empty activity record (no data region) -> None, not a crash
     assert R.extract_activity(_rec("04001005080110")) is None       # status-ish / too short
+
+
+# --------------------------------------------------- cat-0 DETAIL sparse HR (mirrors GB, issue #21)
+def test_cat0_detail_flag03_marker20_is_category0():
+    # The intraday-HR DETAIL record is flag 0x03 with a `20` head marker at offset 2 (no `10 <cat>`).
+    # It must be recognised as category 0, not None (the mis-tag GB fixed). date @11.
+    h = R.parse_health_record_header(_rec("0300208204010028000000" + "ea07070c" + "020000000000"))
+    assert h.present is True
+    assert h.category == R.CAT_DAILY_ACTIVITY == 0
+    assert (h.year, h.month, h.day) == (2026, 7, 12)
+
+
+def test_cat0_detail_extracts_sparse_hr_from_second_byte():
+    # cat-0 DETAIL HR array: `02 00 <nsamp>` then 2-byte slots [marker][bpm]; `ff 00` = empty,
+    # bpm is the SECOND byte (0x59=89, 0x42=66). Sparse output with slot indices (mirrors GB).
+    #   header(11) | date@11 | 02 00 <nsamp=4> | ff00 | bc59 | ff00 | 6142
+    h = R.parse_health_record_header(
+        _rec("0300208204010028000000" + "ea07070c" + "020004000000" + "ff00bc59ff006142"))
+    assert h.category == R.CAT_DAILY_ACTIVITY
+    curve = R.extract_daily_heart_rates(h.data)
+    assert curve is not None
+    assert curve.total_slots == 4
+    assert curve.samples == [R.DailyHrSample(1, 89), R.DailyHrSample(3, 66)]
+
+
+def test_daily_hr_none_without_subheader():
+    assert R.extract_daily_heart_rates(b"\x59\x42\x60") is None  # no 02 00 sub-header -> decline
+
+
+# --------------------------------------------------- stress (cat 1) / HRV (cat 7) dated values (GB)
+def test_stress_cat1_per_day_sub_records():
+    # cat 1 stress: two dated sub-records, each with the daily value as a u32 at date+8 (values 8, 10).
+    # The head has no valid date, so the scan anchors on the two real markers.
+    rec = _rec("040010012000000000000000" + "ea07070c0000000008000000" + "ea07070b000000000a000000")
+    h = R.parse_health_record_header(rec)
+    assert h.category == R.CAT_STRESS == 1
+    values = R.extract_dated_values(rec, 8, 0, 100)
+    assert len(values) == 2
+    assert (values[0].year, values[0].day, values[0].value) == (2026, 12, 8)
+    assert (values[1].day, values[1].value) == (11, 10)
+
+
+def test_hrv_cat7_per_day_sub_records():
+    # cat 7 HRV: same shape; value u32 at date+8 (values 79, 112).
+    rec = _rec("040010072000000000000000" + "ea07070c000000004f000000" + "ea07070b0000000070000000")
+    h = R.parse_health_record_header(rec)
+    assert h.category == R.CAT_HRV == 7
+    values = R.extract_dated_values(rec, 8, 0, 255)
+    assert [v.value for v in values] == [79, 112]
+    assert [v.day for v in values] == [12, 11]
+
+
+def test_dated_values_range_filter_rejects_false_markers():
+    # A value outside the sane range is dropped rather than injected. date+8 = 0x1388 = 5000,
+    # out of the 0..100 stress range.
+    rec = _rec("040010012000000000000000" + "ea07070c0000000088130000")
+    assert R.extract_dated_values(rec, 8, 0, 100) == []

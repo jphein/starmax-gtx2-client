@@ -46,6 +46,29 @@ def test_set_time_requires_aware_datetime():
         C.build_set_time(dt.datetime(2026, 7, 11, 0, 0, 0), seq=1)
 
 
+# ---------------------------------------------------------------- 0x05 device state (§3.3)
+def test_state_query_byte_exact():
+    # Byte-exact vs the GB coordinator's buildStateQuery (StarmaxProtocolTest) and the query the
+    # activation handshake sends: f1=1,f2=0,f3=0 -> payload 08 01 10 00 18 00.
+    assert C.build_state_query(seq=3).hex() == "c103010100051100000000080110001800"
+
+
+def test_parse_state_reply_mac_and_build_stamp():
+    # 0x05 reply: f1=1, f2=2, f3 = MAC(6) + six u16LE = 2024-07-24 19:49:39. Synthetic MAC
+    # (aa..ff); the stamp is a firmware build date, not personal data. Mirrors GB parseDeviceState.
+    payload = bytes.fromhex("080110021a12aabbccddeeffe80707001800130031002700")
+    state = C.parse_state_reply(payload)
+    assert state["mac"] == "aa:bb:cc:dd:ee:ff"
+    assert state["firmware_build_stamp"] == "2024-07-24 19:49:39"
+
+
+def test_parse_state_reply_empty_end_marker_is_null():
+    # The trailing empty 0x05 frame (f1=1, f2=2, no f3) yields both None (mirrors GB nullable state).
+    payload = pb.ProtobufWriter().varint(1, 1).varint(2, 2).to_bytes()
+    state = C.parse_state_reply(payload)
+    assert state == {"mac": None, "firmware_build_stamp": None}
+
+
 def test_find_device_on_off_match_capture():
     assert C.build_find_device(True, seq=0x0b).hex() == F.FIND_ON_SEQ0B
     assert C.build_find_device(False, seq=0x0c).hex() == F.FIND_OFF_SEQ0C

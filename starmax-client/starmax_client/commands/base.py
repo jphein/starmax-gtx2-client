@@ -13,11 +13,12 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
 from starmax_client import framing
-from starmax_client.protobuf import ProtobufWriter
+from starmax_client.protobuf import ProtobufWriter, to_dict
 
 # Wire opcodes (docs/protocol-spec.md §2)
 OP_BIND = 0x01
 OP_SET_TIME = 0x02
+OP_DEVICE_STATE = 0x05
 OP_ALARM = 0x07
 OP_HEALTH_SYNC = 0x0E
 OP_NOTIFY_DETAILED = 0x11
@@ -69,6 +70,45 @@ def build_set_time(when: _dt.datetime, seq: int = 0) -> bytes:
                 .varint(9, _tz_field(when)))      # derived tz, wrapped (§3.2 f9; G5)
     payload = ProtobufWriter().varint(1, 2).message(2, time_msg).to_bytes()
     return framing.build_command(OP_SET_TIME, payload, flag=0, seq=seq)
+
+
+# --------------------------------------------------------------------------- 0x05 device state
+def build_state_query(seq: int = 0) -> bytes:
+    """Read device state (§3.3). Request ``f1=1, f2=0, f3=0`` -> ``08 01 10 00 18 00``.
+
+    Byte-exact port of the GB coordinator's ``buildStateQuery`` and of the hardcoded query the
+    activation handshake sends (cli.py ``_ACTIVATE_QUERIES``). The reply carries the MAC + firmware
+    build stamp — decode it with :func:`parse_state_reply`. A second, empty 0x05 frame follows as
+    an end-marker.
+    """
+    payload = ProtobufWriter().varint(1, 1).varint(2, 0).varint(3, 0).to_bytes()
+    return framing.build_command(OP_DEVICE_STATE, payload, flag=0, seq=seq)
+
+
+def parse_state_reply(payload: bytes) -> dict:
+    """Parse the 0x05 device-state reply (§3.3). Byte-faithful port of GB ``parseDeviceState``.
+
+    Layout: ``f1=1, f2=2, f3 = 18 raw bytes`` = MAC(6) + six u16LE words
+    (year, month, day, hour, minute, second — the firmware build stamp). Returns
+    ``{"mac": "aa:bb:cc:dd:ee:ff", "firmware_build_stamp": "YYYY-MM-DD HH:MM:SS"}``. The trailing
+    empty 0x05 end-marker (``f1=1, f2=2`` with no f3, or f3 < 18 bytes) yields both ``None`` so a
+    caller can tell the state frame from the end-marker (mirrors GB's nullable ``DeviceState``).
+
+    NOTE: the six-word split (yr/mo/dy/hh/mm/ss) is the GB reading; the exact field boundaries are
+    marked UNRESOLVED in protocol-spec §3.3 but the whole 12-byte block is a firmware build stamp,
+    not personal data.
+    """
+    f3 = to_dict(payload).get(3)
+    if not isinstance(f3, (bytes, bytearray)) or len(f3) < 18:
+        return {"mac": None, "firmware_build_stamp": None}
+    mac = ":".join(f"{b:02x}" for b in f3[:6])
+
+    def _word(o: int) -> int:
+        return f3[o] | (f3[o + 1] << 8)
+
+    stamp = (f"{_word(6):04d}-{_word(8):02d}-{_word(10):02d} "
+             f"{_word(12):02d}:{_word(14):02d}:{_word(16):02d}")
+    return {"mac": mac, "firmware_build_stamp": stamp}
 
 
 # --------------------------------------------------------------------------- 0x18 find-device

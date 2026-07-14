@@ -39,6 +39,22 @@ def test_switch_write_byte_exact():
     assert health.build_health_switch_write(seq=0x09).hex() == SWITCH_WRITE_SEQ09
 
 
+def test_switch_write_enable_matches_gb_and_activation_handshake():
+    # GB's buildHealthSwitchWrite defaults SWITCH_ON=1 (enable); the client reproduces that ENABLE
+    # write when value=1 is passed. The payload must be byte-identical to the hardcoded enable write
+    # in cli.py's activation handshake (_ACTIVATE_FINALIZE) — proving the enable behaviour is ported.
+    frame = health.build_health_switch_write([0, 1, 2, 3, 4, 5, 7], value=1)
+    fr = framing.parse_frame(frame, direction=framing.DIR_APP_TO_WATCH)
+    ACTIVATION_ENABLE_PAYLOAD = (
+        "0802120408001001120408011001120408021001120408031001"
+        "120408041001120408051001120408071001")
+    assert fr.payload.hex() == ACTIVATION_ENABLE_PAYLOAD
+    # Each per-category entry sets f2 (on) = 1, mirroring GB's SWITCH_ON.
+    from starmax_client import protobuf as pb
+    entries = [pb.to_dict(v) for f, w, v in pb.parse(fr.payload) if f == 2]
+    assert entries == [{1: c, 2: 1} for c in (0, 1, 2, 3, 4, 5, 7)]
+
+
 def test_history_sync_byte_exact():
     assert health.build_history_sync(0, seq=0x0a).hex() == HIST_CAT0_SEQ0A
     assert health.build_history_sync(5, seq=0x12).hex() == HIST_CAT5_SEQ12

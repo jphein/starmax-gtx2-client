@@ -22,12 +22,17 @@ from typing import List, Optional
 # (AUTHORITATIVE — sleep is cat 3, cat 5 is activity/steps; see base.py). Re-exported here so
 # `records.CAT_*` keeps working, now with the CORRECT values.
 from starmax_client.commands.base import (  # noqa: E402,F401
-    CAT_ACTIVITY_HR as CAT_DAILY_ACTIVITY, CAT_SPO2, CAT_SLEEP, CAT_ACTIVITY, CAT_WORKOUT)
+    CAT_ACTIVITY_HR as CAT_DAILY_ACTIVITY, CAT_STRESS, CAT_SPO2, CAT_SLEEP, CAT_ACTIVITY,
+    CAT_WORKOUT, CAT_HRV)
 
-_FLAG_SHAPE_A = 0x02   # category 0
+_FLAG_SHAPE_A = 0x02   # category 0 summary
 _FLAG_SHAPE_B = 0x04   # categories 1,2,5,7 (0x05 = a fuller record variant)
 _MARKER_STATUS = 0x08
 _MARKER_CATEGORY = 0x10
+# Category-0 records carry a `20` head marker at offset 2 (no `10 <cat>`); the summary uses flag
+# 0x02, the intraday-HR DETAIL uses flag 0x03. Detecting on the marker (not just flag 0x02) is what
+# stops the DETAIL record from being mis-tagged category None (GB fix: "-1 mis-tag", issue #21).
+_MARKER_ACTIVITY_HEAD = 0x20
 
 # Date validity window — matches the GB coordinator (StarmaxHealthRecord.parse).
 _YEAR_MIN, _YEAR_MAX = 2000, 2100
@@ -86,15 +91,19 @@ def parse_health_record_header(payload: bytes) -> HealthRecordHeader:
         return HealthRecordHeader(False, None, None, None, None, None, 0)
 
     flag = payload[0]
-    present = flag in (_FLAG_SHAPE_A, _FLAG_SHAPE_B, 0x05)
+    # flag 0x03 = the cat-0 intraday-HR DETAIL record (GB fix); 0x05 = a fuller shape-B variant.
+    present = flag in (_FLAG_SHAPE_A, 0x03, _FLAG_SHAPE_B, 0x05)
     shape_a = flag == _FLAG_SHAPE_A
     marker = payload[2] if len(payload) > 2 else -1
     is_status = marker == _MARKER_STATUS
 
-    # Category: shape A is always cat 0; shape B echoes it as `10 <cat>`; status shape B is
-    # `04 00 08 01 10 <cat>`.
+    # Category: shape A is always cat 0; the flag-0x03 DETAIL record carries a `20` head marker and
+    # is ALSO cat 0 (mirrors GB — without this it was mis-tagged category None); shape B echoes the
+    # category as `10 <cat>`; status shape B is `04 00 08 01 10 <cat>`.
     if shape_a:
         category: Optional[int] = CAT_DAILY_ACTIVITY
+    elif marker == _MARKER_ACTIVITY_HEAD:
+        category = CAT_DAILY_ACTIVITY
     elif marker == _MARKER_CATEGORY and len(payload) > 3:
         category = payload[3]
     elif is_status and len(payload) > 5 and payload[4] == _MARKER_CATEGORY:
@@ -163,6 +172,52 @@ def extract_heart_rates(data: bytes, min_bpm: int = 30, max_bpm: int = 220) -> L
     return [b for b in data[tail_start:] if min_bpm <= b <= max_bpm]
 
 
+@dataclass
+class DailyHrSample:
+    """One intraday HR reading with its slot position within the day's fixed-cadence array."""
+    slot_index: int
+    bpm: int
+
+
+@dataclass
+class DailyHrCurve:
+    """Intraday HR array from a cat-0 DETAIL record: total slot count + the non-empty samples."""
+    total_slots: int
+    samples: List[DailyHrSample]
+
+
+def extract_daily_heart_rates(data: bytes, min_bpm: int = 30,
+                              max_bpm: int = 220) -> Optional[DailyHrCurve]:
+    """Decode the intraday HR array from a category-0 DETAIL record (the flag-0x03 variant), or
+    None if there is no array. Byte-faithful port of GB ``extractDailyHeartRates``.
+
+    Layout (confirmed on a live capture): after a ``02 00 <u32 nsamp>`` sub-header the record is a
+    fixed array of 2-byte slots ``[marker:u8][bpm:u8]``; an empty (unlogged) slot is ``ff 00``
+    (marker 0xff). The **second** byte is the bpm (first byte varies wildly and is NOT HR). We
+    return one sample per non-empty, physiological slot, tagged with its slot index.
+
+    SPARSE output is EXPECTED — the watch logs HR infrequently (most slots are ``ff 00``).
+    PROVISIONAL: the per-slot cadence is assumed uniform across the day (timing placeholder); the
+    bpm VALUES are confirmed. The summary (flag-0x02) cat-0 record has an empty array and yields
+    None. Caller ensures ``data`` is a cat-0 record's data region (see :func:`extract_heart_rates`).
+    """
+    hdr = _index_of_subheader(data)
+    if hdr < 0 or hdr + 6 > len(data):
+        return None
+    start = hdr + 6
+    total_slots = (len(data) - start) // 2
+    if total_slots <= 0:
+        return None
+    samples: List[DailyHrSample] = []
+    for i in range(total_slots):
+        o = start + i * 2
+        marker = data[o]
+        bpm = data[o + 1]
+        if marker != 0xFF and min_bpm <= bpm <= max_bpm:
+            samples.append(DailyHrSample(i, bpm))
+    return DailyHrCurve(total_slots, samples)
+
+
 def extract_spo2(data: bytes, min_pct: int = 70, max_pct: int = 100) -> List[int]:
     """G2: best-effort SpO2 from a category-2 record's data region (spec §6.3, cat 2 RESOLVED).
 
@@ -204,6 +259,47 @@ def extract_sleep_samples(data: bytes) -> List[int]:
         return []
     end = min(start + nsamp, len(data))
     return list(data[start:end])
+
+
+@dataclass
+class DatedValue:
+    """One dated summary value from a per-day sub-record (stress cat 1, HRV cat 7)."""
+    year: int
+    month: int
+    day: int
+    value: int
+
+
+def extract_dated_values(payload: bytes, value_delta: int, min_value: int,
+                         max_value: int) -> List[DatedValue]:
+    """Decode one summary value per dated sub-record — used by stress (cat 1) and HRV (cat 7),
+    which pack several sub-records, one per day. Byte-faithful port of GB ``extractDatedValues``.
+
+    Each sub-record is ``year:u16 month:u8 day:u8 <packed time> value:u32``, with the value
+    ``value_delta`` bytes past the date marker (8 for both stress and HRV, confirmed on the
+    2026-07-12 capture). We scan the WHOLE record for EVERY date marker and read the value, keeping
+    only those in ``min_value..max_value`` so a stray byte-run that looks like a date can't inject
+    garbage. Operates on the full record ``payload`` (GB's ``raw``), not just the data region.
+
+    SINGLE-CAPTURE CAVEAT (mirrors GB): the field offset is confirmed, but the value scaling/units
+    are not (stress assumed 0-100 score; HRV assumed ms) — callers must flag this, not treat as
+    exact.
+    """
+    out: List[DatedValue] = []
+    o = 0
+    n = len(payload)
+    while o <= n - 4:
+        year, month, day = _read_date(payload, o)
+        if _valid_date(year, month, day):
+            vo = o + value_delta
+            if vo + 4 <= n:
+                v = _u32le(payload, vo)
+                if min_value <= v <= max_value:
+                    out.append(DatedValue(year, month, day, v))
+            o += 4  # past this date marker; the next sub-record's marker is further on
+        else:
+            o += 1
+    return out
 
 
 @dataclass
