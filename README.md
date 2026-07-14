@@ -1,6 +1,6 @@
 # Starmax GTX2 — clean-room BLE client & Gadgetbridge coordinator
 
-![tests](https://img.shields.io/badge/tests-406%20passing-brightgreen)
+![tests](https://img.shields.io/badge/tests-414%20passing-brightgreen)
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![transport](https://img.shields.io/badge/BLE-custom%200x0FF0%20GATT-informational)
 ![vendor app](https://img.shields.io/badge/vendor%20app-not%20required-success)
@@ -153,7 +153,7 @@ The findings feed two independent deliverables:
 
 | Lane | Where | Status |
 |---|---|---|
-| **Standalone Python client** | this repo, [`starmax-client/`](starmax-client/) — `pipx install .` → `starmax` | shipped · **406 tests** · 40 module commands across 6 groups + 8 core verbs |
+| **Standalone Python client** | this repo, [`starmax-client/`](starmax-client/) — `pipx install .` → `starmax` | shipped · **414 tests** · 40 module commands across 6 groups + 8 core verbs |
 | **Gadgetbridge coordinator** | the `Gadgetbridge/` clone, branch `feat/starmax-gtx2` → **Codeberg** | clean-room · **hardware-verified on phone** · held local (upstream push JP-gated) |
 
 The client may use any source; the **Gadgetbridge lane is strict clean-room** (captures + observed
@@ -223,7 +223,7 @@ site/                         live local pages — index.html (status+control da
 docs/                         protocol / health / hardware / GB / firmware docs (+ img/)
 starmax-client/               the standalone `starmax` Python client (pipx-installable)
   starmax_client/             transport-independent codec + auto-discovered command modules
-  tests/                      406 offline tests (no BLE, real captured frames)
+  tests/                      414 offline tests (no BLE, real captured frames)
 scripts/                      capture helpers (non-root btsnoop pull, dial/OTA (un)pack)
 gtx2-gadgetbridge-brief.md    original task briefing
 Gadgetbridge/  (gitignored)   the GB coordinator clone (branch feat/starmax-gtx2)
