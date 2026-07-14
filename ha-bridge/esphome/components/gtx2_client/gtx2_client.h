@@ -1,0 +1,129 @@
+// GTX2 ESPHome node — the "super-iTag" client (docs/cfw-crown-ha.md).
+//
+// A ble_client child node that speaks OUR custom 0x0FF0 / C1 protocol (bind + framing + CRC via
+// gtx2_protocol.*), so an ESP32-C3 becomes a room-aware GTX2 gateway exactly like JP's iTag nodes:
+// the node holding the GATT link IS the room. It:
+//   * binds, discovers the 0x0FF0 write/notify chars, subscribes to notifies;
+//   * fires `esphome.gtx2_input {input, detail, node}` for the LE inputs (music / find-phone) so
+//     HA automations bind them to lights/scenes (itag_lights.yaml pattern);
+//   * polls health (activity/HR/SpO2) + device state → sensors;
+//   * exposes SAFE commands (find/buzz, set-time, weather, alarm, dial-list/switch) as methods
+//     callable from YAML lambdas. DANGER-tier ops (flash/dnd/music/camera/call) are NOT here.
+#pragma once
+#ifdef USE_ESP32
+
+#include <esp_gattc_api.h>
+
+#include <string>
+
+#include "esphome/components/api/custom_api_device.h"
+#include "esphome/components/ble_client/ble_client.h"
+#include "esphome/core/component.h"
+
+#include "gtx2_protocol.h"
+
+#ifdef USE_SENSOR
+#include "esphome/components/sensor/sensor.h"
+#endif
+#ifdef USE_BINARY_SENSOR
+#include "esphome/components/binary_sensor/binary_sensor.h"
+#endif
+#ifdef USE_TEXT_SENSOR
+#include "esphome/components/text_sensor/text_sensor.h"
+#endif
+#ifdef USE_TIME
+#include "esphome/components/time/real_time_clock.h"
+#endif
+
+namespace esphome {
+namespace gtx2_client {
+
+namespace espbt = esphome::esp32_ble_tracker;
+
+class GTX2Client : public Component,
+                   public ble_client::BLEClientNode,
+                   public api::CustomAPIDevice {
+ public:
+  void setup() override;
+  void dump_config() override;
+  float get_setup_priority() const override { return setup_priority::AFTER_BLUETOOTH; }
+  void gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
+                           esp_ble_gattc_cb_param_t *param) override;
+
+  // --- config setters (from codegen) ---
+  void set_node_name(const std::string &n) { this->node_name_ = n; }
+  void set_event_name(const std::string &e) { this->event_name_ = e; }
+  void set_health_interval(uint32_t ms) { this->health_interval_ = ms; }
+#ifdef USE_TIME
+  void set_time_source(time::RealTimeClock *t) { this->time_ = t; }
+#endif
+#ifdef USE_SENSOR
+  void set_heart_rate_sensor(sensor::Sensor *s) { this->hr_ = s; }
+  void set_spo2_sensor(sensor::Sensor *s) { this->spo2_ = s; }
+  void set_steps_sensor(sensor::Sensor *s) { this->steps_ = s; }
+  void set_distance_sensor(sensor::Sensor *s) { this->distance_ = s; }
+  void set_calories_sensor(sensor::Sensor *s) { this->calories_ = s; }
+#endif
+#ifdef USE_BINARY_SENSOR
+  void set_connected_sensor(binary_sensor::BinarySensor *s) { this->connected_bs_ = s; }
+#endif
+#ifdef USE_TEXT_SENSOR
+  void set_firmware_sensor(text_sensor::TextSensor *s) { this->firmware_ts_ = s; }
+  void set_active_face_sensor(text_sensor::TextSensor *s) { this->active_face_ts_ = s; }
+#endif
+
+  // --- SAFE commands (call from YAML lambdas: id(gtx2)->find(true); …) ---
+  void find(bool on);                             // 0x18 buzz/find
+  void set_time_now();                            // 0x02 sync clock from the time source
+  void request_health();                          // 0x0e read (activity/HR/SpO2)
+  void request_state();                           // 0x05 + 0x16 (firmware / active face)
+  void switch_dial(uint32_t dial_id);             // 0x16 [inferred] switch active face
+  void push_weather(int temp_current, int temp_max, int temp_min, int condition,
+                    const std::string &city);     // 0x04 enable + 0x12 weather
+  void set_alarm(int index, int hour, int minute, bool enabled);  // 0x07
+  bool is_connected() const { return this->connected_; }
+
+ protected:
+  void send_frame_(const gtx2_proto::Bytes &frame);
+  void handle_frame_(const gtx2_proto::Frame &f);
+  void poll_tick_();
+  uint8_t next_seq_() {
+    this->seq_ = (this->seq_ >= 0xFF) ? 1 : this->seq_ + 1;
+    return this->seq_;
+  }
+  const char *node_() const;
+
+  std::string node_name_;
+  std::string event_name_{"esphome.gtx2_input"};
+  uint32_t health_interval_{300000};
+  uint16_t write_handle_{0};
+  uint16_t notify_handle_{0};
+  uint16_t mtu_payload_{20};
+  uint8_t seq_{0};
+  bool connected_{false};
+  int pending_cat_{-1};      // category of the in-flight 0x0e read (dispatch the reply)
+  int poll_index_{0};        // round-robin over the polled categories
+  gtx2_proto::Reassembler reasm_{gtx2_proto::DIR_W2A};
+  gtx2_proto::NotifyDedup dedup_;
+#ifdef USE_TIME
+  time::RealTimeClock *time_{nullptr};
+#endif
+#ifdef USE_SENSOR
+  sensor::Sensor *hr_{nullptr};
+  sensor::Sensor *spo2_{nullptr};
+  sensor::Sensor *steps_{nullptr};
+  sensor::Sensor *distance_{nullptr};
+  sensor::Sensor *calories_{nullptr};
+#endif
+#ifdef USE_BINARY_SENSOR
+  binary_sensor::BinarySensor *connected_bs_{nullptr};
+#endif
+#ifdef USE_TEXT_SENSOR
+  text_sensor::TextSensor *firmware_ts_{nullptr};
+  text_sensor::TextSensor *active_face_ts_{nullptr};
+#endif
+};
+
+}  // namespace gtx2_client
+}  // namespace esphome
+#endif  // USE_ESP32

@@ -1,0 +1,315 @@
+#include "gtx2_client.h"
+#ifdef USE_ESP32
+
+#include <string>
+
+#include "esphome/core/application.h"
+#include "esphome/core/log.h"
+
+namespace esphome {
+namespace gtx2_client {
+
+static const char *const TAG = "gtx2_client";
+
+// Health categories we poll (commands/base.py syncType enum).
+static constexpr uint8_t CAT_ACTIVITY_HR = 0;  // intraday HR
+static constexpr uint8_t CAT_SPO2 = 2;
+static constexpr uint8_t CAT_ACTIVITY = 5;  // steps / distance / calories
+static const uint8_t POLL_CATS[] = {CAT_ACTIVITY, CAT_ACTIVITY_HR, CAT_SPO2};
+static constexpr int POLL_CATS_N = 3;
+
+void GTX2Client::setup() {
+  if (this->node_name_.empty())
+    this->node_name_ = App.get_name();
+  if (this->health_interval_ > 0) {
+    this->set_interval("gtx2_poll", this->health_interval_, [this]() { this->poll_tick_(); });
+  }
+}
+
+const char *GTX2Client::node_() const { return this->node_name_.c_str(); }
+
+void GTX2Client::dump_config() {
+  ESP_LOGCONFIG(TAG, "GTX2 client:");
+  ESP_LOGCONFIG(TAG, "  node: %s", this->node_name_.c_str());
+  ESP_LOGCONFIG(TAG, "  event: %s", this->event_name_.c_str());
+  ESP_LOGCONFIG(TAG, "  health poll: %ums", this->health_interval_);
+}
+
+// =============================================================================
+// BLE plumbing.
+// =============================================================================
+void GTX2Client::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
+                                     esp_ble_gattc_cb_param_t *param) {
+  switch (event) {
+    case ESP_GATTC_DISCONNECT_EVT: {
+      this->connected_ = false;
+      this->write_handle_ = 0;
+      this->notify_handle_ = 0;
+      this->mtu_payload_ = 20;
+      this->pending_cat_ = -1;
+      this->reasm_.reset();
+      this->dedup_.reset();
+#ifdef USE_BINARY_SENSOR
+      if (this->connected_bs_ != nullptr)
+        this->connected_bs_->publish_state(false);
+#endif
+      ESP_LOGI(TAG, "[%s] disconnected", this->node_());
+      break;
+    }
+    case ESP_GATTC_CFG_MTU_EVT: {
+      uint16_t mtu = param->cfg_mtu.mtu;
+      this->mtu_payload_ = mtu > 23 ? static_cast<uint16_t>(mtu - 3) : 20;
+      ESP_LOGD(TAG, "[%s] MTU=%u (payload=%u)", this->node_(), mtu, this->mtu_payload_);
+      break;
+    }
+    case ESP_GATTC_SEARCH_CMPL_EVT: {
+      auto *wr = this->parent()->get_characteristic(espbt::ESPBTUUID::from_uint16(gtx2_proto::SVC_UUID16),
+                                                    espbt::ESPBTUUID::from_uint16(
+                                                        gtx2_proto::CHR_WRITE_UUID16));
+      auto *nt = this->parent()->get_characteristic(espbt::ESPBTUUID::from_uint16(gtx2_proto::SVC_UUID16),
+                                                    espbt::ESPBTUUID::from_uint16(
+                                                        gtx2_proto::CHR_NOTIFY_UUID16));
+      if (wr == nullptr || nt == nullptr) {
+        ESP_LOGW(TAG, "[%s] 0x0FF0 write/notify char not found — not a GTX2?", this->node_());
+        break;
+      }
+      this->write_handle_ = wr->handle;
+      this->notify_handle_ = nt->handle;
+      auto status = esp_ble_gattc_register_for_notify(this->parent()->get_gattc_if(),
+                                                      this->parent()->get_remote_bda(), nt->handle);
+      if (status)
+        ESP_LOGW(TAG, "[%s] register_for_notify failed: %d", this->node_(), status);
+      break;
+    }
+    case ESP_GATTC_REG_FOR_NOTIFY_EVT: {
+      if (param->reg_for_notify.handle != this->notify_handle_)
+        break;
+      if (param->reg_for_notify.status != ESP_GATT_OK) {
+        ESP_LOGW(TAG, "[%s] notify registration failed: %d", this->node_(),
+                 param->reg_for_notify.status);
+        break;
+      }
+      // Notifies are live. The node no longer needs the parent's service tree.
+      this->node_state = espbt::ClientState::ESTABLISHED;
+      this->connected_ = true;
+      this->reasm_.reset();
+      this->dedup_.reset();
+      ESP_LOGI(TAG, "[%s] connected + bound (wr=0x%x nt=0x%x)", this->node_(), this->write_handle_,
+               this->notify_handle_);
+#ifdef USE_BINARY_SENSOR
+      if (this->connected_bs_ != nullptr)
+        this->connected_bs_->publish_state(true);
+#endif
+      // accountless bind (0x01), then read device state + active face.
+      this->send_frame_(gtx2_proto::build_bind(this->next_seq_()));
+      this->request_state();
+      break;
+    }
+    case ESP_GATTC_NOTIFY_EVT: {
+      if (param->notify.handle != this->notify_handle_ || param->notify.value_len == 0)
+        break;
+      // Watch double-sends every PDU; dedup, then reassemble into whole C1 frames.
+      if (!this->dedup_.accept(param->notify.value, param->notify.value_len))
+        break;
+      std::vector<gtx2_proto::Frame> frames;
+      this->reasm_.feed(param->notify.value, param->notify.value_len, frames);
+      for (auto &f : frames)
+        this->handle_frame_(f);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+void GTX2Client::send_frame_(const gtx2_proto::Bytes &frame) {
+  if (!this->connected_ || this->write_handle_ == 0) {
+    ESP_LOGW(TAG, "[%s] send while not connected — dropped", this->node_());
+    return;
+  }
+  for (auto &pdu : gtx2_proto::frame_to_pdus(frame, this->mtu_payload_)) {
+    esp_ble_gattc_write_char(this->parent()->get_gattc_if(), this->parent()->get_conn_id(),
+                             this->write_handle_, static_cast<uint16_t>(pdu.size()),
+                             const_cast<uint8_t *>(pdu.data()), ESP_GATT_WRITE_TYPE_NO_RSP,
+                             ESP_GATT_AUTH_REQ_NONE);
+  }
+}
+
+// =============================================================================
+// Inbound routing.
+// =============================================================================
+void GTX2Client::handle_frame_(const gtx2_proto::Frame &f) {
+  if (f.has_crc && !f.crc_ok) {
+    ESP_LOGW(TAG, "[%s] dropping frame op=0x%02x with bad CRC", this->node_(), f.opcode);
+    return;
+  }
+  switch (f.opcode) {
+    case gtx2_proto::OP_CONTROL_INPUT: {  // 0x10 — music / find-phone LE input (opcode-resolution.md)
+      gtx2_proto::InputEvent ev = gtx2_proto::decode_input(f.opcode, f.payload.data(), f.payload.size());
+      if (!ev.ok)
+        break;
+      ESP_LOGI(TAG, "[%s] input: %s (detail=%d)", this->node_(), ev.name.c_str(), ev.detail);
+      this->fire_homeassistant_event(this->event_name_,
+                                     {{"input", ev.name},
+                                      {"detail", std::to_string(ev.detail)},
+                                      {"node", this->node_name_}});
+      break;
+    }
+    case gtx2_proto::OP_HEALTH_SYNC: {  // 0x0e — binary health record; dispatch by the pending category
+      const uint8_t *d = f.payload.data();
+      size_t n = f.payload.size();
+      int cat = this->pending_cat_;
+      this->pending_cat_ = -1;
+      if (cat == CAT_ACTIVITY) {
+        gtx2_proto::ActivityData a = gtx2_proto::decode_activity(d, n);
+        if (a.ok) {
+          ESP_LOGD(TAG, "[%s] activity steps=%u dist=%um cal=%u", this->node_(), a.steps,
+                   a.distance_m, a.calories);
+#ifdef USE_SENSOR
+          if (this->steps_ != nullptr)
+            this->steps_->publish_state(a.steps);
+          if (this->distance_ != nullptr)
+            this->distance_->publish_state(a.distance_m);
+          if (this->calories_ != nullptr)
+            this->calories_->publish_state(a.calories);
+#endif
+        }
+      } else if (cat == CAT_ACTIVITY_HR) {
+        int hr = gtx2_proto::decode_latest_hr(d, n);
+#ifdef USE_SENSOR
+        if (hr >= 0 && this->hr_ != nullptr)
+          this->hr_->publish_state(hr);
+#endif
+      } else if (cat == CAT_SPO2) {
+        int spo2 = gtx2_proto::decode_latest_spo2(d, n);
+#ifdef USE_SENSOR
+        if (spo2 >= 0 && this->spo2_ != nullptr)
+          this->spo2_->publish_state(spo2);
+#endif
+      }
+      break;
+    }
+    case gtx2_proto::OP_DEVICE_STATE: {  // 0x05 — firmware build stamp (MAC dropped in the parser)
+#ifdef USE_TEXT_SENSOR
+      std::string fw = gtx2_proto::parse_firmware_stamp(f.payload.data(), f.payload.size());
+      if (!fw.empty() && this->firmware_ts_ != nullptr)
+        this->firmware_ts_->publish_state(fw);
+#endif
+      break;
+    }
+    case gtx2_proto::OP_DIAL_LIST: {  // 0x16 — active face
+#ifdef USE_TEXT_SENSOR
+      std::string face = gtx2_proto::parse_active_dial(f.payload.data(), f.payload.size());
+      if (!face.empty() && this->active_face_ts_ != nullptr)
+        this->active_face_ts_->publish_state(face);
+#endif
+      break;
+    }
+    default:
+      ESP_LOGV(TAG, "[%s] unhandled frame op=0x%02x len=%u", this->node_(), f.opcode,
+               (unsigned) f.payload.size());
+      break;
+  }
+}
+
+void GTX2Client::poll_tick_() {
+  if (!this->connected_)
+    return;
+  uint8_t cat = POLL_CATS[this->poll_index_ % POLL_CATS_N];
+  this->poll_index_++;
+  this->pending_cat_ = cat;
+  this->send_frame_(gtx2_proto::build_health_sync(cat, 0, 0, this->next_seq_()));
+}
+
+// =============================================================================
+// SAFE command surface (callable from YAML lambdas).
+// =============================================================================
+void GTX2Client::find(bool on) {
+  ESP_LOGI(TAG, "[%s] find/buzz %s", this->node_(), on ? "start" : "stop");
+  this->send_frame_(gtx2_proto::build_find_device(on, this->next_seq_()));
+}
+
+void GTX2Client::request_health() { this->poll_tick_(); }
+
+void GTX2Client::request_state() {
+  this->send_frame_(gtx2_proto::build_state_query(this->next_seq_()));
+  this->send_frame_(gtx2_proto::build_dial_list_request(this->next_seq_()));
+}
+
+void GTX2Client::switch_dial(uint32_t dial_id) {
+  ESP_LOGI(TAG, "[%s] switch dial -> %u", this->node_(), dial_id);
+  this->send_frame_(gtx2_proto::build_dial_switch(dial_id, 0, 0, this->next_seq_()));
+}
+
+void GTX2Client::set_alarm(int index, int hour, int minute, bool enabled) {
+  this->send_frame_(gtx2_proto::build_alarm_set(index, hour, minute, enabled, this->next_seq_()));
+}
+
+#ifdef USE_TIME
+// Days since the Unix epoch for a civil date (Howard Hinnant's algorithm) — lets us derive the
+// UTC offset (set-time f9) from the local broken-down time + the UTC timestamp, host-independent.
+static int64_t days_from_civil(int y, unsigned m, unsigned d) {
+  y -= m <= 2;
+  const int64_t era = (y >= 0 ? y : y - 399) / 400;
+  const unsigned yoe = static_cast<unsigned>(y - era * 400);
+  const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + static_cast<int>(doe) - 719468;
+}
+#endif
+
+void GTX2Client::set_time_now() {
+#ifdef USE_TIME
+  if (this->time_ == nullptr) {
+    ESP_LOGW(TAG, "[%s] set-time: no time source configured", this->node_());
+    return;
+  }
+  ESPTime t = this->time_->now();
+  if (!t.is_valid()) {
+    ESP_LOGW(TAG, "[%s] set-time: time not yet valid", this->node_());
+    return;
+  }
+  int weekday_mon0 = (t.day_of_week + 5) % 7;  // ESPTime: 1=Sun..7=Sat -> Python Monday=0
+  int64_t local_as_utc = days_from_civil(t.year, t.month, t.day_of_month) * 86400LL +
+                         t.hour * 3600 + t.minute * 60 + t.second;
+  int offset_min = static_cast<int>((local_as_utc - static_cast<int64_t>(t.timestamp)) / 60);
+  this->send_frame_(gtx2_proto::build_set_time(t.year, t.month, t.day_of_month, t.hour, t.minute,
+                                         t.second, weekday_mon0,
+                                         static_cast<uint64_t>(t.timestamp),
+                                         gtx2_proto::tz_field(offset_min), this->next_seq_()));
+  ESP_LOGI(TAG, "[%s] set-time synced", this->node_());
+#else
+  ESP_LOGW(TAG, "[%s] set-time: build without `time:` — unavailable", this->node_());
+#endif
+}
+
+void GTX2Client::push_weather(int temp_current, int temp_max, int temp_min, int condition,
+                              const std::string &city) {
+  gtx2_proto::WeatherParams w{};
+  w.month = w.day = w.hour = w.minute = 0;
+#ifdef USE_TIME
+  if (this->time_ != nullptr) {
+    ESPTime t = this->time_->now();
+    if (t.is_valid()) {
+      w.month = t.month;
+      w.day = t.day_of_month;
+      w.hour = t.hour;
+      w.minute = t.minute;
+    }
+  }
+#endif
+  w.condition = condition;
+  w.temp_current = temp_current;
+  w.temp_max = temp_max;
+  w.temp_min = temp_min;
+  w.city = city;
+  w.pressure_cpa = 101325;  // 1013.25 hPa default (matches the bridge)
+  this->send_frame_(gtx2_proto::build_feature_bitmap(this->next_seq_()));  // 0x04 display-enable gate
+  this->send_frame_(gtx2_proto::build_weather(w, this->next_seq_()));      // 0x12
+  ESP_LOGI(TAG, "[%s] weather push: %s %dC (hi %d lo %d cond %d)", this->node_(), city.c_str(),
+           temp_current, temp_max, temp_min, condition);
+}
+
+}  // namespace gtx2_client
+}  // namespace esphome
+#endif  // USE_ESP32

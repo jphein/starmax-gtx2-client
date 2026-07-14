@@ -1,0 +1,199 @@
+// GTX2 0x0FF0 / C1 protocol — a dependency-free C++ port of the verified starmax_client library.
+//
+// This is the protocol TRUTH ported to C++ so an ESP32-C3 ESPHome node can speak it directly:
+//   * framing.py         -> build_command / frame_to_pdus / parse_frame / Reassembler
+//   * crc.py             -> crc16_ccitt_false        (byte-identical; also proven in crown_ble.c)
+//   * commands/base.py   -> build_bind/find/set_time/weather/alarm/state/health builders
+//   * commands/files.py  -> dial-list request + dial-switch + dial-list-reply active-face parse
+//   * records.py         -> activity (steps/dist/cal) + latest HR/SpO2 record decode
+//   * docs/opcode-resolution.md -> decode_input (music/find-phone LE inputs on op 0x10)
+//
+// Every builder is asserted BYTE-IDENTICAL to the Python reference by test/test_gtx2_protocol.cpp
+// (golden vectors from test/gen_golden.py). NOTHING here depends on ESPHome, Arduino or ESP-IDF —
+// it compiles for the host (g++) and on-device unchanged. The ESPHome glue lives in gtx2_client.*.
+//
+// Clean-room lane: STANDALONE (Track B) — may use the APK schema; must not inform the GB PR.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace gtx2_proto {
+
+using Bytes = std::vector<uint8_t>;
+
+// ---- C1 envelope constants (framing.py) ----
+static constexpr uint8_t SOF = 0xC1;           // start-of-frame
+static constexpr uint8_t CONT = 0xC3;          // last continuation fragment
+static constexpr uint8_t MIDDLE = 0xC2;        // middle continuation fragment
+static constexpr uint8_t DIR_A2W = 0x01;       // app -> watch (command)
+static constexpr uint8_t DIR_W2A = 0x00;       // watch -> app (reply / push)
+static constexpr uint8_t PROTO_VER = 0x01;
+static constexpr uint8_t SEQ_HIGH_BIT = 0x80;
+static constexpr size_t HEADER_LEN = 11;
+
+// ---- wire opcodes (commands/base.py, commands/files.py, opcode-resolution.md) ----
+static constexpr uint8_t OP_BIND = 0x01;
+static constexpr uint8_t OP_SET_TIME = 0x02;
+static constexpr uint8_t OP_FEATURE_BITMAP = 0x04;
+static constexpr uint8_t OP_DEVICE_STATE = 0x05;
+static constexpr uint8_t OP_ALARM = 0x07;
+static constexpr uint8_t OP_HEALTH_SYNC = 0x0E;
+static constexpr uint8_t OP_CONTROL_INPUT = 0x10;   // watch->app music/find-phone push (LE input)
+static constexpr uint8_t OP_WEATHER = 0x12;
+static constexpr uint8_t OP_DIAL_LIST = 0x16;       // list request/reply; also the (inferred) set op
+static constexpr uint8_t OP_FIND_DEVICE = 0x18;
+static constexpr uint8_t OP_CROWN = 0xA1;           // custom-fw crown stream (cfw-crown-protocol.md)
+
+// ---- GATT (transport.py) ----
+// Service 0x0FF0 (NOT Nordic UART). Write char 0x0001 (WWR), notify char 0x0002.
+static constexpr uint16_t SVC_UUID16 = 0x0FF0;
+static constexpr uint16_t CHR_WRITE_UUID16 = 0x0001;
+static constexpr uint16_t CHR_NOTIFY_UUID16 = 0x0002;
+
+// =============================================================================
+// CRC-16/CCITT-FALSE (crc.py): poly 0x1021, init 0xFFFF, no reflect, no xorout.
+// =============================================================================
+uint16_t crc16_ccitt_false(const uint8_t *data, size_t len);
+
+// =============================================================================
+// Minimal protobuf writer (protobuf.py ProtobufWriter): fields serialised in insertion order.
+// =============================================================================
+class PbWriter {
+ public:
+  PbWriter &varint(uint32_t field, uint64_t value);
+  PbWriter &boolean(uint32_t field, bool value) { return varint(field, value ? 1 : 0); }
+  PbWriter &bytes(uint32_t field, const uint8_t *data, size_t len);
+  PbWriter &str(uint32_t field, const std::string &s);
+  PbWriter &message(uint32_t field, const Bytes &sub) { return bytes(field, sub.data(), sub.size()); }
+  const Bytes &data() const { return buf_; }
+  Bytes take() { return std::move(buf_); }
+
+ private:
+  void tag(uint32_t field, uint32_t wire);
+  Bytes buf_;
+};
+
+void encode_varint(Bytes &out, uint64_t value);
+
+// =============================================================================
+// Minimal protobuf reader — enough to pull one scalar/len-delimited field by number.
+// =============================================================================
+class PbReader {
+ public:
+  PbReader(const uint8_t *data, size_t len) : data_(data), len_(len) {}
+  // Returns true and fills `out` with the LAST len-delimited value for `field` (last-wins).
+  bool get_bytes(uint32_t field, const uint8_t *&out, size_t &out_len) const;
+
+ private:
+  const uint8_t *data_;
+  size_t len_;
+};
+
+// =============================================================================
+// Frame build (app->watch: LEN = whole frame, no CRC) + PDU fragmentation.
+// =============================================================================
+Bytes build_command(uint8_t opcode, const Bytes &payload, uint8_t flag, uint8_t seq);
+std::vector<Bytes> frame_to_pdus(const Bytes &frame, size_t mtu);
+
+// ---- command builders (byte-identical to commands/base.py + files.py) ----
+Bytes build_bind(uint8_t seq);
+Bytes build_find_device(bool on, uint8_t seq);
+Bytes build_feature_bitmap(uint8_t seq);
+Bytes build_state_query(uint8_t seq);
+Bytes build_alarm_get(uint8_t seq);
+Bytes build_dial_list_request(uint8_t seq);
+Bytes build_health_sync(uint8_t category, uint8_t subop, uint32_t offset, uint8_t seq);
+
+// f9 (set-time tz): total UTC offset in minutes, wrapped non-negative (base._tz_field).
+uint32_t tz_field(int total_offset_minutes);
+Bytes build_set_time(int year, int month, int day, int hour, int minute, int second,
+                     int weekday_mon0, uint64_t epoch, uint32_t tz_f9, uint8_t seq);
+
+struct WeatherParams {
+  int month, day, hour, minute;
+  int condition;         // watch condition code
+  int temp_current, temp_max, temp_min;  // Celsius
+  std::string city;      // PII-free label
+  uint32_t pressure_cpa; // hPa * 100
+};
+Bytes build_weather(const WeatherParams &w, uint8_t seq);
+
+Bytes build_alarm_set(int index, int hour, int minute, bool enabled, uint8_t seq);
+Bytes build_dial_switch(uint32_t dial_id, uint32_t color, uint32_t align, uint8_t seq);
+
+// =============================================================================
+// Frame parse + reassembly (framing.py).
+// =============================================================================
+struct Frame {
+  uint8_t opcode = 0;
+  uint8_t flag = 0;
+  uint8_t seq = 0;
+  uint8_t direction = DIR_W2A;
+  bool is_binary = false;   // 0x0e flag=1 record (no CRC)
+  bool has_crc = false;
+  bool crc_ok = false;
+  Bytes payload;
+};
+
+// Parse a fully-reassembled frame. Returns false on a malformed/short frame.
+bool parse_frame(const uint8_t *buf, size_t len, Frame &out);
+
+// Streaming reassembler: join 0xC1 + 0xC3/0xC2 fragments into whole frames (watch->app).
+class Reassembler {
+ public:
+  explicit Reassembler(uint8_t direction = DIR_W2A) : direction_(direction) {}
+  void reset();
+  // Feed one notification PDU; append any completed frames to `out`. Returns false on a
+  // protocol error (orphan continuation / bad channel byte) but keeps self-healing.
+  bool feed(const uint8_t *pdu, size_t len, std::vector<Frame> &out);
+
+ private:
+  size_t declared_total(const uint8_t *buf, size_t len) const;
+  void try_complete(bool force, std::vector<Frame> &out);
+  uint8_t direction_;
+  Bytes buf_;
+  bool open_ = false;
+  size_t declared_ = 0;
+};
+
+// The watch delivers every notification twice (see transport._NotifyDedup). Skip-toggle dedup
+// that preserves genuine byte-identical fragments (empty 'ff 00' runs).
+class NotifyDedup {
+ public:
+  void reset() { has_last_ = false; armed_ = false; last_.clear(); }
+  bool accept(const uint8_t *pdu, size_t len);  // true = keep, false = drop the doubled copy
+
+ private:
+  Bytes last_;
+  bool has_last_ = false;
+  bool armed_ = false;
+};
+
+// =============================================================================
+// Decoders.
+// =============================================================================
+// LE inputs (opcode-resolution.md): op 0x10, discriminator at payload[0]==0x08.
+struct InputEvent {
+  bool ok = false;
+  std::string name;   // "music.play_pause"|"music.prev"|"music.next"|"find_phone"|"records_ready"
+  int detail = 0;     // music action / records count (0 when n/a)
+};
+InputEvent decode_input(uint8_t opcode, const uint8_t *payload, size_t len);
+
+// Health records (records.py). Each takes a FULL 0x0e record (post-reassembly payload).
+struct ActivityData {
+  bool ok = false;
+  uint32_t steps = 0, distance_m = 0, calories = 0;
+};
+ActivityData decode_activity(const uint8_t *record, size_t len);   // cat 5
+int decode_latest_hr(const uint8_t *record, size_t len);           // cat 0 -> bpm, -1 if none
+int decode_latest_spo2(const uint8_t *record, size_t len);         // cat 2 -> %, -1 if none
+
+// Protobuf replies. parse_firmware_stamp reads 0x05 f3 (drops the MAC — PII); active_dial reads
+// 0x16 f14. Both return "" when absent.
+std::string parse_firmware_stamp(const uint8_t *payload, size_t len);
+std::string parse_active_dial(const uint8_t *payload, size_t len);
+
+}  // namespace gtx2_proto
