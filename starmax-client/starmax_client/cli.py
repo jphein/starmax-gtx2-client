@@ -1,6 +1,6 @@
 """Command-line interface: python -m starmax_client <subcommand>.
 
-Subcommands: scan, pair, set-time, notify, find, sync-health, monitor.
+Subcommands: scan, pair, set-time, notify, find, sync-health, monitor, raw-accel.
 
 All live subcommands (everything except ``scan``) connect, run the bind handshake, then
 perform the action. Bind is accountless on the BLE channel (see README "Bind / auth").
@@ -20,6 +20,7 @@ from .framing import Frame
 from .records import parse_health_record_header
 from .transport import DEFAULT_NAME_PREFIX, StarmaxClient, scan
 from . import framing
+from . import rawaccel as _rawaccel
 from .commands import command_catalog, invoke_builder, register_all
 from .commands import health as _health
 
@@ -338,6 +339,98 @@ async def cmd_monitor(args) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- raw-accel [CFW]
+def _print_rawaccel_batch(batch, *, show_raw: bool) -> None:
+    """Print a decoded raw-accel batch: header line + up to a few samples in g (and raw if asked)."""
+    print(f"  frame_seq={batch.frame_seq} rate={batch.rate_hz}Hz range=+/-{batch.range_g}g "
+          f"res={batch.res_bits}bit count={batch.count} base_ts={batch.base_ts_ms}ms")
+    for i, s in enumerate(batch.samples[:6]):
+        raw = f"  raw[{s.x:>6} {s.y:>6} {s.z:>6}]" if show_raw else ""
+        print(f"    [{i:>2}] g[{s.gx:+.3f} {s.gy:+.3f} {s.gz:+.3f}]{raw}")
+    if batch.count > 6:
+        print(f"    ... {batch.count - 6} more")
+
+
+async def cmd_rawaccel(args) -> int:
+    """[CFW] Raw LIS2DH12 accel stream over the custom-firmware 0xA0 channel.
+
+    EXPERIMENTAL / custom-firmware only: opcode 0xA0 does not exist on any shipping GTX2 (stock
+    exposes no raw-accel path — docs/custom-firmware-poc.md Part 3). Offline modes always work:
+    ``--decode <hex>`` decodes a data frame, ``--dry-run`` prints the enable frame. A LIVE stream
+    needs ``--force`` (and real custom firmware) — see docs/cfw-rawaccel-protocol.md.
+    """
+    if args.decode:                       # offline: decode a data frame (wire frame or bare payload)
+        raw = bytes.fromhex(args.decode.replace(" ", "").replace(":", ""))
+        if raw[:1] == bytes([framing.SOF]):
+            fr = framing.parse_frame(raw, direction=framing.DIR_WATCH_TO_APP)
+            if fr.opcode != _rawaccel.OP_RAW_ACCEL:
+                print(f"warning: opcode 0x{fr.opcode:02x} != raw-accel 0x{_rawaccel.OP_RAW_ACCEL:02x}",
+                      file=sys.stderr)
+            if fr.crc_ok is False:
+                print("warning: frame CRC mismatch", file=sys.stderr)
+            payload = fr.payload
+        else:
+            payload = raw                 # treat as a bare data-frame payload (header+samples)
+        _print_rawaccel_batch(_rawaccel.parse_rawaccel_frame(payload), show_raw=True)
+        return 0
+
+    enable = _rawaccel.build_rawaccel_enable(rate_hz=args.rate, range_g=args.range,
+                                             res_bits=args.res, seq=0)
+    if args.dry_run:                      # offline: show the enable frame we'd send
+        print(enable.hex())
+        return 0
+
+    if not args.force:                    # CFW live-send gate
+        print("Refusing to stream raw-accel live: opcode 0xA0 is CUSTOM-FIRMWARE only and NO "
+              "shipping GTX2 runs it (stock has no raw-accel path — docs/custom-firmware-poc.md "
+              "Part 3). Use --decode <hex> to decode a frame, --dry-run to preview the enable "
+              "frame, or --force once custom firmware is flashed.", file=sys.stderr)
+        return 2
+
+    address = await _resolve_address(args)
+    if not address:
+        return 1
+    client = await _connect_and_bind(address)
+    seqs: List[int] = []
+    n = {"frames": 0}
+
+    def on_frame(fr: Frame) -> None:
+        if fr.opcode != _rawaccel.OP_RAW_ACCEL or fr.flag != _rawaccel.FLAG_DATA:
+            return
+        try:
+            batch = _rawaccel.parse_rawaccel_frame(fr.payload)
+        except _rawaccel.RawAccelError as e:
+            print(f"  (bad raw-accel frame: {e})", file=sys.stderr)
+            return
+        seqs.append(batch.frame_seq)
+        n["frames"] += 1
+        _print_rawaccel_batch(batch, show_raw=args.verbose)
+
+    client.add_listener(on_frame)
+    ack = await client.request(_rawaccel.build_rawaccel_enable(
+        rate_hz=args.rate, range_g=args.range, res_bits=args.res, seq=client.next_seq()),
+        _rawaccel.OP_RAW_ACCEL, timeout=5.0)
+    if ack is not None and ack.flag == _rawaccel.FLAG_CONTROL:
+        a = _rawaccel.parse_rawaccel_ack(ack.payload)
+        print(f"  enable ack: status={a['status']} rate={a['rate_hz']}Hz "
+              f"range=+/-{a['range_g']}g res={a['res_bits']}bit")
+    else:
+        print("  (no enable ack — the firmware may not implement 0xA0)")
+    print(f"  streaming {args.duration:.0f}s — move the watch!  (Ctrl-C to stop early)\n")
+    try:
+        await asyncio.sleep(args.duration)
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    try:
+        await client.send_raw(_rawaccel.build_rawaccel_disable(seq=client.next_seq()))
+    except Exception:                     # noqa: BLE001 - best-effort close
+        pass
+    dropped = _rawaccel.detect_drops(seqs)
+    print(f"\n  {n['frames']} data frame(s); dropped ~{dropped} frame(s) (by frame_seq gaps)")
+    await client.disconnect()
+    return 0
+
+
 async def cmd_commands(args) -> int:
     """List every auto-discovered module command, grouped by module (offline, no BLE)."""
     cat = command_catalog()
@@ -354,7 +447,7 @@ async def cmd_commands(args) -> int:
             except Exception as e:  # noqa: BLE001 - listing must never crash on one builder
                 meta = f"(sample build failed: {e})"
             print(f"      {name:<24} {meta}")
-    print("\n  core (interactive top-level verbs): scan  pair  set-time  notify  find  sync-health  monitor")
+    print("\n  core (interactive top-level verbs): scan  pair  set-time  notify  find  sync-health  monitor  raw-accel")
     return 0
 
 
@@ -415,6 +508,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--dry-run", action="store_true",
                     help="print the realtime-open frame and exit (no BLE)")
     sp.set_defaults(func=cmd_monitor)
+
+    sp = sub.add_parser("raw-accel",
+                        help="[CFW] raw LIS2DH12 accel stream (custom-firmware 0xA0; --decode/--dry-run offline)")
+    sp.add_argument("--rate", type=int, choices=sorted(_rawaccel.RATE_TO_CODE), default=50,
+                    help="sample rate Hz (default 50)")
+    sp.add_argument("--range", type=int, choices=sorted(_rawaccel.RANGE_TO_CODE), default=8,
+                    help="full-scale +/- g (default 8)")
+    sp.add_argument("--res", type=int, choices=sorted(_rawaccel.RES_TO_CODE), default=12,
+                    help="output resolution bits = LIS2DH12 mode (default 12=high-res)")
+    sp.add_argument("--duration", type=float, default=10.0, help="live stream seconds (default 10)")
+    sp.add_argument("--decode", metavar="HEX",
+                    help="OFFLINE: decode a raw-accel data frame (full C1 wire frame or bare payload)")
+    sp.add_argument("--dry-run", action="store_true",
+                    help="print the enable frame and exit (no BLE)")
+    sp.add_argument("--force", action="store_true",
+                    help="stream LIVE (custom firmware required; opcode 0xA0 is unverified)")
+    sp.set_defaults(func=cmd_rawaccel)
 
     # Auto-discover feature-group command modules (health/settings/notify/files) and let each
     # register its own subcommands. client=None at build time; main() injects a live, bound

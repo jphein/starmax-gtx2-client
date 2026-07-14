@@ -28,6 +28,7 @@ from this Linux desktop. It speaks the watch's custom BLE command protocol direc
 | `find` | `0x18` | ✅ live | Ring/buzz the watch |
 | `sync-health` | `0x0e` flag=1 | ✅ live | Pull health/history records (HR/activity, SpO2, sleep) |
 | `monitor` | `0x0e` (stream) | ⚠️ schema | Live telemetry: realtime sensor stream (accel/HR/…) + link RSSI/MTU |
+| `raw-accel` | `0xA0` (CFW) | 🧪 custom-fw | Raw LIS2DH12 XYZ stream — **needs custom firmware** (issue #31); `--decode`/`--dry-run` work offline. Spec: [`docs/cfw-rawaccel-protocol.md`](../docs/cfw-rawaccel-protocol.md) |
 | `dial-build` | — (offline) | ✅ live | Transcode a dial `.bin` (ZIP of images) into the native container |
 | `dial-push` | bulk plane | ✅ live | Install a custom watch face and auto-activate it (live-validated) |
 | `dial-list` | `0x16` | ✅ live | Read the installed dial/resource list + storage |
