@@ -138,31 +138,60 @@ class StarmaxClient:
         device = await BleakScanner.find_device_by_address(self.address, timeout=self.connect_timeout)
         self._client = BleakClient(device or self.address, timeout=self.connect_timeout)
         await self._client.connect()
-        # Negotiate the ATT MTU (the GB coordinator does requestMtu(247)). BlueZ auto-negotiates on
-        # the link, but bleak reports the 23-byte default until _acquire_mtu() is called — so
-        # outbound frames were fragmenting at the 20-byte floor. Fetch the real MTU so large frames
-        # (set-time, the 0x03 profile, weather) go out in far fewer fragments. Best-effort: the
-        # method is BlueZ-backend-specific, and the default MTU still works if it's unavailable.
-        try:
-            await self._client._acquire_mtu()
-        except Exception:  # noqa: BLE001 - MTU acquisition is best-effort
-            pass
+        # Acquire the real ATT MTU BEFORE any write. bleak reports the 23-byte floor until the MTU
+        # is acquired, which fragments every outbound frame at the 20-byte payload floor — that is
+        # what made the D-plane OTA push crawl (issue #30). The GTX2 negotiates 247, matching the
+        # vendor app's requestMtu(247). Best-effort: on failure we stay correct, just slower.
+        await self._acquire_att_mtu()
+        self._dedup.reset()  # fresh de-dup state per session (survives reconnects)
+        await self._client.start_notify(CMD_NOTIFY, self._on_notify)
+        log.info("connected to %s (mtu=%d, pdu payload=%d)",
+                 self.address, getattr(self._client, "mtu_size", 23) or 23, self._mtu_payload)
+
+    async def _acquire_att_mtu(self) -> int:
+        """Force the BlueZ ATT-MTU exchange and record the usable per-PDU payload; returns it.
+
+        bleak reports the 23-byte ATT floor until the MTU is acquired — it logs *"Using default
+        MTU value. Call _acquire_mtu() or set _mtu_size first"* — so outbound frames fragment at
+        the 20-byte floor and the D-plane OTA push (each ≤234-byte D2 chunk) becomes a slow
+        multi-PDU long-write (issue #30). ``_acquire_mtu()`` triggers the AcquireWrite/AcquireNotify
+        D-Bus exchange so ``mtu_size`` then reflects the real negotiated MTU (the GTX2 negotiates
+        247). On BlueZ there is no explicit requestMtu in bleak — the kernel negotiates the max both
+        sides support and this call just forces the exchange to complete and be read.
+
+        Version-robustness: in **bleak 3.x** ``_acquire_mtu`` lives on the client's *backend*
+        (``client._backend._acquire_mtu``); pre-3.0 it was on the ``BleakClient`` wrapper. The old
+        code called it on the wrapper, so under bleak 3.0.2 it raised ``AttributeError`` (silently
+        swallowed) and the MTU was never acquired — the root cause of #30. We now try the wrapper
+        first, then the backend, so both layouts work.
+
+        Everything here is best-effort: if neither object exposes ``_acquire_mtu`` (a non-BlueZ
+        backend) or the exchange fails, we fall back to the write characteristic's
+        ``max_write_without_response_size`` (derived from the D-Bus MTU property, which can report
+        the real 247 even when ``mtu_size`` still says 23 — live-verified) and finally the 20-byte
+        floor. Every fallback path is still wire-correct, just slower.
+        """
+        client = self._client
+        if client is None:
+            return self._mtu_payload
+        acquire = getattr(client, "_acquire_mtu", None)          # bleak <3.0: on the wrapper
+        if acquire is None:
+            acquire = getattr(getattr(client, "_backend", None), "_acquire_mtu", None)  # bleak 3.x
+        if acquire is not None:
+            try:
+                await acquire()
+            except Exception:  # noqa: BLE001 - MTU acquisition is best-effort
+                log.debug("ATT MTU acquire failed; falling back to the char MTU property / floor",
+                          exc_info=True)
         # ATT MTU minus the 3-byte ATT write header = usable payload per PDU.
-        mtu = getattr(self._client, "mtu_size", 23) or 23
-        payload = mtu - 3
-        # Live-verified fallback: _acquire_mtu() can fail silently on BlueZ (observed: bleak
-        # reported 23 while the D-Bus characteristic MTU property said 247 and a 145-byte
-        # notification arrived whole). The write characteristic's max-write size is derived from
-        # that D-Bus property, so trust it when it's larger.
+        payload = (getattr(client, "mtu_size", 23) or 23) - 3
         try:
-            char = self._client.services.get_characteristic(CMD_WRITE)
+            char = client.services.get_characteristic(CMD_WRITE)
             payload = max(payload, getattr(char, "max_write_without_response_size", 0) or 0)
         except Exception:  # noqa: BLE001 - best-effort; the 20-byte floor always works
             pass
         self._mtu_payload = max(20, payload)
-        self._dedup.reset()  # fresh de-dup state per session (survives reconnects)
-        await self._client.start_notify(CMD_NOTIFY, self._on_notify)
-        log.info("connected to %s (mtu=%d, pdu payload=%d)", self.address, mtu, self._mtu_payload)
+        return self._mtu_payload
 
     async def disconnect(self) -> None:
         if self._client is not None:
