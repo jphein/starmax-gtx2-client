@@ -1,6 +1,6 @@
 """Command-line interface: python -m starmax_client <subcommand>.
 
-Subcommands: scan, pair, set-time, notify, find, sync-health, monitor, raw-accel.
+Subcommands: scan, pair, set-time, notify, find, sync-health, monitor, raw-accel, crown.
 
 All live subcommands (everything except ``scan``) connect, run the bind handshake, then
 perform the action. Bind is accountless on the BLE channel (see README "Bind / auth").
@@ -21,6 +21,7 @@ from .records import parse_health_record_header
 from .transport import DEFAULT_NAME_PREFIX, StarmaxClient, scan
 from . import framing
 from . import rawaccel as _rawaccel
+from . import crown as _crown
 from .commands import command_catalog, invoke_builder, register_all
 from .commands import health as _health
 
@@ -431,6 +432,99 @@ async def cmd_rawaccel(args) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- crown [CFW]
+def _print_crown_batch(batch) -> None:
+    """Print a decoded crown batch: header line + one line per event (rotation delta / button)."""
+    print(f"  frame_seq={batch.frame_seq} count={batch.count} base_ts={batch.base_ts_ms}ms "
+          f"net_rotation={batch.net_rotation():+d} ({'CW+' if batch.clockwise_positive else 'CCW+'})")
+    for i, e in enumerate(batch.events):
+        if e.is_rotation:
+            print(f"    [{i:>2}] rotate {e.rotation_delta:+d}")
+        else:
+            print(f"    [{i:>2}] button {e.button_action or f'?{e.ev_detail}'}")
+
+
+async def cmd_crown(args) -> int:
+    """[CFW] Rotary-crown event stream over the custom-firmware 0xA1 channel.
+
+    EXPERIMENTAL / custom-firmware only: opcode 0xA1 does not exist on any shipping GTX2 (stock
+    handles the crown locally and emits nothing over BLE — docs/cfw-crown-protocol.md §1). Offline
+    modes always work: ``--decode <hex>`` decodes a data frame, ``--dry-run`` prints the enable
+    frame. A LIVE stream needs ``--force`` (and real custom firmware).
+    """
+    if args.decode:                       # offline: decode a data frame (wire frame or bare payload)
+        raw = bytes.fromhex(args.decode.replace(" ", "").replace(":", ""))
+        if raw[:1] == bytes([framing.SOF]):
+            fr = framing.parse_frame(raw, direction=framing.DIR_WATCH_TO_APP)
+            if fr.opcode != _crown.OP_CROWN:
+                print(f"warning: opcode 0x{fr.opcode:02x} != crown 0x{_crown.OP_CROWN:02x}",
+                      file=sys.stderr)
+            if fr.crc_ok is False:
+                print("warning: frame CRC mismatch", file=sys.stderr)
+            payload = fr.payload
+        else:
+            payload = raw                 # treat as a bare data-frame payload (header+events)
+        _print_crown_batch(_crown.parse_crown_frame(payload))
+        return 0
+
+    enable = _crown.build_crown_enable(report_rotation=not args.no_rotation,
+                                       report_button=not args.no_button,
+                                       coalesce_ms=args.coalesce, seq=0)
+    if args.dry_run:                      # offline: show the enable frame we'd send
+        print(enable.hex())
+        return 0
+
+    if not args.force:                    # CFW live-send gate
+        print("Refusing to stream crown live: opcode 0xA1 is CUSTOM-FIRMWARE only and NO shipping "
+              "GTX2 runs it (stock handles the crown on-device, emits nothing over BLE — "
+              "docs/cfw-crown-protocol.md §1). Use --decode <hex> to decode a frame, --dry-run to "
+              "preview the enable frame, or --force once custom firmware is flashed.", file=sys.stderr)
+        return 2
+
+    address = await _resolve_address(args)
+    if not address:
+        return 1
+    client = await _connect_and_bind(address)
+    seqs: List[int] = []
+    n = {"frames": 0}
+
+    def on_frame(fr: Frame) -> None:
+        if fr.opcode != _crown.OP_CROWN or fr.flag != _crown.FLAG_DATA:
+            return
+        try:
+            batch = _crown.parse_crown_frame(fr.payload)
+        except _crown.CrownError as e:
+            print(f"  (bad crown frame: {e})", file=sys.stderr)
+            return
+        seqs.append(batch.frame_seq)
+        n["frames"] += 1
+        _print_crown_batch(batch)
+
+    client.add_listener(on_frame)
+    ack = await client.request(_crown.build_crown_enable(
+        report_rotation=not args.no_rotation, report_button=not args.no_button,
+        coalesce_ms=args.coalesce, seq=client.next_seq()), _crown.OP_CROWN, timeout=5.0)
+    if ack is not None and ack.flag == _crown.FLAG_CONTROL:
+        a = _crown.parse_crown_ack(ack.payload)
+        print(f"  enable ack: status={a['status']} rotation={a['report_rotation']} "
+              f"button={a['report_button']} detents/rev={a['detents_per_rev']}")
+    else:
+        print("  (no enable ack — the firmware may not implement 0xA1)")
+    print(f"  streaming {args.duration:.0f}s — turn/press the crown!  (Ctrl-C to stop early)\n")
+    try:
+        await asyncio.sleep(args.duration)
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    try:
+        await client.send_raw(_crown.build_crown_disable(seq=client.next_seq()))
+    except Exception:                     # noqa: BLE001 - best-effort close
+        pass
+    dropped = _crown.detect_drops(seqs)
+    print(f"\n  {n['frames']} crown frame(s); dropped ~{dropped} frame(s) (by frame_seq gaps)")
+    await client.disconnect()
+    return 0
+
+
 async def cmd_commands(args) -> int:
     """List every auto-discovered module command, grouped by module (offline, no BLE)."""
     cat = command_catalog()
@@ -447,7 +541,7 @@ async def cmd_commands(args) -> int:
             except Exception as e:  # noqa: BLE001 - listing must never crash on one builder
                 meta = f"(sample build failed: {e})"
             print(f"      {name:<24} {meta}")
-    print("\n  core (interactive top-level verbs): scan  pair  set-time  notify  find  sync-health  monitor  raw-accel")
+    print("\n  core (interactive top-level verbs): scan  pair  set-time  notify  find  sync-health  monitor  raw-accel  crown")
     return 0
 
 
@@ -525,6 +619,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--force", action="store_true",
                     help="stream LIVE (custom firmware required; opcode 0xA0 is unverified)")
     sp.set_defaults(func=cmd_rawaccel)
+
+    sp = sub.add_parser("crown",
+                        help="[CFW] rotary-crown events (custom-firmware 0xA1; --decode/--dry-run offline)")
+    sp.add_argument("--coalesce", type=int, default=0, metavar="MS",
+                    help="rotation coalescing window in ms (0 = emit each detent immediately)")
+    sp.add_argument("--no-rotation", action="store_true", help="do not stream rotation events")
+    sp.add_argument("--no-button", action="store_true", help="do not stream button events")
+    sp.add_argument("--duration", type=float, default=15.0, help="live stream seconds (default 15)")
+    sp.add_argument("--decode", metavar="HEX",
+                    help="OFFLINE: decode a crown data frame (full C1 wire frame or bare payload)")
+    sp.add_argument("--dry-run", action="store_true",
+                    help="print the enable frame and exit (no BLE)")
+    sp.add_argument("--force", action="store_true",
+                    help="stream LIVE (custom firmware required; opcode 0xA1 is unverified)")
+    sp.set_defaults(func=cmd_crown)
 
     # Auto-discover feature-group command modules (health/settings/notify/files) and let each
     # register its own subcommands. client=None at build time; main() injects a live, bound
