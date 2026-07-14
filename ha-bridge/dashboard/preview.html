@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%231a1f27' stroke='%237aa2f7' stroke-width='2'/%3E%3Cpath d='M16 8 A8 8 0 0 1 24 16' fill='none' stroke='%237aa2f7' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<title>GTX2 Control Center · HA dashboard preview</title>
+<style>
+  :root{
+    --bg:#0e1217;--surface:#161c24;--surface-2:#1b232d;--border:#29323f;
+    --text:#e8edf4;--muted:#8b98a9;--faint:#5f6b7b;
+    --accent:#7aa2f7;--ok:#43d17a;--warn:#f5a623;--heart:#f77c9a;--spo2:#6fd3e0;--stress:#c8a2ff;--indigo:#9aa5f7;--danger:#e5484d;
+    --ok-soft:#43d17a1f;--warn-soft:#f5a6231f;--accent-bg:#7aa2f71a;--heart-soft:#f77c9a1f;--stress-soft:#c8a2ff1f;--danger-soft:#e5484d1a;
+    --font-sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    --font-mono:ui-monospace,"SF Mono","JetBrains Mono","Cascadia Code",Menlo,Consolas,monospace;
+    --radius:18px;--maxw:1120px;--shadow:0 22px 48px -26px #000c;
+  }
+  @media (prefers-color-scheme:light){
+    :root{
+      --bg:#eef1f6;--surface:#ffffff;--surface-2:#f4f7fb;--border:#dbe2ec;
+      --text:#131922;--muted:#5a6572;--faint:#8a95a4;
+      --accent:#3b6fd4;--ok:#159a52;--warn:#c07d0a;--heart:#d85f7e;--spo2:#2f9bab;--stress:#8b6fd0;--indigo:#5b64c4;--danger:#c93b40;
+      --ok-soft:#159a5216;--warn-soft:#c07d0a16;--accent-bg:#3b6fd414;--heart-soft:#d85f7e16;--stress-soft:#8b6fd016;--danger-soft:#c93b4014;
+      --shadow:0 20px 44px -30px #5a708f66;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font-sans);line-height:1.5;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:var(--maxw);margin:0 auto;padding:clamp(18px,4vw,40px) clamp(14px,4vw,26px) 80px}
+  .eyebrow{font-family:var(--font-mono);font-size:11.5px;letter-spacing:.18em;text-transform:uppercase;color:var(--accent);margin:0 0 8px}
+  h1{font-size:clamp(24px,4vw,34px);line-height:1.05;margin:0 0 6px;letter-spacing:-.02em;font-weight:680}
+  .lede{color:var(--muted);max-width:66ch;margin:0}
+  .note{font-family:var(--font-mono);font-size:11.5px;color:var(--faint);margin:9px 0 0}
+  svg.ic{fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+  /* tabs */
+  .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:22px 0 6px;position:sticky;top:0;background:var(--bg);padding:10px 0;z-index:5}
+  .tab{font-family:var(--font-mono);font-size:12.5px;letter-spacing:.04em;padding:9px 15px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--muted);cursor:pointer;display:inline-flex;gap:7px;align-items:center}
+  .tab svg{width:15px;height:15px;stroke:currentColor}
+  .tab:hover{border-color:var(--accent)}
+  .tab.on{background:var(--accent-bg);border-color:var(--accent);color:var(--accent);font-weight:600}
+  .view{display:none} .view.on{display:block;animation:fade .3s ease}
+  @keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+
+  .sh{display:flex;align-items:center;gap:9px;margin:26px 0 12px;font-size:13px;font-family:var(--font-mono);letter-spacing:.13em;text-transform:uppercase;color:var(--muted);font-weight:600}
+  .sh svg{width:15px;height:15px;stroke:var(--muted)}
+  .sh.title{font-size:16px;color:var(--text);letter-spacing:0;text-transform:none;font-family:var(--font-sans);font-weight:660;margin-top:8px}
+  .sh.title svg{stroke:var(--accent);width:20px;height:20px}
+
+  .grid{display:grid;gap:14px}
+  .g2{grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+  .g3{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:16px 18px;box-shadow:var(--shadow)}
+  .card .ct{font-family:var(--font-mono);font-size:11px;letter-spacing:.13em;text-transform:uppercase;color:var(--muted);margin:0 0 12px;font-weight:600}
+
+  /* chips */
+  .chips{display:flex;gap:8px;flex-wrap:wrap}
+  .chip{font-family:var(--font-mono);font-size:12px;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:6px 11px;display:inline-flex;gap:7px;align-items:center;box-shadow:var(--shadow)}
+  .chip svg{width:13px;height:13px;stroke-width:1.9}
+  .chip.blue svg{stroke:var(--accent)} .chip.ok svg{stroke:var(--ok)} .chip.warn svg{stroke:var(--warn)}
+  .chip.heart svg{stroke:var(--heart)} .chip.spo2 svg{stroke:var(--spo2)}
+
+  /* watch card (fleet) */
+  .watch{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+  .watch .head{display:flex;align-items:center;gap:10px;width:100%}
+  .watch .dot{width:9px;height:9px;border-radius:50%}
+  .dot.live{background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)} .dot.off{background:var(--faint)}
+  .watch .id{flex:1;min-width:0}
+  .watch .id b{display:block;font-size:16px;font-weight:640}
+  .watch .id .m{display:block;font-family:var(--font-mono);font-size:11.5px;color:var(--muted);margin-top:1px}
+  .pill{font-family:var(--font-mono);font-size:10px;letter-spacing:.06em;text-transform:uppercase;padding:3px 8px;border-radius:999px;font-weight:600}
+  .pill.on{color:var(--accent);background:var(--accent-bg)} .pill.gone{color:var(--muted);background:var(--border)} .pill.active{color:var(--ok);background:var(--ok-soft)}
+  .face{border-radius:50%;box-shadow:0 18px 34px -18px #000a,inset 0 0 0 3px #05070a;flex:0 0 auto}
+  .side{flex:1 1 180px;min-width:170px;display:grid;grid-template-columns:1fr 1fr;gap:8px 14px}
+  .stat{display:flex;flex-direction:column;gap:1px}
+  .stat .k{font-family:var(--font-mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+  .stat .v{font-family:var(--font-mono);font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
+  .v.ok{color:var(--ok)} .v.spo2{color:var(--spo2)}
+  .ctl{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap;margin-top:2px}
+  .b{font:inherit;font-size:13px;font-weight:600;padding:8px 14px;border-radius:10px;cursor:pointer;border:1px solid var(--border);background:var(--surface-2);color:var(--text);transition:border-color .15s,transform .06s}
+  .b:hover{border-color:var(--accent)} .b:active{transform:translateY(1px)}
+  .b.prim{background:var(--accent-bg);border-color:var(--accent);color:var(--accent)}
+  .buzzing{animation:buzz .5s linear}
+  @keyframes buzz{10%,90%{transform:translate(-1px,0)}30%,50%,70%{transform:translate(-3px,1px)}40%,60%{transform:translate(3px,-1px)}}
+
+  /* rings */
+  .rings-card{display:flex;align-items:center;gap:22px;flex-wrap:wrap;justify-content:center}
+  .rings{position:relative;width:210px;height:210px;flex:0 0 auto}
+  .rings svg{transform:rotate(-90deg)}
+  .rings .trk{fill:none;stroke:var(--border);opacity:.5;stroke-width:15}
+  .rings .arc{fill:none;stroke-width:15;stroke-linecap:round;transition:stroke-dashoffset 1.4s cubic-bezier(.22,1,.36,1)}
+  .rings-c{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+  .rings-c .n{font-family:var(--font-mono);font-size:32px;font-weight:700;font-variant-numeric:tabular-nums}
+  .rings-c .l{font-family:var(--font-mono);font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted)}
+  .rl{display:flex;align-items:center;gap:10px;font-size:14px;margin-bottom:11px}
+  .rl .d{width:10px;height:10px;border-radius:50%} .rl .v{font-family:var(--font-mono);margin-left:auto;font-weight:600} .rl small{color:var(--faint);font-family:var(--font-mono);font-size:11px}
+
+  .spark{width:100%;height:82px;display:block}
+  .big{font-family:var(--font-mono);font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}
+  .big small{font-size:13px;color:var(--muted);font-weight:500;margin-left:3px}
+  .gauge{width:140px;height:82px;display:block;margin:0 auto}
+  .gwrap{text-align:center} .gwrap .gv{font-family:var(--font-mono);font-size:20px;font-weight:700;margin-top:-12px} .gwrap .gl{font-family:var(--font-mono);font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+
+  /* command button */
+  .cmd{display:flex;align-items:center;gap:13px;cursor:pointer;border:1px solid var(--border);border-radius:14px;padding:14px;background:var(--surface);box-shadow:var(--shadow);transition:border-color .15s,transform .06s}
+  .cmd:hover{border-color:var(--accent)} .cmd:active{transform:translateY(1px)}
+  .cmd .ci{width:42px;height:42px;border-radius:11px;display:grid;place-items:center;flex:0 0 auto;background:var(--accent-bg)}
+  .cmd .ci svg{width:23px;height:23px;stroke:var(--accent)}
+  .cmd.green .ci{background:var(--ok-soft)} .cmd.green .ci svg{stroke:var(--ok)}
+  .cmd.amber .ci{background:var(--warn-soft)} .cmd.amber .ci svg{stroke:var(--warn)}
+  .cmd.pink .ci{background:var(--heart-soft)} .cmd.pink .ci svg{stroke:var(--heart)}
+  .cmd .cx b{font-size:15px;font-weight:640} .cmd .cx p{margin:2px 0 0;color:var(--muted);font-size:12.5px}
+
+  /* entities list */
+  .rows .r{display:flex;align-items:center;gap:12px;padding:9px 0;border-top:1px solid var(--border);font-size:13.5px}
+  .rows .r:first-child{border-top:none}
+  .rows .r .rn{flex:1} .rows .r .rn small{display:block;color:var(--faint);font-size:11.5px;font-family:var(--font-mono);margin-top:1px}
+  .rows .r .rv{font-family:var(--font-mono);color:var(--muted);font-size:12.5px}
+  .toggle{width:38px;height:22px;border-radius:999px;background:var(--border);position:relative;flex:0 0 auto;cursor:pointer;transition:background .18s}
+  .toggle::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;transition:transform .18s}
+  .toggle.on{background:var(--accent)} .toggle.on::after{transform:translateX(16px)}
+  input.mock{width:100%;font-family:var(--font-sans);font-size:14px;padding:10px 12px;border-radius:11px;border:1px solid var(--border);background:var(--surface-2);color:var(--text)}
+  input.mock:focus{outline:2px solid var(--accent);outline-offset:1px}
+
+  /* stage bar */
+  .stages{display:flex;height:26px;border-radius:8px;overflow:hidden;border:1px solid var(--border)}
+  .stages i{display:block;height:100%}
+  .stagekey{display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-family:var(--font-mono);font-size:11.5px;color:var(--muted)}
+  .stagekey b{color:var(--text)}
+
+  /* advanced */
+  .danger-card{border-color:var(--danger);background:linear-gradient(180deg,var(--danger-soft),transparent 60%)}
+  .locked{opacity:.55;pointer-events:none}
+  footer{margin-top:44px;padding-top:20px;border-top:1px solid var(--border);font-family:var(--font-mono);font-size:11.5px;color:var(--faint);display:flex;flex-wrap:wrap;gap:6px 18px}
+  footer b{color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <p class="eyebrow">Home Assistant · Lovelace control center · preview</p>
+  <h1>Starmax GTX2 — every watch, every safe command</h1>
+  <p class="lede">A static render of <code>gtx2-dashboard.yaml</code>: multi-watch fleet, the full
+  Gadgetbridge-equivalent health surface, the website's control panel as live buttons, and a
+  firewalled Advanced view. Round-watch identity carried over from the project site.</p>
+  <p class="note">↔ mirrors the 4 dashboard views · dark/light follows your system · all values mock</p>
+
+  <div class="tabs" id="tabs">
+    <button class="tab on" data-v="watches"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M9 3h6M9 21h6"/></svg>Watches</button>
+    <button class="tab" data-v="health"><svg class="ic" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 14 2-8h6"/></svg>Health</button>
+    <button class="tab" data-v="control"><svg class="ic" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>Control</button>
+    <button class="tab" data-v="advanced"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3l9 16H3z"/><path d="M12 10v4M12 17v.5"/></svg>Advanced</button>
+  </div>
+
+  <!-- ══════════ WATCHES ══════════ -->
+  <section class="view on" data-v="watches">
+    <div class="sh title"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M9 3h6M9 21h6"/></svg>GTX2 fleet</div>
+    <div class="chips" style="margin-bottom:14px">
+      <span class="chip blue"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M9 3h6M9 21h6"/></svg><b>2 watches</b></span>
+      <span class="chip ok"><svg class="ic" viewBox="0 0 24 24"><path d="M4 15l4-4 4 3 4-6 4 3"/></svg><b>bridge healthy</b></span>
+      <span class="chip blue"><svg class="ic" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 16 0M7 12a5 5 0 0 1 10 0"/><circle cx="12" cy="12" r="1.4"/></svg><b>Rescan</b></span>
+    </div>
+    <div class="grid g2" id="fleet"></div>
+    <p class="note">Rendered by <b>custom:gtx2-watch-card</b> (mode: fleet) — one canvas render + safe controls per watch, auto-enumerated from <code>sensor.gtx2_bridge</code>.</p>
+  </section>
+
+  <!-- ══════════ HEALTH ══════════ -->
+  <section class="view" data-v="health">
+    <div class="sh title"><svg class="ic" viewBox="0 0 24 24"><path d="M13 4l-6 9h5l-1 7 6-9h-5z"/></svg>Today — Living-room GTX2</div>
+    <div class="card rings-card">
+      <div class="rings">
+        <svg width="210" height="210" viewBox="0 0 210 210">
+          <circle class="trk" cx="105" cy="105" r="90"/><circle class="arc" id="h-steps" cx="105" cy="105" r="90" stroke="var(--accent)"/>
+          <circle class="trk" cx="105" cy="105" r="68"/><circle class="arc" id="h-cal" cx="105" cy="105" r="68" stroke="var(--warn)"/>
+          <circle class="trk" cx="105" cy="105" r="46"/><circle class="arc" id="h-dist" cx="105" cy="105" r="46" stroke="var(--ok)"/>
+        </svg>
+        <div class="rings-c"><span class="n">5,240</span><span class="l">steps</span></div>
+      </div>
+      <div>
+        <div class="rl"><span class="d" style="background:var(--accent)"></span> Steps <span class="v">5,240<small> / 8,000</small></span></div>
+        <div class="rl"><span class="d" style="background:var(--warn)"></span> Calories <span class="v">288<small> / 600 kcal</small></span></div>
+        <div class="rl"><span class="d" style="background:var(--ok)"></span> Distance <span class="v">3.3<small> / 6 km</small></span></div>
+      </div>
+    </div>
+
+    <div class="sh"><svg class="ic" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 14 2-8h6"/></svg>Cardio · stress · HRV</div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="ct">Heart rate</div>
+        <div class="big" style="color:var(--heart)">80<small>bpm</small></div>
+        <svg class="spark" id="hrspark" viewBox="0 0 320 82" preserveAspectRatio="none"></svg>
+      </div>
+      <div class="card">
+        <div class="ct">SpO₂ · Stress · HRV</div>
+        <div class="grid g3" style="gap:6px">
+          <div class="gwrap"><svg class="gauge" viewBox="0 0 140 82"><path d="M11 76 A58 58 0 0 1 129 76" fill="none" stroke="var(--border)" stroke-width="11" stroke-linecap="round"/><path id="g-spo2" d="M11 76 A58 58 0 0 1 129 76" fill="none" stroke="var(--spo2)" stroke-width="11" stroke-linecap="round"/></svg><div class="gv" style="color:var(--spo2)">97%</div><div class="gl">SpO₂</div></div>
+          <div class="gwrap"><svg class="gauge" viewBox="0 0 140 82"><path d="M11 76 A58 58 0 0 1 129 76" fill="none" stroke="var(--border)" stroke-width="11" stroke-linecap="round"/><path id="g-stress" d="M11 76 A58 58 0 0 1 129 76" fill="none" stroke="var(--stress)" stroke-width="11" stroke-linecap="round"/></svg><div class="gv" style="color:var(--stress)">34</div><div class="gl">Stress</div></div>
+          <div class="gwrap"><svg class="gauge" viewBox="0 0 140 82"><path d="M11 76 A58 58 0 0 1 129 76" fill="none" stroke="var(--border)" stroke-width="11" stroke-linecap="round"/><path id="g-hrv" d="M11 76 A58 58 0 0 1 129 76" fill="none" stroke="var(--ok)" stroke-width="11" stroke-linecap="round"/></svg><div class="gv" style="color:var(--ok)">62<small style="font-size:11px">ms</small></div><div class="gl">HRV</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="sh"><svg class="ic" viewBox="0 0 24 24"><path d="M4 14a8 8 0 0 0 15 3 7 7 0 0 1-9-9 8 8 0 0 0-6 6z"/></svg>Sleep · workouts</div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="ct">Last night · 6 h 48 m</div>
+        <div class="stages">
+          <i style="background:#4c5bd4;width:21%"></i><i style="background:var(--accent);width:60%"></i><i style="background:var(--indigo);width:14%"></i><i style="background:var(--muted);width:5%"></i>
+        </div>
+        <div class="stagekey"><span>Deep <b>1.4h</b></span><span>Light <b>4.1h</b></span><span>REM <b>1.0h</b></span><span>Awake <b>0.3h</b></span></div>
+      </div>
+      <div class="card">
+        <div class="ct">Last workout</div>
+        <div class="watch" style="gap:12px"><div class="ci" style="width:42px;height:42px;border-radius:11px;background:var(--ok-soft);display:grid;place-items:center"><svg class="ic" viewBox="0 0 24 24" style="width:23px;height:23px;stroke:var(--ok)"><path d="M13 4l-2 6 4 1-3 9 8-11-4-1 2-4z"/></svg></div><div><b>Outdoor Run</b><p style="margin:2px 0 0;color:var(--muted);font-size:12.5px">32:10 · ♥ 148 · 4.8 km · 386 kcal · yesterday 7:12 AM</p></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ CONTROL ══════════ -->
+  <section class="view" data-v="control">
+    <div class="sh title"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/></svg>Target watch</div>
+    <div class="card"><div class="rows"><div class="r"><span class="rn">Commands act on</span><span class="rv" style="color:var(--accent)">Living-room GTX2 ▾</span></div><div class="r"><span class="rn">Battery · Room · Firmware</span><span class="rv">78% · Living room · v1.0.3</span></div></div></div>
+
+    <div class="sh"><svg class="ic" viewBox="0 0 24 24"><path d="M7 8l5 5-3 3-4-4zM12 13l5-5 2 2-4 4z"/></svg>Connect &amp; control</div>
+    <div class="grid g2">
+      <div class="cmd green"><div class="ci"><svg class="ic" viewBox="0 0 24 24"><path d="M9 12l2 2 4-5"/><circle cx="12" cy="12" r="9"/></svg></div><div class="cx"><b>Activate</b><p>Bind &amp; set up this watch</p></div></div>
+      <div class="cmd" onclick="shakeFace()"><div class="ci"><svg class="ic" viewBox="0 0 24 24"><path d="M4 9v6M20 9v6M8 5v14M16 5v14M12 3v18"/></svg></div><div class="cx"><b>Buzz / find</b><p>Ring it to locate</p></div></div>
+      <div class="cmd"><div class="ci"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><div class="cx"><b>Set time</b><p>Push timezone-aware clock</p></div></div>
+      <div class="cmd pink"><div class="ci"><svg class="ic" viewBox="0 0 24 24"><path d="M12 21s-7-5.2-7-11a7 7 0 0 1 14 0c0 5.8-7 11-7 11z"/></svg></div><div class="cx"><b>Sync health</b><p>HR · SpO₂ · stress · HRV · sleep · steps · workouts</p></div></div>
+    </div>
+
+    <div class="sh"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9c0-1-3 1-5-1s0-5-1-6-2 4-3 4z"/></svg>Personalization</div>
+    <div class="grid g2">
+      <div class="cmd amber"><div class="ci"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2"/></svg></div><div class="cx"><b>Push weather</b><p>Current + forecast to the wrist</p></div></div>
+      <div class="card">
+        <div class="ct">Watch face &amp; display</div>
+        <div class="rows">
+          <div class="r"><span class="rn">Watch face (dial)</span><span class="rv" style="color:var(--accent)">Activity rings ▾</span></div>
+          <div class="r"><span class="rn">Date format</span><span class="rv" style="color:var(--accent)">DD MMM ▾</span></div>
+          <div class="r"><span class="rn">Always-on display</span><span class="toggle on"></span></div>
+          <div class="r"><span class="rn">World clock</span><span class="toggle"></span></div>
+          <div class="r"><span class="rn">Weather feature</span><span class="toggle on"></span></div>
+          <div class="r"><span class="rn">HR auto-monitor</span><span class="toggle on"></span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="sh"><svg class="ic" viewBox="0 0 24 24"><path d="M6 9a6 6 0 0 1 12 0c0 5 2 6 2 6H4s2-1 2-6z"/><path d="M10 19a2 2 0 0 0 4 0"/></svg>Notifications &amp; calls</div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="ct">Compose</div>
+        <input class="mock" value="Dinner's ready 🍜">
+        <div class="cmd" style="margin-top:10px"><div class="ci"><svg class="ic" viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-6-7-2z"/></svg></div><div class="cx"><b>Send to wrist</b><p>Dinner's ready 🍜</p></div></div>
+      </div>
+      <div class="card"><div class="ct">Alerts</div><div class="rows"><div class="r"><span class="rn">Incoming-call alert</span><span class="toggle on"></span></div></div></div>
+    </div>
+
+    <div class="sh"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M5 3L3 5M19 3l2 2"/></svg>Alarms · music</div>
+    <div class="grid g2">
+      <div class="card"><div class="ct">Alarm slots (max 3)</div><div class="rows">
+        <div class="r"><span class="rn">Alarm 1<small>07:00 · Mon–Fri</small></span><span class="toggle on"></span></div>
+        <div class="r"><span class="rn">Alarm 2<small>09:30 · Sat/Sun</small></span><span class="toggle on"></span></div>
+        <div class="r"><span class="rn">Alarm 3<small>— unused</small></span><span class="toggle"></span></div>
+      </div></div>
+      <div class="card"><div class="ct">Music — watch keys drive this player</div><div class="watch" style="gap:12px">
+        <div class="ci" style="width:42px;height:42px;border-radius:11px;background:var(--accent-bg);display:grid;place-items:center"><svg class="ic" viewBox="0 0 24 24" style="width:23px;height:23px;stroke:var(--accent)"><circle cx="7" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><path d="M10 18V5l11-2v13"/></svg></div>
+        <div><b style="font-size:15px">Kitchen speaker</b><p style="margin:2px 0 0;color:var(--muted);font-size:12.5px">▶ Bonobo — Kerala · ⏮ ⏯ ⏭</p></div>
+      </div></div>
+    </div>
+  </section>
+
+  <!-- ══════════ ADVANCED ══════════ -->
+  <section class="view" data-v="advanced">
+    <div class="sh title"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3l9 16H3z"/><path d="M12 10v4M12 17v.5"/></svg><span style="color:var(--danger)">Advanced — read carefully</span></div>
+    <div class="card danger-card">
+      <p style="margin:0 0 10px"><b>Flashing firmware is CLI-only.</b> This dashboard cannot arm a flash — no verified un-brick path for a bad image. You get the read-only OTA probe + version/allowlist only.</p>
+      <div class="rows"><div class="r"><span class="rn">🔓 Unlock advanced tools</span><span class="toggle" id="unlock" onclick="toggleUnlock()"></span></div></div>
+    </div>
+    <div class="grid g2" id="advtools" style="margin-top:14px">
+      <div class="card locked" id="probecard">
+        <div class="ct">OTA probe (read-only)</div>
+        <div class="cmd"><div class="ci"><svg class="ic" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 16 0M7 12a5 5 0 0 1 10 0"/><circle cx="12" cy="12" r="1.4"/></svg></div><div class="cx"><b>Probe firmware (safe)</b><p>Read-only — asks the watch its OTA state, writes nothing</p></div></div>
+        <div class="rows" style="margin-top:10px"><div class="r"><span class="rn">OTA status</span><span class="rv">idle · v1.0.3</span></div><div class="r"><span class="rn">Verified-safe allowlist</span><span class="rv" style="color:var(--ok)">1 entry</span></div></div>
+      </div>
+      <div class="card locked" id="camcard">
+        <div class="ct">Remote camera (guarded)</div>
+        <div class="cmd amber"><div class="ci"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><circle cx="12" cy="13" r="3.5"/><path d="M8 7l1.5-2h5L16 7"/></svg></div><div class="cx"><b>Trigger camera shutter</b><p>Confirmation-gated · guarded HID event</p></div></div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <span><b>gtx2-dashboard.yaml</b> · mushroom + apexcharts + gtx2-watch-card</span>
+    <span><b>gtx2-dashboard-core.yaml</b> · zero-HACS</span>
+    <span><b>gtx2-watch-card.js</b> · live canvas render</span>
+    <span>palette ← site/index.html</span>
+  </footer>
+</div>
+
+<script>
+(function(){
+  // tabs
+  var tabs=document.getElementById('tabs');
+  tabs.addEventListener('click',function(e){var b=e.target.closest('.tab');if(!b)return;
+    var v=b.dataset.v;
+    tabs.querySelectorAll('.tab').forEach(function(t){t.classList.toggle('on',t===b);});
+    document.querySelectorAll('.view').forEach(function(s){s.classList.toggle('on',s.dataset.v===v);});
+    if(v==='health'){drawHealth();}
+    window.scrollTo({top:0,behavior:'smooth'});
+  });
+
+  // ---- fleet canvas watches ----
+  var WATCHES=[
+    {name:"Living-room GTX2",fw:"v1.0.3",mac:"··:FE",connected:true,activated:true,battery:78,room:"Living room",rssi:-57,spo2:97,steps:5240,cal:288,dist:3.3,hr:80},
+    {name:"Spare GTX2",fw:"v1.0.3",mac:"··:2A",connected:true,activated:false,battery:64,room:"Office",rssi:-71,spo2:98,steps:1120,cal:96,dist:0.7,hr:74}
+  ];
+  var GOAL={steps:8000,cal:600,dist:6};
+  var fleet=document.getElementById('fleet');
+  WATCHES.forEach(function(w,idx){
+    var el=document.createElement('div');el.className='card';
+    el.innerHTML='<div class="watch"><div class="head">'+
+      '<span class="dot '+(w.connected?'live':'off')+'"></span>'+
+      '<span class="id"><b>'+w.name+'</b><span class="m">'+w.fw+' · '+w.mac+'</span></span>'+
+      (w.activated?'<span class="pill active">active</span>':'')+
+      '<span class="pill '+(w.connected?'on':'gone')+'">'+(w.connected?'connected':'offline')+'</span>'+
+      '</div>'+
+      '<canvas class="face" id="face'+idx+'" width="180" height="180"></canvas>'+
+      '<div class="side">'+
+        '<div class="stat"><span class="k">Battery</span><span class="v ok">'+w.battery+'%</span></div>'+
+        '<div class="stat"><span class="k">Room</span><span class="v">'+w.room+'</span></div>'+
+        '<div class="stat"><span class="k">SpO₂</span><span class="v spo2">'+w.spo2+'%</span></div>'+
+        '<div class="stat"><span class="k">Link</span><span class="v">'+w.rssi+' dBm</span></div>'+
+        '<div class="ctl">'+(w.activated?'':'<button class="b prim">Activate</button>')+'<button class="b" onclick="shakeFace('+idx+')">Buzz</button><button class="b">Sync</button></div>'+
+      '</div></div>';
+    fleet.appendChild(el);
+    drawFace(document.getElementById('face'+idx),w);
+  });
+
+  function drawFace(cv,w){
+    var ctx=cv.getContext('2d'),DPR=Math.min(devicePixelRatio||1,2),S=180;
+    cv.width=S*DPR;cv.height=S*DPR;cv.style.width=S+'px';cv.style.height=S+'px';ctx.scale(DPR,DPR);
+    var C=S/2;
+    ctx.fillStyle='#000';ctx.beginPath();ctx.arc(C,C,C,0,Math.PI*2);ctx.fill();
+    function ring(r,pct,col){ctx.beginPath();ctx.strokeStyle='rgba(255,255,255,0.10)';ctx.lineWidth=11;ctx.lineCap='round';ctx.arc(C,C,r,0,Math.PI*2);ctx.stroke();
+      ctx.beginPath();ctx.strokeStyle=col;ctx.lineWidth=11;ctx.lineCap='round';ctx.arc(C,C,r,-Math.PI/2,-Math.PI/2+Math.PI*2*Math.min(pct,1));ctx.stroke();}
+    ring(70,w.steps/GOAL.steps,'#7aa2f7');ring(54,w.cal/GOAL.cal,'#f5a623');ring(38,w.dist/GOAL.dist,'#43d17a');
+    function txt(s,y,size,col,wt){ctx.fillStyle=col;ctx.textAlign='center';ctx.textBaseline='middle';ctx.font=(wt||600)+' '+size+'px ui-monospace,Menlo,monospace';ctx.fillText(s,C,y);}
+    var d=new Date(),hh=('0'+d.getHours()).slice(-2),mm=('0'+d.getMinutes()).slice(-2);
+    txt(hh+':'+mm,C-22,15,'#e8edf4',600);txt(w.steps.toLocaleString(),C+6,34,'#fff',700);
+    txt('STEPS',C+26,9,'#8b98a9',600);txt('♥ '+w.hr+'   '+w.cal+' kcal',C+46,10,'#8b98a9',500);
+  }
+  window.shakeFace=function(idx){var f=document.getElementById('face'+(idx||0));if(!f)return;f.classList.remove('buzzing');void f.offsetWidth;f.classList.add('buzzing');};
+
+  // ---- health arcs ----
+  var drawn=false;
+  function setArc(id,r,pct){var el=document.getElementById(id);if(!el)return;var c=2*Math.PI*r;el.style.strokeDasharray=c;el.style.strokeDashoffset=c;
+    requestAnimationFrame(function(){requestAnimationFrame(function(){el.style.strokeDashoffset=c*(1-Math.min(pct,1));});});}
+  function setGauge(id,pct){var el=document.getElementById(id);if(!el)return;var L=el.getTotalLength();el.style.strokeDasharray=L;el.style.strokeDashoffset=L;el.style.transition='stroke-dashoffset 1.3s cubic-bezier(.22,1,.36,1)';
+    requestAnimationFrame(function(){requestAnimationFrame(function(){el.style.strokeDashoffset=L*(1-pct);});});}
+  window.drawHealth=function(){
+    setArc('h-steps',90,5240/8000);setArc('h-cal',68,288/600);setArc('h-dist',46,3.3/6);
+    setGauge('g-spo2',(97-85)/15);setGauge('g-stress',34/100);setGauge('g-hrv',62/150);
+    if(drawn)return;drawn=true;
+    var pts=[],base=80;for(var i=0;i<40;i++){base+=(Math.random()-0.5)*6;base=Math.max(72,Math.min(90,base));pts.push([i/39*320,82-((base-66)/30)*72]);}
+    var d='M'+pts.map(function(p){return p[0].toFixed(1)+' '+p[1].toFixed(1)}).join(' L ');
+    var svg=document.getElementById('hrspark');
+    var a=document.createElementNS('http://www.w3.org/2000/svg','path');a.setAttribute('d',d+' L 320 82 L 0 82 Z');a.setAttribute('fill','var(--heart-soft)');svg.appendChild(a);
+    var l=document.createElementNS('http://www.w3.org/2000/svg','path');l.setAttribute('d',d);l.setAttribute('fill','none');l.setAttribute('stroke','var(--heart)');l.setAttribute('stroke-width','2');l.setAttribute('stroke-linejoin','round');svg.appendChild(l);
+  };
+
+  // ---- advanced unlock ----
+  window.toggleUnlock=function(){var t=document.getElementById('unlock');var on=t.classList.toggle('on');
+    ['probecard','camcard'].forEach(function(id){document.getElementById(id).classList.toggle('locked',!on);});};
+})();
+</script>
+</body>
+</html>

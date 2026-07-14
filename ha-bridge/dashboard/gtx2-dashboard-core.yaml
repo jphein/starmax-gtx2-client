@@ -1,0 +1,384 @@
+# ═══════════════════════════════════════════════════════════════════════════
+#  Starmax GTX2 — CONTROL CENTER  (ZERO-HACS fallback)
+# ═══════════════════════════════════════════════════════════════════════════
+#  Same 4-view IA and GB-equivalent feature coverage as gtx2-dashboard.yaml,
+#  but using ONLY built-in cards (button, tile, gauge, glance, entities,
+#  history-graph, logbook, markdown, conditional). No HACS, no custom JS.
+#  Views use `masonry` for maximum compatibility.
+#
+#  Register identically (drop the `resources:` block — no JS needed):
+#    lovelace:
+#      dashboards:
+#        gtx2-dashboard:
+#          mode: yaml
+#          title: GTX2
+#          icon: mdi:watch-variant
+#          filename: dashboards/gtx2-dashboard-core.yaml
+#
+#  Entity/service contract is identical to gtx2-dashboard.yaml — see that
+#  file's header or README.md → "Entity contract".
+#
+#  MULTI-WATCH note: without the custom fleet card or auto-entities (HACS),
+#  static YAML can't enumerate an unknown number of watches. The Watches view
+#  shows the bridge registry + ONE example per-watch block — duplicate that
+#  block per slug you run. The Health/Control views operate on the SELECTED
+#  target (input_select.gtx2_target_watch → un-slugged gtx2_* proxies).
+# ═══════════════════════════════════════════════════════════════════════════
+
+title: GTX2
+views:
+
+  # ══════════════════════════ VIEW 1 · WATCHES ══════════════════════════
+  - title: Watches
+    path: gtx2
+    icon: mdi:watch-variant
+    type: masonry
+    cards:
+      - type: markdown
+        content: >
+          ## ⌚ GTX2 fleet
+
+          **{{ states('sensor.gtx2_bridge') }}** watches ·
+          bridge {% if is_state('binary_sensor.gtx2_bridge_healthy','on') %}**healthy**{% else %}**down**{% endif %}
+      - type: glance
+        title: Bridge
+        columns: 3
+        state_color: true
+        entities:
+          - entity: sensor.gtx2_bridge
+            name: Watches
+          - entity: binary_sensor.gtx2_bridge_healthy
+            name: Bridge
+          - entity: button.gtx2_scan
+            name: Rescan
+      # ── Example per-watch block (duplicate per slug: living, spare, …) ──
+      - type: glance
+        title: Living-room GTX2   # ← rename per watch
+        columns: 4
+        state_color: true
+        entities:
+          - entity: binary_sensor.gtx2_living_connected
+            name: Link
+          - entity: sensor.gtx2_living_battery
+            name: Battery
+          - entity: sensor.gtx2_living_heart_rate
+            name: HR
+          - entity: sensor.gtx2_living_room
+            name: Room
+      - type: horizontal-stack
+        cards:
+          - type: button
+            name: Activate
+            icon: mdi:check-decagram
+            show_state: false
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.gtx2_living_activate
+          - type: button
+            name: Buzz
+            icon: mdi:vibrate
+            show_state: false
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.gtx2_living_buzz
+          - type: button
+            name: Sync
+            icon: mdi:heart-cog
+            show_state: false
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.gtx2_living_sync_health
+
+  # ══════════════════════════ VIEW 2 · HEALTH ═══════════════════════════
+  - title: Health
+    path: health
+    icon: mdi:heart-pulse
+    type: masonry
+    cards:
+      - type: markdown
+        content: "## 🏃 Today"
+      - type: horizontal-stack
+        cards:
+          - type: gauge
+            entity: sensor.gtx2_steps
+            name: Steps
+            min: 0
+            max: 8000
+            needle: true
+            severity: { red: 0, yellow: 3000, green: 6000 }
+          - type: gauge
+            entity: sensor.gtx2_calories
+            name: Calories
+            unit: kcal
+            min: 0
+            max: 600
+            needle: true
+            severity: { red: 0, yellow: 250, green: 450 }
+          - type: gauge
+            entity: sensor.gtx2_distance
+            name: Distance
+            unit: km
+            min: 0
+            max: 6
+            needle: true
+            severity: { red: 0, yellow: 2, green: 4 }
+      - type: entities
+        title: Activity goals
+        icon: mdi:target-variant
+        show_header_toggle: false
+        entities:
+          - entity: number.gtx2_goal_steps
+            name: Steps goal
+          - entity: number.gtx2_goal_calories
+            name: Calories goal
+          - entity: number.gtx2_goal_distance
+            name: Distance goal (km)
+
+      - type: markdown
+        content: "## ❤️ Cardio, stress & HRV"
+      - type: horizontal-stack
+        cards:
+          - type: tile
+            entity: sensor.gtx2_heart_rate
+            name: Heart rate
+            icon: mdi:heart-pulse
+            color: pink
+          - type: tile
+            entity: sensor.gtx2_spo2
+            name: SpO₂
+            icon: mdi:water-percent
+            color: cyan
+      - type: horizontal-stack
+        cards:
+          - type: gauge
+            entity: sensor.gtx2_stress
+            name: Stress
+            min: 0
+            max: 100
+            needle: true
+            severity: { green: 0, yellow: 40, red: 70 }
+          - type: gauge
+            entity: sensor.gtx2_hrv
+            name: HRV
+            unit: ms
+            min: 0
+            max: 150
+            needle: true
+            severity: { red: 0, yellow: 40, green: 70 }
+
+      - type: markdown
+        content: "## 😴 Sleep & workouts"
+      - type: horizontal-stack
+        cards:
+          - type: tile
+            entity: sensor.gtx2_sleep
+            name: Sleep
+            icon: mdi:sleep
+            color: indigo
+          - type: tile
+            entity: sensor.gtx2_last_workout
+            name: Last workout
+            icon: mdi:run-fast
+            color: teal
+      - type: logbook
+        title: Recent workouts
+        hours_to_show: 336
+        entities:
+          - sensor.gtx2_last_workout
+
+      - type: history-graph
+        title: HR · SpO₂ · steps · battery (24h)
+        hours_to_show: 24
+        entities:
+          - entity: sensor.gtx2_heart_rate
+            name: HR
+          - entity: sensor.gtx2_spo2
+            name: SpO₂
+          - entity: sensor.gtx2_steps
+            name: Steps
+          - entity: sensor.gtx2_battery
+            name: Battery
+
+  # ══════════════════════════ VIEW 3 · CONTROL ══════════════════════════
+  - title: Control
+    path: control
+    icon: mdi:tune-variant
+    type: masonry
+    cards:
+      - type: entities
+        title: Target watch
+        icon: mdi:target
+        show_header_toggle: false
+        entities:
+          - entity: input_select.gtx2_target_watch
+            name: Commands act on
+          - entity: sensor.gtx2_battery
+            name: Battery
+          - entity: sensor.gtx2_room
+            name: Room
+          - entity: sensor.gtx2_firmware
+            name: Firmware
+
+      - type: markdown
+        content: "## 🔗 Connect & control"
+      - type: horizontal-stack
+        cards:
+          - type: button
+            name: Activate
+            icon: mdi:check-decagram
+            tap_action: { action: perform-action, perform_action: gtx2.activate }
+          - type: button
+            name: Buzz / find
+            icon: mdi:vibrate
+            tap_action: { action: perform-action, perform_action: gtx2.buzz }
+      - type: horizontal-stack
+        cards:
+          - type: button
+            name: Set time
+            icon: mdi:clock-check-outline
+            tap_action: { action: perform-action, perform_action: gtx2.sync_time }
+          - type: button
+            name: Sync health
+            icon: mdi:heart-cog
+            tap_action: { action: perform-action, perform_action: gtx2.sync_health }
+
+      - type: markdown
+        content: "## 🎨 Personalization"
+      - type: button
+        name: Push weather
+        icon: mdi:weather-partly-cloudy
+        tap_action: { action: perform-action, perform_action: gtx2.push_weather }
+      - type: entities
+        title: Watch face & display
+        show_header_toggle: false
+        state_color: true
+        entities:
+          - entity: select.gtx2_watchface
+            name: Watch face (dial)
+          - entity: select.gtx2_date_format
+            name: Date format
+          - entity: switch.gtx2_aod
+            name: Always-on display
+          - entity: switch.gtx2_world_clock
+            name: World clock
+          - entity: switch.gtx2_weather
+            name: Weather feature
+          - entity: switch.gtx2_hr_monitor
+            name: HR auto-monitor
+
+      - type: markdown
+        content: "## 🔔 Notifications & calls"
+      - type: entities
+        show_header_toggle: false
+        entities:
+          - entity: input_text.gtx2_notify_text
+            name: Message
+      - type: button
+        name: Send to wrist
+        icon: mdi:send-circle-outline
+        tap_action: { action: perform-action, perform_action: gtx2.notify }
+      - type: entities
+        show_header_toggle: false
+        state_color: true
+        entities:
+          - entity: switch.gtx2_call_alerts
+            name: Incoming-call alert
+
+      - type: markdown
+        content: "## ⏰ Alarms (max 3)"
+      - type: entities
+        show_header_toggle: false
+        state_color: true
+        entities:
+          - entity: switch.gtx2_alarm_1
+            name: Alarm 1
+          - entity: switch.gtx2_alarm_2
+            name: Alarm 2
+          - entity: switch.gtx2_alarm_3
+            name: Alarm 3
+          - type: divider
+          - entity: input_datetime.gtx2_alarm_time
+            name: New time
+          - entity: input_text.gtx2_alarm_label
+            name: New label
+      - type: button
+        name: Set alarm
+        icon: mdi:alarm-plus
+        tap_action: { action: perform-action, perform_action: gtx2.set_alarm }
+
+      - type: markdown
+        content: "## 🎵 Music — the watch's media keys drive this player"
+      - type: media-control
+        entity: media_player.gtx2_music_target
+
+      - type: entities
+        title: Sync status
+        icon: mdi:sync
+        show_header_toggle: false
+        state_color: true
+        entities:
+          - entity: sensor.gtx2_last_sync
+            name: Health last synced
+          - entity: sensor.gtx2_last_time_sync
+            name: Time last pushed
+          - entity: sensor.gtx2_last_weather_push
+            name: Weather last pushed
+
+  # ══════════════════════════ VIEW 4 · ADVANCED ═════════════════════════
+  - title: Advanced
+    path: advanced
+    icon: mdi:alert-octagon
+    type: masonry
+    cards:
+      - type: markdown
+        content: >
+          ## ⚠️ Advanced / unverified
+
+          Can **brick a watch** or trigger **guarded** hardware — kept off the
+          default views. **Flashing is CLI-only**; this dashboard cannot arm a
+          flash. You get the **read-only OTA probe** + version/allowlist only.
+          Unlock below; actions are confirmation-gated.
+      - type: entities
+        show_header_toggle: false
+        state_color: true
+        entities:
+          - entity: input_boolean.gtx2_advanced_unlock
+            name: 🔓 Unlock advanced tools
+      - type: conditional
+        conditions:
+          - entity: input_boolean.gtx2_advanced_unlock
+            state: "on"
+        card:
+          type: vertical-stack
+          cards:
+            - type: button
+              name: Probe firmware (read-only)
+              icon: mdi:radar
+              tap_action:
+                action: perform-action
+                perform_action: gtx2.ota_probe
+                confirmation:
+                  text: Run the READ-ONLY OTA probe? (writes nothing)
+            - type: entities
+              title: Probe result
+              show_header_toggle: false
+              state_color: true
+              entities:
+                - entity: sensor.gtx2_ota_status
+                  name: OTA status
+                - entity: sensor.gtx2_fw_allowlist
+                  name: Verified-safe allowlist
+            - type: button
+              name: Camera shutter (guarded)
+              icon: mdi:camera-iris
+              tap_action:
+                action: perform-action
+                perform_action: gtx2.camera_shutter
+                confirmation:
+                  text: Fire the remote camera shutter on the selected watch?
