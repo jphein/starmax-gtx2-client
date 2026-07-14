@@ -304,6 +304,7 @@ bool Reassembler::feed(const uint8_t *pdu, size_t len, std::vector<Frame> &out) 
   }
   if (pdu[0] == CONT || pdu[0] == MIDDLE) {
     if (!open_) return false;  // orphan continuation
+    if (len < 2) { reset(); return false; }  // undersized continuation: [pdu+2, pdu+len) is an invalid range → OOB read (untrusted radio input)
     buf_.insert(buf_.end(), pdu + 2, pdu + len);
     try_complete(false, out);
     return true;
