@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Convenience launcher for the Starmax GTX2 CLI.
+# Usage:  ./starmax <command> [args]      (run from anywhere; cd's itself)
+#   ./starmax scan                                  # find advertising watches
+#   ./starmax --address <MAC> sync-health           # pull health data
+#   ./starmax --address <MAC> flash-firmware <img.ota> --probe   # read-only OTA probe
+#   ./starmax commands                              # list every module command
+# --address is a GLOBAL flag: it goes BEFORE the subcommand.
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$DIR/starmax-client" && exec venv/bin/python -m starmax_client "$@"

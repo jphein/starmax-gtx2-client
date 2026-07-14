@@ -275,14 +275,14 @@
     <span style="color:var(--faint)"> · branch feat/starmax-gtx2 · 50 tests · 9 commits held · target: Codeberg fork</span></p>
 
   <h2>Investigated &amp; closed</h2>
-  <p class="sub">Chased to a definitive answer. Conclusions, not gaps — the data isn't there to get.</p>
+  <p class="sub">Chased to a definitive answer — a documented hardware limit, or (for custom firmware) a proof on real hardware.</p>
   <div class="findings">
     <div class="finding"><span class="verdict">No path</span><div class="body"><b>Raw accelerometer stream</b><p>The LIS2DH12's raw XYZ is chip-internal only; stock firmware never exposes it over BLE. Derived step counts are pollable; raw motion is not.</p></div></div>
     <div class="finding"><span class="verdict">No path</span><div class="body"><b>Live push / streaming</b><p>No push channel — every live value is a polled request. Poll fast for near-real-time; true streaming doesn't exist.</p></div></div>
     <div class="finding"><span class="verdict">No path</span><div class="body"><b>GPS route / polyline</b><p>Two GPS-locked walks stored no track; the watch shows no map. GPS drives distance &amp; pace only — the route is never retained.</p></div></div>
     <div class="finding"><span class="verdict">Not on watch</span><div class="body"><b>Blood pressure</b><p>No BP category exists in the watch's health surface — the dashboard card has no sensor behind it on this device.</p></div></div>
     <div class="finding"><span class="verdict">Not on watch</span><div class="body"><b>Body energy</b><p>Not among the categories the watch emits ({0,1,2,3,4,5,7}) — another dashboard card with no data source here.</p></div></div>
-    <div class="finding"><span class="verdict">No-go</span><div class="body"><b>Custom firmware</b><p>Feasible (Actions M33 + Zephyr) but no proven un-brick path on the single unit — power-only pogo pads, no data port. Not attempted.</p></div></div>
+    <div class="finding"><span class="verdict" style="color:var(--ok)">Proven</span><div class="body"><b>Custom firmware — flashed &amp; running</b><p>Repacked stock v1.0.3 with a marker string, recomputed its CRCs, and flashed it onto a spare over BLE with our own clean-room tool. The watch CRC-verified the whole image (D4 ack <code>d40000</code>), committed, rebooted, and boots it — <b>v1.0.3 confirmed on-device</b>. There is no signature check: CRC-16 integrity only. Scope: guaranteed-boot images onto a designated spare; a wired un-brick path for a <i>bad</i> image is still unproven, so the flasher refuses anything but a verified allowlist entry pre-teardown.</p></div></div>
   </div>
 
   <h2>Protocol decode</h2>
@@ -318,7 +318,7 @@
     <div class="spec"><div class="k">Accelerometer</div><div class="v">ST LIS2DH12</div></div>
     <div class="spec"><div class="k">Display</div><div class="v">466 × 466 round OLED</div></div>
     <div class="spec"><div class="k">Transport</div><div class="v">BLE GATT 0x0FF0 · classic BR/EDR</div></div>
-    <div class="spec"><div class="k">Firmware</div><div class="v">Zephyr RTOS + LVGL</div></div>
+    <div class="spec"><div class="k">Firmware</div><div class="v">Zephyr RTOS + LVGL · &ldquo;Kriki OS&rdquo;</div></div>
   </div>
 
   <footer>
