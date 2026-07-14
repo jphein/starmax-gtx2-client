@@ -129,6 +129,25 @@
   </section>
 
   <section class="step">
+    <h2><span class="n">📷</span> FCC internal photos — the board, before you open</h2>
+    <p class="intro">From the public FCC filing (ID <code>2ASAU-GTX2</code>) — this is the <b>exact GTX2 board</b>, so you know what you're looking at once you're in. Fine pad detail still comes from <b>your</b> macros; these give you the layout + landmarks.</p>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin-top:14px">
+      <figure style="margin:0">
+        <img src="fcc/board-incase.jpg" alt="GTX2 component side, back removed, in case" style="width:100%;display:block;border-radius:10px;border:1px solid var(--border,#29323f)">
+        <figcaption style="font-size:12.5px;color:var(--muted,#8b98a9);margin-top:6px;line-height:1.5"><b>Component side, back off</b> (Fig 3). Silk <code>CB05-MTL MB V1.2</code>. The <b>ATS3085S4</b> SoC is center-right; the <b>XT25F128F</b> flash sits just below-left of it; the <b>crown</b> is at 3 o'clock; battery leads (B+/B−, A+/A−) tack to the left edge. <b>★ Hunt the SWD / test-point pads just NW of the SoC.</b></figcaption>
+      </figure>
+      <figure style="margin:0">
+        <img src="fcc/board-front.jpg" alt="GTX2 bare board, component side" style="width:100%;display:block;border-radius:10px;border:1px solid var(--border,#29323f)">
+        <figcaption style="font-size:12.5px;color:var(--muted,#8b98a9);margin-top:6px;line-height:1.5"><b>Bare board, component side</b> (Fig 10) — same layout, out of the case. The 2–6-gold-pad <b>SWD/UART cluster</b> hides near the SoC edge or under the display FPC.</figcaption>
+      </figure>
+      <figure style="margin:0">
+        <img src="fcc/board-back.jpg" alt="GTX2 bare board, solder/shield side" style="width:100%;display:block;border-radius:10px;border:1px solid var(--border,#29323f)">
+        <figcaption style="font-size:12.5px;color:var(--muted,#8b98a9);margin-top:6px;line-height:1.5"><b>Solder / shield side</b> (Fig 9) — RF cans. Pads can also live <i>under</i> a can or beside the FPC — check both faces.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="step">
     <h2><span class="n">02</span> The photo shot-list</h2>
     <p class="intro">Tick each as you capture it. <b>★ starred = the recovery gate</b> — the most important shots.</p>
     <div class="progress"><span id="count">0 / 12 captured</span><span class="bar"><i id="fill"></i></span></div>
