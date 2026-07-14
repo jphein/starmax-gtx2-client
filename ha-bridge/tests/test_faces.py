@@ -1,0 +1,64 @@
+"""The notification-face renderer must emit a VALID, MINIMAL native dial blob."""
+from __future__ import annotations
+
+import pytest
+
+from starmax_client import dialfmt, dialtranscode
+
+from gtx2_bridge import faces
+
+
+def test_build_notification_blob_parses_as_a_valid_dial():
+    blob = faces.build_notification_blob("Front Door", "Motion detected", footer="14:32")
+    parsed = dialfmt.parse_blob(blob)                 # raises DialFormatError if malformed
+    assert parsed.name == "NOTIFY"
+    # minimal asset set: manifest + file table + background + preview (no live glyph fonts)
+    assert parsed.asset_names == ["dial.json", "file.json", "BG_0565.bmp", "preview_0565.bmp"]
+
+
+def test_background_is_rgb565_and_full_screen():
+    blob = faces.build_notification_blob("Hi")
+    parsed = dialfmt.parse_blob(blob)
+    atype, w, h, raw = dialtranscode.decode_image(parsed.get("BG_0565.bmp"))
+    assert atype == dialtranscode.ASSET_RGB565     # 2 B/px, not RGBA — the small-blob choice
+    assert (w, h) == (faces.W, faces.H) == (466, 466)
+    assert len(raw) == 466 * 466 * 2               # decodes back to full RGB565
+
+
+def test_blob_is_small_relative_to_a_full_dial():
+    """A solid-bg notification (LZ4-crushed) must be far smaller than a ~231 KB stock dial."""
+    blob = faces.build_notification_blob("Alarm", "Garage door left open for 20 minutes")
+    assert len(blob) < 60_000, f"blob {len(blob)}B is not minimal — push would be slow"
+
+
+def test_manifest_is_valid_json_and_names_the_background():
+    import json
+    blob = faces.build_notification_blob("Hi", name="TESTFACE")
+    parsed = dialfmt.parse_blob(blob)
+    manifest = json.loads(parsed.get("dial.json"))
+    assert manifest["name"] == "TESTFACE"
+    assert manifest["resolution_ratio"] == "466x466" and manifest["platform"] == "ats3085s"
+    bg = manifest["item"][0]
+    assert bg["type"] == "background" and bg["picture"] == "BG_0565.bmp"
+
+
+def test_long_body_wraps_without_error():
+    body = "This is a very long notification body that must wrap across multiple lines " * 3
+    blob = faces.build_notification_blob("Long", body)
+    assert dialfmt.parse_blob(blob).name == "NOTIFY"
+
+
+def test_dial_name_is_sanitised_to_ascii_and_length():
+    blob = faces.build_notification_blob("Hi", name="a-name-with-émojis-🚨-and-way-too-many-chars")
+    parsed = dialfmt.parse_blob(blob)
+    assert parsed.name.isascii() and 0 < len(parsed.name) <= 29
+
+
+def test_missing_icon_raises_faceerror():
+    with pytest.raises(faces.FaceError):
+        faces.build_notification_blob("Hi", icon="/no/such/icon.png")
+
+
+def test_bad_colour_raises_faceerror():
+    with pytest.raises(faces.FaceError):
+        faces.build_notification_blob("Hi", bg="not-a-colour")

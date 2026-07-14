@@ -1,0 +1,27 @@
+[project]
+name = "gtx2-ha-bridge"
+version = "0.1.0"
+description = "Home Assistant ⇄ Starmax GTX2 bridge (stock-firmware, [CAP] pushes only)"
+requires-python = ">=3.10"
+# pillow/lz4/bleak are also the starmax-client deps (reused). paho-mqtt is only for `serve`.
+dependencies = ["pillow>=10", "lz4>=4", "bleak>=0.22", "paho-mqtt>=2.0"]
+
+[project.optional-dependencies]
+test = ["pytest>=7", "pyyaml>=6"]
+
+[project.scripts]
+gtx2-bridge = "gtx2_bridge.cli:main"
+
+[tool.pytest.ini_options]
+# Put this package AND the sibling starmax-client on the path so tests reuse the real library
+# with no install step (mirrors starmax-client/pyproject.toml).
+pythonpath = [".", "../starmax-client"]
+testpaths = ["tests"]
+addopts = "-q"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["gtx2_bridge"]

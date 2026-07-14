@@ -1,0 +1,8 @@
+# gtx2-ha-bridge runtime deps.
+# pillow + lz4 + bleak are ALSO the starmax-client deps (the bridge reuses that library, which
+# it finds on sys.path via gtx2_bridge/_paths.py — no install of starmax-client needed).
+pillow>=10
+lz4>=4
+bleak>=0.22
+# Only needed for `gtx2-bridge serve` (the MQTT daemon); CLI/tests work without it.
+paho-mqtt>=2.0
