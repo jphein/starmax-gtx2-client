@@ -12,7 +12,7 @@ from this Linux desktop. It speaks the watch's custom BLE command protocol direc
 > **📖 Full command reference:** [`docs/command-reference.md`](docs/command-reference.md) — the
 > **8 core verbs** + **40 auto-discovered module commands across 6 groups**, each with
 > `[CAP]`/`[SCHEMA]` confidence tags, wire opcodes, and examples. Run `commands --list` for the
-> always-authoritative set. **306 offline tests** green.
+> always-authoritative set. **369 offline tests** green.
 >
 > 🖥️ Big picture: the [project README](../README.md) and the live
 > [status &amp; control dashboard](../site/index.html) (`xdg-open site/index.html`).
