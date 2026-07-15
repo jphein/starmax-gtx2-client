@@ -55,7 +55,8 @@ command; it never holds a persistent link).
 
 | `role` | `fallback_only` | Meaning | Commands |
 |---|---|---|---|
-| **`node`** | `true` | Node holding the watch is primary; **bridge runs it only if no node holds the watch**. (JP's proven node-capable set.) | `find` · `activate` · `set-time` · `weather` · `sync-health` · `dial-list` · `dial-switch` · `alarm-set` |
+| **`node`** (+fallback) | `true` | Node holding the watch is primary; the **bridge runs it only if no node holds the watch** (the wrapper carries an `fb_script`). | `find` · `activate` · `set-time` · `weather` · `sync-health` |
+| **`node`** (node-only) | `false` | Node-delegated but **no host-bridge fallback** — the wrapper has no `fb_script`, so it **no-ops with a warning** when no node holds the watch. Node-only by design (#21 ruling b): not time-critical, and we're retiring bridge scripts, not adding them. | `alarm-set` · `dial-switch` · `dial-list` |
 | **`render`** | `false` | **Permanent bridge job.** Produce the face blob off-node; the node pushes it. | `notify` (render half) · `dial-push` render input |
 | **`classic-notify`** | `false` | **Permanent bridge job**, LE-impossible on a node. *Reserved* — no live command yet (see Roadmap). | *(reserved)* |
 | **`host`** | `false` | Bridge-only for now: advanced/file ops + settings with **no node method yet** (candidates for #19). | `dial-push` (from host file) · `feature-bitmap` · `user-profile` · `alarm-get` · `setting-query` · `aod` · `world-clock` · `date-format` · `sport-goals` · `device-state` · `wrist-raise` · `sedentary` · `drink-water` · `event-reminders` |
@@ -65,8 +66,11 @@ Notes:
 - `notify` is a **hybrid today** (renders *and* pushes over BLE). Post-#37 the bridge does the
   render only; the node does the push. It is labeled `render` because rendering is its permanent
   half. The live-push half survives as a `fallback_only` last-resort path.
-- `role="node"` commands are **not removed** — the bridge can still execute them, but only as the
-  labeled last-resort. That preserves the "watch is in no room" case (#35's last checkbox).
+- **node+fallback** commands are **not removed** from the bridge — it still executes them, but only
+  as the labeled last-resort (`fb_script`). That preserves the "watch is in no room" case (#35's
+  last checkbox). **node-only** commands (`alarm-set`/`dial-switch`/`dial-list`) have no bridge
+  fallback: when no node holds the watch they no-op with a warning (the manifest exposes them under
+  `node_only`, distinct from `fallback_only`).
 - `activate` is node-delegated because the node runs the bind handshake **on connect** for every
   watch it claims; the bridge's `activate` stays as the last-resort for a fresh-from-box watch that
   no node can yet claim.

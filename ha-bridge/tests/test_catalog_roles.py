@@ -1,22 +1,36 @@
-"""Role labels (docs/gtx2-bridge-reduced-role.md, #20) — clean partition, drift-locked."""
+"""Role labels (docs/gtx2-bridge-reduced-role.md, #21 ruling b) — 4-way partition, drift-locked."""
 from gtx2_bridge import catalog
 
-
-def test_role_is_a_clean_partition():
-    node = set(catalog.node_delegated()); perm = set(catalog.bridge_permanent())
-    host = set(catalog.host_commands()); allc = set(catalog.CATALOG)
-    assert node | perm | host == allc, "every command must have exactly one role"
-    assert node & perm == set() and node & host == set() and perm & host == set()
+NODE_FALLBACK = {"find", "activate", "set-time", "weather", "sync-health"}
+NODE_ONLY = {"alarm-set", "dial-switch", "dial-list"}
+RENDER = {"notify"}
 
 
-def test_node_delegated_is_the_pinned_set():
-    assert set(catalog.node_delegated()) == {
-        "find", "activate", "set-time", "weather", "sync-health",
-        "dial-list", "dial-switch", "alarm-set"}
+def test_four_way_partition_covers_every_command():
+    nf = set(catalog.fallback_only_commands())
+    no = set(catalog.node_only_commands())
+    perm = set(catalog.bridge_permanent())
+    host = set(catalog.host_commands())
+    allc = set(catalog.CATALOG)
+    assert nf == NODE_FALLBACK
+    assert no == NODE_ONLY
+    assert perm == RENDER
+    # disjoint + total
+    groups = [nf, no, perm, host]
+    for i in range(len(groups)):
+        for j in range(i + 1, len(groups)):
+            assert groups[i].isdisjoint(groups[j]), (groups[i] & groups[j])
+    assert nf | no | perm | host == allc
 
 
-def test_fallback_only_equals_node_delegated():
-    assert set(catalog.fallback_only_commands()) == set(catalog.node_delegated())
+def test_node_delegated_is_both_node_subclasses():
+    assert set(catalog.node_delegated()) == NODE_FALLBACK | NODE_ONLY
+
+
+def test_node_only_have_no_fallback():
+    for n in catalog.node_only_commands():
+        c = catalog.CATALOG[n]
+        assert c.role == "node" and c.fallback_only is False
 
 
 def test_notify_is_the_permanent_render_job():
@@ -30,9 +44,10 @@ def test_danger_stays_host_only_and_off_dashboard():
         assert c.role == "host" and c.fallback_only is False and c.ha_expose is False
 
 
-def test_manifest_exposes_roles():
+def test_manifest_exposes_node_only_and_fallback():
     m = catalog.manifest()
+    assert set(m["fallback_only"]) == NODE_FALLBACK
+    assert set(m["node_only"]) == NODE_ONLY
     assert set(m["roles"]) == {"node", "bridge_permanent", "host"}
-    assert m["fallback_only"] == catalog.fallback_only_commands()
     for c in m["commands"]:
         assert "role" in c and "fallback_only" in c
