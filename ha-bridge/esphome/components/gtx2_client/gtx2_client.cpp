@@ -309,6 +309,28 @@ void GTX2Client::switch_dial(uint32_t dial_id) {
   this->send_frame_(gtx2_proto::build_dial_switch(dial_id, 0, 0, this->next_seq_()));
 }
 
+void GTX2Client::probe_switch(uint32_t dial_id, uint32_t opcode, uint32_t flag) {
+  // [PROBE] Build the SAME nested DialInfo payload build_dial_switch uses, but send it under a
+  // caller-chosen C1 opcode + flag. The 0x16-set and D4-auto-activate paths are both no-ops on this
+  // watch (uncaptured guesses), so sweep 0xED / 0x6D / 0x16+flag=1 from HA to find the real activate
+  // opcode; read the active-face text sensor after each. Temporary RE aid.
+  if (!this->connected_ || this->write_handle_ == 0) {
+    ESP_LOGW(TAG, "[%s] probe_switch: not connected — dropped", this->node_());
+    return;
+  }
+  gtx2_proto::PbWriter info;
+  info.varint(1, 1).varint(2, dial_id).varint(3, 0).varint(4, 0);   // {isSelected=1, dialId, color=0, align=0}
+  gtx2_proto::PbWriter w;
+  w.varint(1, 2).message(2, info.data());                            // outer {f1=2, f2=DialInfo}
+  gtx2_proto::Bytes frame =
+      gtx2_proto::build_command(static_cast<uint8_t>(opcode), w.data(),
+                                static_cast<uint8_t>(flag), this->next_seq_());
+  ESP_LOGI(TAG, "[%s] probe_switch: dial=%u opcode=0x%02x flag=%u (%u-byte C1)", this->node_(),
+           dial_id, static_cast<unsigned>(opcode & 0xFF), static_cast<unsigned>(flag),
+           static_cast<unsigned>(frame.size()));
+  this->send_frame_(frame);
+}
+
 void GTX2Client::set_alarm(int index, int hour, int minute, bool enabled) {
   this->send_frame_(gtx2_proto::build_alarm_set(index, hour, minute, enabled, this->next_seq_()));
 }

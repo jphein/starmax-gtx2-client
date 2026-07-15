@@ -79,6 +79,10 @@ class GTX2Client : public Component,
   void request_health();                          // 0x0e read (activity/HR/SpO2)
   void request_state();                           // 0x05 + 0x16 (firmware / active face)
   void switch_dial(uint32_t dial_id);             // 0x16 [inferred] switch active face
+  // [PROBE] Same nested DialInfo payload as switch_dial, but under a caller-chosen C1 opcode + flag —
+  // sweep candidates (0xED / 0x6D / 0x16+flag=1) to find the REAL activate opcode (0x16-set +
+  // D4-auto are both no-op on this watch). Temporary RE aid; drop once the opcode is captured.
+  void probe_switch(uint32_t dial_id, uint32_t opcode, uint32_t flag);
   void push_weather(int temp_current, int temp_max, int temp_min, int condition,
                     const std::string &city);     // 0x04 enable + 0x12 weather
   void set_alarm(int index, int hour, int minute, bool enabled);  // 0x07
