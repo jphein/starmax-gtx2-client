@@ -106,6 +106,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     vp = sub.add_parser("serve", help="run the MQTT bridge service")
     vp.set_defaults(func=_cmd_serve)
+
+    bp = sub.add_parser("serve-blobs",
+                        help="plain-HTTP render+serve blob endpoint for nodes (render role, no TLS)")
+    bp.set_defaults(func=_cmd_serve_blobs)
     return p
 
 
@@ -171,6 +175,15 @@ def _cmd_serve(config, args) -> int:
         print("warning: GTX2_MAC is the placeholder; commands without an explicit mac will refuse "
               "live sends. Set GTX2_MAC to your watch.", file=sys.stderr)
     asyncio.run(MqttBridge(config).run())
+    return 0
+
+
+def _cmd_serve_blobs(config, args) -> int:
+    """Run the plain-HTTP blob server (render role): nodes fetch face blobs over http:// so the
+    ESP32-C3 avoids the ~40 KB TLS spike that crashes it on >~15 KB blobs. No command plane here."""
+    from . import blobserver
+    blobserver.serve(host=config.blob_host, port=config.blob_port,
+                     blob_dir=config.blob_dir or None)
     return 0
 
 
