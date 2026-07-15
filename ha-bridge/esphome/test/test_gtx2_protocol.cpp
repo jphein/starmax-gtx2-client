@@ -138,6 +138,29 @@ int main() {
     if (t.want_detail) check_eq((std::string("detail ") + t.vec).c_str(), ev.detail, t.want_detail);
   }
 
+  // --- dial-push (D-plane) plan: D3 -> D1 -> D2* -> D4, byte-identical to plan_dial_push ---
+  {
+    const int N = 500;
+    std::vector<uint8_t> blob(N);
+    for (int i = 0; i < N; i++) blob[i] = (uint8_t) ((i * 7 + 3) & 0xFF);  // mirrors gen_golden DIAL_BLOB
+    const int CH = (int) gtx2_proto::DP_CHUNK_MAX;
+    gtx2_proto::Bytes plan = gtx2_proto::build_d3_query();
+    gtx2_proto::Bytes d1 = gtx2_proto::build_d1_announce("custom_id_25022.bin", (uint32_t) N);
+    plan.insert(plan.end(), d1.begin(), d1.end());
+    for (int off = 0; off < N; off += CH) {
+      int n = (N - off < CH) ? (N - off) : CH;
+      gtx2_proto::Bytes c = gtx2_proto::build_d2_chunk((uint8_t) ((off / CH) & 0xFF), blob.data() + off, n);
+      plan.insert(plan.end(), c.begin(), c.end());
+    }
+    gtx2_proto::Bytes d4 = gtx2_proto::build_d4_finalize(gtx2_proto::crc16_xmodem(blob.data(), blob.size()));
+    plan.insert(plan.end(), d4.begin(), d4.end());
+    const GoldenVec *v = gv("dial_plan");
+    check("dial_plan present", v != nullptr);
+    if (v)
+      check("dial_plan byte-parity vs plan_dial_push",
+            plan.size() == v->len && std::memcmp(plan.data(), v->bytes, v->len) == 0);
+  }
+
   // --- fragmentation round-trip: a large frame -> PDUs -> reassembled identically ---
   {
     Bytes big = gtx2_proto::build_command(0x16, Bytes(60, 0xAB), 0, 9);

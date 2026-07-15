@@ -21,7 +21,7 @@ _SMARTWATCH = os.path.abspath(os.path.join(_HERE, "..", "..", ".."))
 sys.path.insert(0, os.path.join(_SMARTWATCH, "starmax-client"))
 
 from starmax_client import framing, records  # noqa: E402
-from starmax_client.commands import base, files  # noqa: E402
+from starmax_client.commands import base, files, dials  # noqa: E402
 from starmax_client.commands.base import Alarm, Weather  # noqa: E402
 from starmax_client.commands.settings import build_feature_bitmap  # noqa: E402
 from starmax_client.protobuf import ProtobufWriter  # noqa: E402
@@ -37,6 +37,9 @@ WEATHER = Weather(city="Anytown", month=7, day=14, hour=9, minute=30,
 ALARM = Alarm(index=0, hour=7, minute=30, enabled=True)
 DIAL_ID = 25001
 HEALTH_CAT = 5
+# dial-push (D-plane) fixture: a deterministic 500-byte "container" (mirrored in the C++ test).
+DIAL_PUSH_ID = 25022
+DIAL_BLOB = bytes(((i * 7 + 3) & 0xFF) for i in range(500))
 
 
 def _watch_frame(opcode: int, payload: bytes, *, flag: int = 0, seq: int = SEQ) -> bytes:
@@ -69,6 +72,8 @@ VECS: list[tuple[str, bytes]] = [
     ("dial_list_req", files.build_dial_list_request(seq=SEQ)),
     ("dial_switch", files.build_dial_switch(DIAL_ID, seq=SEQ)),
     ("health_sync", base.build_health_sync(HEALTH_CAT, seq=SEQ)),
+    # bulk-plane dial-push: the full D3->D1->D2*->D4 byte stream (write-with-response paced on-wire).
+    ("dial_plan", b"".join(dials.plan_dial_push(DIAL_BLOB, DIAL_PUSH_ID))),
     # watch->app inbound frames the node must parse + route (CRC-checked):
     ("in_music_play", _watch_frame(0x10, bytes([0x08, 0x01]))),
     ("in_music_prev", _watch_frame(0x10, bytes([0x08, 0x01, 0x10, 0x02]))),

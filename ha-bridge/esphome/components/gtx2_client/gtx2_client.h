@@ -104,6 +104,14 @@ class GTX2Client : public Component,
   }
   const char *node_() const;
 
+  // --- dial-push (D-plane bulk transfer) state machine ---
+  // Streams the native dial container over the bulk plane (D3->D1->D2*->D4). Each raw frame is a
+  // write-WITH-response so the ATT-layer ack paces the stream (write-without-response fire-hoses and
+  // the watch drops the tail — the 231KB→84KB failure); we advance one frame per WRITE_CHAR_EVT.
+  void dp_write_(const gtx2_proto::Bytes &frame);   // raw write-WITH-response (no C1 fragmentation)
+  void dp_advance_();                                // send the next plan frame on WRITE_CHAR_EVT
+  void dp_abort_(const char *why);
+
   std::string node_name_;
   std::string event_name_{"esphome.gtx2_input"};
   uint32_t health_interval_{300000};
@@ -114,6 +122,14 @@ class GTX2Client : public Component,
   bool connected_{false};
   int pending_cat_{-1};      // category of the in-flight 0x0e read (dispatch the reply)
   int poll_index_{0};        // round-robin over the polled categories
+  // dial-push state
+  enum class DpState : uint8_t { IDLE, D3, D1, D2, D4 };
+  DpState dp_state_{DpState::IDLE};
+  gtx2_proto::Bytes dp_blob_;   // the native container being streamed
+  uint32_t dp_dial_id_{0};
+  uint16_t dp_crc_{0};          // crc16-xmodem of dp_blob_ (D4 finalize)
+  size_t dp_offset_{0};         // blob bytes sent
+  uint8_t dp_ctr_{0};           // D2 counter
   gtx2_proto::Reassembler reasm_{gtx2_proto::DIR_W2A};
   gtx2_proto::NotifyDedup dedup_;
 #ifdef USE_TIME
