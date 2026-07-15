@@ -253,7 +253,8 @@ _GRID_LABEL = (120, 132, 150)    # dim labels
 _GRID_STAT = (200, 208, 220)     # shared neutral stat digits (one glyph font, not three)
 _GRID_WHITE = (255, 255, 255)
 _GRID_IDLE_W = 15                # |watts| below this reads IDLE (neutral)
-DEFAULT_MAX_W = 6000             # full-scale watts (JP's 6 kW inverter); override via ?max=
+DEFAULT_MAX_W = 21600            # full-scale watts = JP's 90 A x 240 V service (%-of-service gauge);
+#                                  NOT the inverter rating. Override via ?max=
 
 # geometry (466x466). Live-widget cells are kept DARK in the bg so the native text stays legible.
 _CLK_Y, _CLK_H, _HR_X, _MIN_X, _DIG_W = 34, 64, 116, 266, 84
