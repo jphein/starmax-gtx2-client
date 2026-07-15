@@ -167,6 +167,11 @@ void GTX2Client::send_frame_(const gtx2_proto::Bytes &frame) {
     ESP_LOGW(TAG, "[%s] send while not connected — dropped", this->node_());
     return;
   }
+  // Write-path observability: surfaces the connect-burst order (bind/state/enable/…) + seq at DEBUG
+  // (per morpheus-controlnode — the staggered connect sends were otherwise silent). C1 frames only.
+  if (frame.size() >= 6)
+    ESP_LOGD(TAG, "[%s] tx C1 op=0x%02x seq=%u len=%u", this->node_(), frame[5],
+             frame[1] & 0x7F, (unsigned) frame.size());
   for (auto &pdu : gtx2_proto::frame_to_pdus(frame, this->mtu_payload_)) {
     esp_ble_gattc_write_char(this->parent()->get_gattc_if(), this->parent()->get_conn_id(),
                              this->write_handle_, static_cast<uint16_t>(pdu.size()),
@@ -402,6 +407,10 @@ void GTX2Client::push_dial_blob(uint32_t dial_id, const uint8_t *blob, size_t le
 void GTX2Client::dp_write_(const gtx2_proto::Bytes &frame) {
   if (!this->connected_ || this->write_handle_ == 0) { this->dp_abort_("link down"); return; }
   if (frame.size() > this->mtu_payload_) { this->dp_abort_("frame > MTU"); return; }
+  // D-plane progress at DEBUG (frame kind 0xD1..0xD4 + running offset) — makes a stalled stream
+  // visible chunk-by-chunk on hardware.
+  ESP_LOGD(TAG, "[%s] dp tx 0x%02x off=%u/%u len=%u", this->node_(), frame.empty() ? 0 : frame[0],
+           (unsigned) this->dp_offset_, (unsigned) this->dp_blob_.size(), (unsigned) frame.size());
   // write-WITH-response: the resulting WRITE_CHAR_EVT (on the ATT ack) is what advances the stream.
   esp_ble_gattc_write_char(this->parent()->get_gattc_if(), this->parent()->get_conn_id(),
                            this->write_handle_, static_cast<uint16_t>(frame.size()),
