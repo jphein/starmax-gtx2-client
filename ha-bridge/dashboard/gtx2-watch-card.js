@@ -1,40 +1,58 @@
 /* ═══════════════════════════════════════════════════════════════════════════
- *  gtx2-watch-card.js — a custom Lovelace card for the Starmax GTX2
+ *  gtx2-watch-card.js — live round-watch Lovelace card for the Starmax GTX2
+ *  (TWO-WATCH build — both watches are full citizens; per-watch MAC targeting)
  * ═══════════════════════════════════════════════════════════════════════════
- *  Recreates the round-watch canvas render from the project site
- *  (smartwatch/site/index.html) as a live HA card driven by real entities.
- *  Draws the tri-ring activity face (steps · calories · distance) + center
- *  clock/steps/HR, a status header (name · fw · RSSI · battery · room), and a
- *  row of SAFE one-tap controls (Activate · Buzz · Sync). Dark/light follow the
- *  active HA theme; the accent palette matches the site (#7aa2f7 / #43d17a /
- *  #f5a623 / #f77c9a).
+ *  Recreates the round tri-ring activity face from the project site
+ *  (smartwatch/site/index.html) as a live HA card, and adds a row of SAFE
+ *  one-tap actions that act on THIS watch. Dark/light follow the active HA
+ *  theme; accents match the site (#7aa2f7 / #43d17a / #f5a623 / #f77c9a / #6fd3e0).
+ *
+ *  WHY A CUSTOM CARD OWNS THE ACTIONS (2026-07-14, Luna): the bridge scripts
+ *  (`script.gtx2_find`, `_activate`, …) take a `mac` field and default to the
+ *  DAILY mac when omitted. Lovelace `tap_action` `data:` is NOT Jinja-templated,
+ *  so a plain button can't inject the SPARE mac. This card resolves the mac from
+ *  a configured `mac_entity` (an `input_text` holding the real MAC) **at click
+ *  time in JS** and passes it as service data — so the dashboard YAML stays
+ *  PII-free (no literal MAC) and each watch's buttons hit the right watch.
+ *
+ *  Only SAFE (GREEN) actions are wired. No destructive command exists on the
+ *  bridge, so none can be reached here by construction.
  *
  *  INSTALL (Lovelace resource):
+ *    copy this file → /config/www/gtx2-watch-card.js
  *    Settings → Dashboards → ⋮ → Resources → Add
- *      URL:  /local/gtx2-watch-card.js      (copy this file to /config/www/)
- *      Type: JavaScript Module
- *    (or, YAML-mode lovelace:)
- *      lovelace:
- *        resources:
- *          - url: /local/gtx2-watch-card.js
- *            type: module
+ *      URL:  /local/gtx2-watch-card.js      Type: JavaScript Module
  *
- *  USAGE — single watch:
+ *  USAGE — spare (live rings from the dedicated node; graceful until it lands):
  *    - type: custom:gtx2-watch-card
- *      slug: living            # entities resolved as sensor.gtx2_living_*, etc.
- *      name: Living-room GTX2  # optional label override
+ *      name: Spare GTX2
+ *      mac_entity: input_text.gtx2_spare_mac
+ *      entities:
+ *        connected: binary_sensor.gtx2_spare_connected
+ *        present:   binary_sensor.gtx2_spare_present
+ *        heart_rate: sensor.gtx2_spare_heart_rate
+ *        spo2: sensor.gtx2_spare_spo2
+ *        steps: sensor.gtx2_spare_steps
+ *        calories: sensor.gtx2_spare_calories
+ *        distance: sensor.gtx2_spare_distance
+ *        room: sensor.gtx2_spare_room
+ *        rssi: sensor.gtx2_spare_link_rssi
+ *        firmware: sensor.gtx2_spare_firmware
+ *      goals: { steps: 8000, calories: 600, distance: 6 }
+ *      actions: [ …see below… ]
  *
- *  USAGE — whole fleet (auto-enumerates from the bridge registry):
+ *  USAGE — daily (no continuous-health source → `note` instead of rings):
  *    - type: custom:gtx2-watch-card
- *      mode: fleet
- *      registry: sensor.gtx2_bridge   # attributes.watches[] = [{slug,name,mac,
- *                                       #   rssi,connected,battery,firmware,activated}]
+ *      name: Daily GTX2
+ *      mac_entity: input_text.gtx2_daily_mac
+ *      note: "Live health rings need a dedicated node (kept unpaired). Commands work now."
+ *      entities: { present: binary_sensor.gtx2_daily_present, room: sensor.gtx2_daily_room }
+ *      actions: [ …same six… ]
  *
- *  Optional: prefix (default "gtx2"), so entities are
- *    sensor.<prefix>_<slug>_<metric>  ·  button.<prefix>_<slug>_<action>
- *  Safe actions used: activate · buzz · sync_health.  NO destructive actions
- *  are ever called from this card — flashing/force live only in the gated
- *  Advanced view.
+ *  actions: each { label, icon?, service, kind? }
+ *    service = a `script.*` (or `button.*`) entity_id; called with data.mac from
+ *    mac_entity. kind: "notify" also attaches title/body from the notify inputs
+ *    (notify_title_entity / notify_body_entity, default input_text.gtx2_notify_*).
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 const PALETTE = {
@@ -44,89 +62,66 @@ const PALETTE = {
 class Gtx2WatchCard extends HTMLElement {
   setConfig(config) {
     this._config = {
-      mode: "single",
-      prefix: "gtx2",
-      registry: "sensor.gtx2_bridge",
+      name: "GTX2",
+      mac_entity: null,          // input_text holding this watch's MAC (resolved at click)
+      entities: {},              // explicit entity_id map
+      actions: [],               // [{label, icon, service, kind}]
+      note: null,                // if set → render note face instead of rings
       goals: { steps: 8000, calories: 600, distance: 6 },
+      notify_title_entity: "input_text.gtx2_notify_title",
+      notify_body_entity: "input_text.gtx2_notify_body",
       ...config,
     };
-    if (this._config.mode === "single" && !this._config.slug) {
-      throw new Error("gtx2-watch-card: `slug` is required in single mode");
-    }
     this._built = false;
   }
 
-  set hass(hass) {
-    this._hass = hass;
-    this._render();
-  }
-
-  getCardSize() {
-    if (this._config.mode !== "fleet") return 4;
-    const n = this._watches().length || 1;
-    return 2 + n * 3;
-  }
+  set hass(hass) { this._hass = hass; this._render(); }
+  getCardSize() { return this._config.note ? 4 : 5; }
 
   static getStubConfig() {
-    return { mode: "fleet", registry: "sensor.gtx2_bridge" };
+    return {
+      name: "Spare GTX2",
+      mac_entity: "input_text.gtx2_spare_mac",
+      entities: {
+        connected: "binary_sensor.gtx2_spare_connected",
+        present: "binary_sensor.gtx2_spare_present",
+        heart_rate: "sensor.gtx2_spare_heart_rate",
+        spo2: "sensor.gtx2_spare_spo2",
+        steps: "sensor.gtx2_spare_steps",
+        calories: "sensor.gtx2_spare_calories",
+        distance: "sensor.gtx2_spare_distance",
+        room: "sensor.gtx2_spare_room",
+        rssi: "sensor.gtx2_spare_link_rssi",
+        firmware: "sensor.gtx2_spare_firmware",
+      },
+      actions: [
+        { label: "Find", service: "script.gtx2_find" },
+        { label: "Sync", service: "script.gtx2_read_health" },
+      ],
+    };
   }
 
   /* ---- data helpers ---- */
-  _s(id) {
-    const e = this._hass && this._hass.states[id];
-    return e ? e.state : undefined;
-  }
-  _num(id, d = 0) {
-    const v = parseFloat(this._s(id));
-    return Number.isFinite(v) ? v : d;
-  }
-  _on(id) {
-    return this._s(id) === "on";
-  }
-  _metric(slug, m) {
-    return `sensor.${this._config.prefix}_${slug}_${m}`;
-  }
-  _btn(slug, a) {
-    return `button.${this._config.prefix}_${slug}_${a}`;
-  }
+  _ent(key) { return (this._config.entities || {})[key] || null; }
+  _s(id) { const e = id && this._hass && this._hass.states[id]; return e ? e.state : undefined; }
+  _num(id, d = 0) { const v = parseFloat(this._s(id)); return Number.isFinite(v) ? v : d; }
+  _on(id) { return this._s(id) === "on"; }
+  _has(id) { return !!(id && this._hass && this._hass.states[id]); }
+  _live(id) { const v = this._s(id); return v != null && !["unknown", "unavailable", "none", ""].includes(v); }
 
-  _watches() {
-    const c = this._config;
-    if (c.mode === "fleet") {
-      const reg = this._hass && this._hass.states[c.registry];
-      const list = (reg && reg.attributes && reg.attributes.watches) || [];
-      return list.map((w) => ({ activated: false, battery: null, ...w }));
+  /* ---- SAFE actions only; resolve mac at click ---- */
+  _invoke(action) {
+    if (!this._hass || !action || !action.service) return;
+    const [domain, service] = action.service.split(".");
+    const data = {};
+    const macEnt = this._config.mac_entity;
+    if (macEnt && this._live(macEnt)) data.mac = this._s(macEnt);   // resolved value, never in YAML
+    if (action.kind === "notify") {
+      if (this._live(this._config.notify_title_entity)) data.title = this._s(this._config.notify_title_entity);
+      if (this._live(this._config.notify_body_entity)) data.body = this._s(this._config.notify_body_entity);
     }
-    // single: synthesize one watch record from entities
-    const slug = c.slug;
-    return [
-      {
-        slug,
-        name: c.name || this._friendly(this._metric(slug, "battery")) || slug,
-        mac: c.mac || this._attr(this._metric(slug, "battery"), "mac") || "",
-        rssi: this._num(this._metric(slug, "rssi"), null),
-        connected: this._on(`binary_sensor.${c.prefix}_${slug}_connected`),
-        battery: this._num(this._metric(slug, "battery"), null),
-        firmware: this._s(this._metric(slug, "firmware")) || "—",
-        activated: this._on(`binary_sensor.${c.prefix}_${slug}_activated`),
-      },
-    ];
-  }
-  _friendly(id) {
-    const e = this._hass && this._hass.states[id];
-    return e && e.attributes && e.attributes.friendly_name;
-  }
-  _attr(id, a) {
-    const e = this._hass && this._hass.states[id];
-    return e && e.attributes && e.attributes[a];
-  }
-
-  /* ---- actions (SAFE only) ---- */
-  _press(slug, action) {
-    if (!this._hass) return;
-    this._hass.callService("button", "press", {
-      entity_id: this._btn(slug, action),
-    });
+    if (domain === "button") this._hass.callService("button", "press", { entity_id: action.service });
+    else this._hass.callService(domain, service, data);           // script.<name> called as a service
   }
   _moreInfo(entityId) {
     const ev = new Event("hass-more-info", { bubbles: true, composed: true });
@@ -138,17 +133,9 @@ class Gtx2WatchCard extends HTMLElement {
   _render() {
     if (!this._hass) return;
     if (!this._built) this._build();
-    const watches = this._watches();
-    const host = this._panels;
-    host.innerHTML = "";
-    if (!watches.length) {
-      host.innerHTML =
-        `<div class="empty">No watches detected yet — waiting on <code>${this._config.registry}</code>.</div>`;
-      return;
-    }
-    watches.forEach((w) => host.appendChild(this._watchPanel(w)));
+    this._panels.innerHTML = "";
+    this._panels.appendChild(this._watchPanel());
   }
-
   _build() {
     const root = this.attachShadow ? (this.shadowRoot || this.attachShadow({ mode: "open" })) : this;
     const card = document.createElement("ha-card");
@@ -159,60 +146,80 @@ class Gtx2WatchCard extends HTMLElement {
     this._built = true;
   }
 
-  _watchPanel(w) {
-    const slug = w.slug;
+  _watchPanel() {
     const el = document.createElement("div");
     el.className = "watch";
-    const connected = w.connected;
-    const batt = w.battery == null ? "—" : `${Math.round(w.battery)}%`;
-    const battClass = w.battery == null ? "" : w.battery >= 30 ? "ok" : w.battery >= 10 ? "warn" : "bad";
-    const room = this._s(this._metric(slug, "room"));
-    const roomTxt = room && !["unknown", "unavailable", ""].includes(room) ? room : (connected ? "locating…" : "offline");
-    const rssi = w.rssi == null ? "" : `${Math.round(w.rssi)} dBm`;
+
+    const connId = this._ent("connected");
+    const presId = this._ent("present");
+    const isConn = this._has(connId) ? this._on(connId) : null;
+    const isPres = this._has(presId) ? this._on(presId) : null;
+    const live = isConn === true || isPres === true;
+    const pending = !!connId && !this._has(connId) && !this._config.note;   // spare node not up yet
+
+    const name = this._config.name || "GTX2";
+    // meta line prefers active_face (real device-state — the current dial). firmware
+    // is only a build STAMP (not a semantic version — see the "firmware build ≠
+    // version" finding), so it is deliberately NOT surfaced as an identity here.
+    const subtitle = this._live(this._ent("active_face")) ? this._s(this._ent("active_face")) : "";
+    const room = this._s(this._ent("room"));
+    const roomTxt = this._live(this._ent("room")) ? room : (live ? "locating…" : "away");
+    const rssiV = this._num(this._ent("rssi"), null);
+
+    const pill = isConn === true ? "linked" : isConn === false ? "no link"
+      : isPres === true ? "present" : isPres === false ? "away" : "—";
+
+    // status stats (only for entities that are actually configured)
+    const stats = [];
+    stats.push(`<div class="stat"><span class="k">Room</span><span class="v">${this._esc(roomTxt)}</span></div>`);
+    if (this._ent("spo2")) stats.push(`<div class="stat"><span class="k">SpO₂</span><span class="v spo2">${this._fmt(this._ent("spo2"), "%")}</span></div>`);
+    if (this._ent("heart_rate")) stats.push(`<div class="stat"><span class="k">Heart</span><span class="v heart">${this._fmt(this._ent("heart_rate"), "")}</span></div>`);
+    if (this._ent("rssi")) stats.push(`<div class="stat"><span class="k">Link</span><span class="v">${rssiV == null ? "—" : Math.round(rssiV) + " dBm"}</span></div>`);
+    else if (presId) stats.push(`<div class="stat"><span class="k">Presence</span><span class="v">${isPres ? "in range" : "away"}</span></div>`);
+
+    const faceHtml = this._config.note
+      ? `<div class="note-face" aria-label="${this._esc(name)} — ${this._esc(this._config.note)}">
+           <div class="glyph">⌚</div><div class="note-cap">on-demand</div></div>`
+      : `<canvas class="face" width="360" height="360" aria-label="${this._esc(name)} activity rings"></canvas>`;
 
     el.innerHTML = `
-      <div class="head">
-        <div class="dot ${connected ? "live" : "off"}"></div>
+      <div class="head" role="button" tabindex="0" aria-label="${this._esc(name)} — details">
+        <div class="dot ${live ? "live" : "off"}" aria-hidden="true"></div>
         <div class="id">
-          <b>${this._esc(w.name || slug)}</b>
-          <span class="meta">${this._esc(w.firmware || "—")}${w.mac ? " · " + this._esc(this._maskMac(w.mac)) : ""}</span>
+          <b>${this._esc(name)}</b>
+          <span class="meta">${this._esc(subtitle || (pending ? "awaiting control node" : "GTX2"))}</span>
         </div>
-        <div class="badges">
-          ${w.activated ? '<span class="pill active">active</span>' : ""}
-          <span class="pill ${connected ? "on" : "gone"}">${connected ? "connected" : "offline"}</span>
-        </div>
+        <div class="badges"><span class="pill ${live ? "on" : "gone"}">${pill}</span></div>
       </div>
       <div class="body">
-        <canvas class="face" width="360" height="360" aria-label="${this._esc(w.name || slug)} activity face"></canvas>
-        <div class="side">
-          <div class="stat"><span class="k">Battery</span><span class="v ${battClass}">${batt}</span></div>
-          <div class="stat"><span class="k">Room</span><span class="v">${this._esc(roomTxt)}</span></div>
-          <div class="stat"><span class="k">SpO₂</span><span class="v spo2">${this._fmt(this._metric(slug, "spo2"), "%")}</span></div>
-          <div class="stat"><span class="k">Link</span><span class="v">${rssi || "—"}</span></div>
-          <div class="ctl">
-            ${!w.activated ? `<button class="b prim" data-a="activate">Activate</button>` : ""}
-            <button class="b" data-a="buzz">Buzz</button>
-            <button class="b" data-a="sync_health">Sync</button>
-          </div>
-        </div>
+        ${faceHtml}
+        <div class="side">${stats.join("")}</div>
+      </div>
+      ${this._config.note ? `<div class="foot-note">${this._esc(this._config.note)}</div>` : (pending ? `<div class="foot-note">Rings light up once the dedicated <code>gtx2-spare</code> node is placed.</div>` : "")}
+      <div class="ctl">
+        ${(this._config.actions || []).map((a, i) =>
+          `<button class="b${i === 0 ? " prim" : ""}" data-i="${i}" ${this._has(a.service) ? "" : "disabled"} title="${this._esc(a.label)}">${a.icon ? `<span class="ico">${this._esc(a.icon)}</span>` : ""}${this._esc(a.label)}</button>`
+        ).join("")}
       </div>`;
 
-    // wire safe actions
     el.querySelectorAll("button.b").forEach((btn) => {
-      btn.addEventListener("click", () => this._press(slug, btn.dataset.a));
+      const a = this._config.actions[+btn.dataset.i];
+      btn.addEventListener("click", () => this._invoke(a));
     });
-    el.querySelector(".head").addEventListener("click", () => {
-      const conn = `binary_sensor.${this._config.prefix}_${slug}_connected`;
-      if (this._hass.states[conn]) this._moreInfo(conn);
-    });
+    const head = el.querySelector(".head");
+    const openId = connId || presId || this._ent("room");
+    const open = () => { if (this._has(openId)) this._moreInfo(openId); };
+    head.addEventListener("click", open);
+    head.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
 
-    // draw the round face
-    const cv = el.querySelector("canvas.face");
-    requestAnimationFrame(() => this._drawFace(cv, slug, w));
+    if (!this._config.note) {
+      const cv = el.querySelector("canvas.face");
+      requestAnimationFrame(() => this._drawFace(cv, live));
+    }
     return el;
   }
 
-  _drawFace(cv, slug, w) {
+  _drawFace(cv, connected) {
     const ctx = cv.getContext("2d");
     const DPR = Math.min(window.devicePixelRatio || 1, 2);
     const S = 180;
@@ -221,21 +228,24 @@ class Gtx2WatchCard extends HTMLElement {
     ctx.scale(DPR, DPR);
     const C = S / 2;
 
-    const steps = this._num(this._metric(slug, "steps"));
-    const cal = this._num(this._metric(slug, "calories"));
-    const dist = this._num(this._metric(slug, "distance"));
-    const hr = this._num(this._metric(slug, "heart_rate"));
+    const steps = this._num(this._ent("steps"));
+    const cal = this._num(this._ent("calories"));
+    const dist = this._num(this._ent("distance"));
+    const hr = this._num(this._ent("heart_rate"));
     const g = this._config.goals;
 
-    // black watch bezel
     ctx.fillStyle = "#000";
     ctx.beginPath(); ctx.arc(C, C, C, 0, Math.PI * 2); ctx.fill();
 
+    const dim = connected ? 1 : 0.45;
     const ring = (r, pct, color) => {
+      ctx.globalAlpha = 1;
       ctx.beginPath(); ctx.strokeStyle = "rgba(255,255,255,0.10)"; ctx.lineWidth = 11; ctx.lineCap = "round";
       ctx.arc(C, C, r, 0, Math.PI * 2); ctx.stroke();
+      ctx.globalAlpha = dim;
       ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = 11; ctx.lineCap = "round";
-      ctx.arc(C, C, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(pct, 1)); ctx.stroke();
+      ctx.arc(C, C, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(pct || 0, 1)); ctx.stroke();
+      ctx.globalAlpha = 1;
     };
     ring(70, steps / g.steps, PALETTE.accent);
     ring(54, cal / g.calories, PALETTE.warn);
@@ -246,24 +256,16 @@ class Gtx2WatchCard extends HTMLElement {
       ctx.font = `${weight} ${size}px ui-monospace, "SF Mono", Menlo, monospace`;
       ctx.fillText(s, C, y);
     };
-    const now = new Date();
-    const hh = String(now.getHours()).padStart(2, "0");
-    const mm = String(now.getMinutes()).padStart(2, "0");
-    txt(`${hh}:${mm}`, C - 22, 15, "#e8edf4", 600);
-    txt(steps.toLocaleString(), C + 6, 34, "#fff", 700);
-    txt("STEPS", C + 26, 9, "#8b98a9", 600);
-    txt(`♥ ${hr || "—"}   ${Math.round(cal)} kcal`, C + 46, 10, "#8b98a9", 500);
+    txt(steps.toLocaleString(), C - 4, 34, "#fff", 700);
+    txt("STEPS", C + 16, 9, "#8b98a9", 600);
+    txt(`♥ ${hr || "—"}   ${Math.round(cal)} kcal`, C + 40, 10, "#8b98a9", 500);
   }
 
   _fmt(id, unit = "") {
     const v = this._s(id);
     if (v == null || ["unknown", "unavailable"].includes(v)) return "—";
-    return `${Math.round(parseFloat(v))}${unit}`;
-  }
-  _maskMac(mac) {
-    // PII-safe: show only the tail, e.g. "··:FE"
-    const parts = String(mac).split(":");
-    return parts.length >= 2 ? "··:" + parts[parts.length - 1].toUpperCase() : mac;
+    const n = parseFloat(v);
+    return Number.isFinite(n) ? `${Math.round(n)}${unit}` : this._esc(v);
   }
   _esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -272,9 +274,9 @@ class Gtx2WatchCard extends HTMLElement {
   _css() {
     return `
       ha-card{padding:14px 16px;border-radius:16px}
-      .watch{border-top:1px solid var(--divider-color);padding:16px 0}
-      .watch:first-child{border-top:none;padding-top:4px}
-      .head{display:flex;align-items:center;gap:10px;cursor:pointer}
+      .watch{padding:4px 0}
+      .head{display:flex;align-items:center;gap:10px;cursor:pointer;border-radius:10px;padding:4px}
+      .head:focus-visible{outline:2px solid ${PALETTE.accent};outline-offset:2px}
       .head .dot{width:9px;height:9px;border-radius:50%;flex:0 0 auto}
       .dot.live{background:${PALETTE.ok};box-shadow:0 0 0 3px ${PALETTE.ok}22}
       .dot.off{background:var(--disabled-text-color,#7e8ba3)}
@@ -285,23 +287,29 @@ class Gtx2WatchCard extends HTMLElement {
       .pill{font-family:ui-monospace,Menlo,monospace;font-size:10px;letter-spacing:.06em;text-transform:uppercase;padding:3px 8px;border-radius:999px;font-weight:600}
       .pill.on{color:${PALETTE.accent};background:${PALETTE.accent}1a}
       .pill.gone{color:var(--secondary-text-color);background:var(--divider-color)}
-      .pill.active{color:${PALETTE.ok};background:${PALETTE.ok}1f}
       .body{display:flex;gap:18px;align-items:center;margin-top:12px;flex-wrap:wrap}
       .face{border-radius:50%;box-shadow:0 18px 34px -18px #000a, inset 0 0 0 3px #05070a;flex:0 0 auto}
-      .side{flex:1 1 180px;min-width:170px;display:grid;grid-template-columns:1fr 1fr;gap:8px 14px}
+      .note-face{width:180px;height:180px;border-radius:50%;flex:0 0 auto;display:flex;flex-direction:column;
+        align-items:center;justify-content:center;gap:4px;background:radial-gradient(circle at 50% 38%, #12161d, #05070a);
+        box-shadow:0 18px 34px -18px #000a, inset 0 0 0 3px #05070a;border:1px solid var(--divider-color)}
+      .note-face .glyph{font-size:56px;line-height:1;filter:grayscale(.2) opacity(.9)}
+      .note-face .note-cap{font-family:ui-monospace,Menlo,monospace;font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--secondary-text-color)}
+      .side{flex:1 1 170px;min-width:160px;display:grid;grid-template-columns:1fr 1fr;gap:8px 14px}
       .stat{display:flex;flex-direction:column;gap:1px}
       .stat .k{font-family:ui-monospace,Menlo,monospace;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--secondary-text-color)}
       .stat .v{font-family:ui-monospace,Menlo,monospace;font-size:16px;font-weight:600;color:var(--primary-text-color);font-variant-numeric:tabular-nums}
-      .stat .v.ok{color:${PALETTE.ok}} .stat .v.warn{color:${PALETTE.warn}} .stat .v.bad{color:#e5484d}
-      .stat .v.spo2{color:${PALETTE.spo2}}
-      .ctl{grid-column:1 / -1;display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
-      .b{font:inherit;font-size:13px;font-weight:600;padding:8px 14px;border-radius:10px;cursor:pointer;
+      .stat .v.spo2{color:${PALETTE.spo2}} .stat .v.heart{color:${PALETTE.heart}}
+      .foot-note{margin:12px 2px 0;font-size:12px;line-height:1.4;color:var(--secondary-text-color)}
+      .foot-note code{font-family:ui-monospace,Menlo,monospace;font-size:11px}
+      .ctl{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+      .b{font:inherit;font-size:13px;font-weight:600;padding:8px 12px;border-radius:10px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;
          border:1px solid var(--divider-color);background:var(--secondary-background-color);color:var(--primary-text-color);
          transition:border-color .15s,transform .06s}
+      .b .ico{font-size:14px}
       .b:hover{border-color:${PALETTE.accent}} .b:active{transform:translateY(1px)}
+      .b:focus-visible{outline:2px solid ${PALETTE.accent};outline-offset:2px}
+      .b[disabled]{opacity:.4;cursor:not-allowed}
       .b.prim{background:${PALETTE.accent}1a;border-color:${PALETTE.accent};color:${PALETTE.accent}}
-      .empty{padding:18px;color:var(--secondary-text-color);font-size:14px}
-      .empty code{font-family:ui-monospace,Menlo,monospace}
     `;
   }
 }
@@ -311,7 +319,7 @@ window.customCards = window.customCards || [];
 window.customCards.push({
   type: "gtx2-watch-card",
   name: "GTX2 Watch Card",
-  description: "Live round-watch render + safe controls for the Starmax GTX2 (single or fleet).",
+  description: "Live round-watch render + per-watch SAFE controls for the Starmax GTX2.",
   preview: true,
 });
-console.info("%c GTX2-WATCH-CARD %c loaded ", "background:#7aa2f7;color:#0e1217;font-weight:700", "color:#7aa2f7");
+console.info("%c GTX2-WATCH-CARD %c two-watch ", "background:#7aa2f7;color:#0e1217;font-weight:700", "color:#7aa2f7");
