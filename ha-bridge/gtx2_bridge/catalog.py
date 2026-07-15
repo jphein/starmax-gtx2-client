@@ -58,12 +58,17 @@ class Command:
     ha_expose: bool = True     # surfaced in the SAFE (default) dashboard set
     needs_confirm: bool = False
     needs_force: bool = False
+    # post node-migration ownership (docs/gtx2-bridge-reduced-role.md): node|render|classic-notify|host
+    role: str = "host"
+    # node-delegated: the bridge runs it ONLY when no node currently holds the watch
+    fallback_only: bool = False
     params: Dict[str, str] = field(default_factory=dict)
 
     def as_manifest(self) -> dict:
         return {"name": self.name, "group": self.group, "tier": self.tier, "kind": self.kind,
                 "summary": self.summary, "opcode": self.opcode, "ha_expose": self.ha_expose,
                 "needs_confirm": self.needs_confirm, "needs_force": self.needs_force,
+                "role": self.role, "fallback_only": self.fallback_only,
                 "params": self.params}
 
 
@@ -164,6 +169,48 @@ CATALOG: Dict[str, Command] = {c.name: c for c in [
 ]}
 
 
+# --------------------------------------------------------------------------- role labels
+# The bridge is demoted (docs/gtx2-bridge-reduced-role.md, #20): node-capable commands route to the
+# ESP node holding the watch; the bridge runs them only as a labeled last-resort. Its permanent jobs
+# are the off-node render (`render`) and the LE-impossible classic-BT text-notify (`classic-notify`).
+_NODE_DELEGATED = frozenset({"find", "activate", "set-time", "weather", "sync-health",
+                             "dial-list", "dial-switch", "alarm-set"})
+_RENDER = frozenset({"notify"})     # render half is permanent; the node does the D-plane push (#37)
+
+
+def _apply_roles() -> None:
+    for name, c in CATALOG.items():
+        if name in _NODE_DELEGATED:
+            c.role, c.fallback_only = "node", True
+        elif name in _RENDER:
+            c.role, c.fallback_only = "render", False
+        else:
+            c.role, c.fallback_only = "host", False
+
+
+_apply_roles()
+
+
+def node_delegated() -> List[str]:
+    """Commands a node holding the watch owns; the bridge is only their last-resort."""
+    return sorted(n for n, c in CATALOG.items() if c.role == "node")
+
+
+def bridge_permanent() -> List[str]:
+    """The bridge's irreducible jobs a C3 node physically cannot do (render / classic-notify)."""
+    return sorted(n for n, c in CATALOG.items() if c.role in ("render", "classic-notify"))
+
+
+def host_commands() -> List[str]:
+    """Bridge-only commands with no node method yet (advanced/file ops + danger tier)."""
+    return sorted(n for n, c in CATALOG.items() if c.role == "host")
+
+
+def fallback_only_commands() -> List[str]:
+    """Commands the bridge runs only when no node currently holds the watch."""
+    return sorted(n for n, c in CATALOG.items() if c.fallback_only)
+
+
 def get(name: str) -> Command:
     if name not in CATALOG:
         raise KeyError(f"unknown command {name!r} (see `manifest`)")
@@ -190,6 +237,9 @@ def manifest(topics: Optional[Dict[str, str]] = None) -> dict:
         "tiers": {GREEN: by_tier(GREEN), YELLOW: by_tier(YELLOW), RED: by_tier(RED)},
         "safe_dashboard": safe_commands(),
         "danger": danger_commands(),
+        "roles": {"node": node_delegated(), "bridge_permanent": bridge_permanent(),
+                  "host": host_commands()},
+        "fallback_only": fallback_only_commands(),
         "topics": topics or {},
         "commands": [CATALOG[n].as_manifest() for n in sorted(CATALOG)],
     }

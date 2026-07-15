@@ -4,7 +4,30 @@ A stock-firmware bridge that lets Home Assistant drive a GTX2 watch over BLE, bu
 the verified [`starmax_client`](../starmax-client) library. **No custom firmware, no teardown** —
 every watch action uses an already-`[CAP]` (capture-verified) or schema push.
 
-## Architecture — this is the WORKING PROOF
+> ## ⚠️ Reduced role — the ESP nodes are now the production path
+>
+> The per-room **ESPHome-C3 `gtx2_client` nodes** (`esphome/`) are the always-on, room-aware
+> production gateway and **supersede** this range-limited host bridge for everything a node can do.
+> This bridge is **demoted** to its minimal permanent surface — the two things a C3 physically
+> cannot do:
+>
+> 1. **Off-node image render** for the notification/dial push — a C3 has no image codec, so the
+>    bridge renders the RGB565/LZ4 face blob and the *node* streams the D-plane push (a render
+>    helper, not a live bridge).
+> 2. **Classic-BT (HFP) text-notify** — real `0x11`/`0x13` notifications need a classic BR/EDR
+>    companion, **impossible on an LE-only C3** (reserved; see the doc).
+>
+> The full command surface below stays callable but is **labeled last-resort** (manifest `role` /
+> `fallback_only`) — used only for a watch **no node currently holds**. Node-capable commands
+> (`find · activate · set-time · weather · sync-health · dial-list · dial-switch · alarm-set`)
+> route to the holding node.
+>
+> **See [`docs/gtx2-bridge-reduced-role.md`](../docs/gtx2-bridge-reduced-role.md)** for the full
+> reduced surface, per-command ownership map, and the migration plan. The behavioural cutover
+> (dropping the fallback) is gated on the node paths going live; the `role` label + this doc land
+> the *contract* those wrappers bind to, not the switch.
+
+## Architecture — the WORKING PROOF (now the last-resort path)
 
 ```
         Home Assistant (HAOS VM)                 BLE host (this bridge)              Watch
