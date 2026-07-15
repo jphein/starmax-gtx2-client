@@ -36,6 +36,20 @@ api:
   encryption:
     key: !secret gtx2_api_key  # generate per node, store in vault — never commit
   homeassistant_services: true  # required: lets the node fire esphome.gtx2_input events into HA
+  services:
+    # API-direct dial push: HA renders the native container off-node + sends it in base64 slices
+    # (the whole ~35 KB blob exceeds the 32 KB API message cap, so it can't be one arg). The node
+    # reassembles in order + D-plane-streams it — no HTTP/blobd/firewall. Driver: the HA VM's
+    # VLAN8 leg (same subnet as the node → no cross-VLAN rule). seq==0 restarts; the final slice
+    # (accumulated == total_len) triggers the push. total_len = RAW decoded container length.
+    - service: push_dial_chunk
+      variables:
+        dial_id: int
+        seq: int
+        total_len: int
+        b64: string
+      then:
+        - lambda: 'id(gtx2)->push_dial_chunk(dial_id, seq, total_len, b64);'
 
 ota:
   - platform: esphome

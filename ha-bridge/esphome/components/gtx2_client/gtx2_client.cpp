@@ -412,6 +412,40 @@ void GTX2Client::push_dial_blob(uint32_t dial_id, const uint8_t *blob, size_t le
   this->dp_write_(gtx2_proto::build_d3_query());
 }
 
+void GTX2Client::push_dial_chunk(uint32_t dial_id, uint32_t seq, uint32_t total_len,
+                                 const std::string &b64) {
+  // API-direct ingest: HA pushes the off-node-rendered container in base64 slices (the whole blob
+  // exceeds the 32 KB API message cap). Reassemble in order, then hand the whole thing to the same
+  // D-plane streamer the http path uses. No HTTP/blobd/firewall on the push.
+  if (this->dp_state_ != DpState::IDLE) {   // a previous blob is still streaming to the watch
+    ESP_LOGW(TAG, "[%s] dial-chunk: a push is streaming — dropped (seq=%u)", this->node_(),
+             (unsigned) seq);
+    return;
+  }
+  gtx2_proto::Bytes chunk;
+  if (!gtx2_proto::base64_decode(b64, chunk)) {
+    ESP_LOGW(TAG, "[%s] dial-chunk: bad base64 (seq=%u) — reset; resend from seq 0", this->node_(),
+             (unsigned) seq);
+    this->dp_chunk_.reset();
+    return;
+  }
+  auto r = this->dp_chunk_.feed(dial_id, seq, total_len, chunk);
+  if (r == gtx2_proto::ChunkAssembler::Result::ERROR) {
+    ESP_LOGW(TAG, "[%s] dial-chunk: protocol error (dial=%u seq=%u total=%u) — reset; resend from 0",
+             this->node_(), dial_id, (unsigned) seq, (unsigned) total_len);
+    return;
+  }
+  if (r == gtx2_proto::ChunkAssembler::Result::COMPLETE) {
+    ESP_LOGI(TAG, "[%s] dial-chunk: reassembled %u bytes (dial=%u) — streaming", this->node_(),
+             (unsigned) this->dp_chunk_.buffer().size(), dial_id);
+    this->push_dial_blob(dial_id, this->dp_chunk_.buffer().data(), this->dp_chunk_.buffer().size());
+    this->dp_chunk_.reset();   // frees the reassembly buffer (dp_blob_ now owns a copy)
+  } else {
+    ESP_LOGD(TAG, "[%s] dial-chunk: seq=%u ok (%u/%u)", this->node_(), (unsigned) seq,
+             (unsigned) this->dp_chunk_.buffer().size(), (unsigned) total_len);
+  }
+}
+
 void GTX2Client::dp_write_(const gtx2_proto::Bytes &frame) {
   if (!this->connected_ || this->write_handle_ == 0) { this->dp_abort_("link down"); return; }
   if (frame.size() > this->mtu_payload_) { this->dp_abort_("frame > MTU"); return; }

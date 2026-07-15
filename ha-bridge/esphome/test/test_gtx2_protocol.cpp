@@ -195,6 +195,71 @@ int main() {
           gtx2_proto::parse_active_dial(GV_rec_diallist, sizeof(GV_rec_diallist)) == GV_ACTIVE_DIAL);
   }
 
+  // --- base64 decode (API-direct chunk transport) ---
+  {
+    auto b64eq = [](const std::string &in, const Bytes &want) {
+      Bytes got;
+      return gtx2_proto::base64_decode(in, got) && got == want;
+    };
+    check("b64 'SGVsbG8=' -> Hello", b64eq("SGVsbG8=", Bytes{'H', 'e', 'l', 'l', 'o'}));
+    check("b64 'TWFu' -> Man", b64eq("TWFu", Bytes{'M', 'a', 'n'}));
+    check("b64 '' -> empty", b64eq("", Bytes{}));
+    check("b64 tolerates newline", b64eq("SGVs\nbG8=", Bytes{'H', 'e', 'l', 'l', 'o'}));
+    Bytes junk;
+    check("b64 rejects invalid char", !gtx2_proto::base64_decode("****", junk));
+    check("b64 rejects data-after-pad", !gtx2_proto::base64_decode("SG=x", junk));
+  }
+
+  // --- ChunkAssembler: reassemble a binary blob from in-order base64 slices ---
+  {
+    Bytes blob(1000);
+    for (size_t i = 0; i < blob.size(); i++) blob[i] = (uint8_t) ((i * 37 + 5) & 0xFF);
+    auto enc = [](const uint8_t *d, size_t n) {  // test-only base64 encoder (not shipped)
+      static const char *A =
+          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      std::string s;
+      for (size_t i = 0; i < n; i += 3) {
+        uint32_t v = (uint32_t) d[i] << 16;
+        int have = 1;
+        if (i + 1 < n) { v |= (uint32_t) d[i + 1] << 8; have = 2; }
+        if (i + 2 < n) { v |= (uint32_t) d[i + 2]; have = 3; }
+        s += A[(v >> 18) & 63];
+        s += A[(v >> 12) & 63];
+        s += have >= 2 ? A[(v >> 6) & 63] : '=';
+        s += have >= 3 ? A[v & 63] : '=';
+      }
+      return s;
+    };
+    gtx2_proto::ChunkAssembler ca;
+    const uint32_t DID = 25041, CH = 384;
+    auto R = gtx2_proto::ChunkAssembler::Result::OK;
+    uint32_t seq = 0;
+    for (size_t off = 0; off < blob.size(); off += CH, seq++) {
+      size_t n = (blob.size() - off < CH) ? blob.size() - off : CH;
+      Bytes dec;
+      gtx2_proto::base64_decode(enc(blob.data() + off, n), dec);
+      R = ca.feed(DID, seq, (uint32_t) blob.size(), dec);
+    }
+    check("chunk reassembly COMPLETE", R == gtx2_proto::ChunkAssembler::Result::COMPLETE);
+    check("chunk reassembly bytes match blob", ca.buffer() == blob);
+    check("chunk reassembly dial_id preserved", ca.dial_id() == DID);
+
+    gtx2_proto::ChunkAssembler e;   // error paths
+    check("chunk missed-seq0 -> ERROR",
+          e.feed(DID, 1, 100, Bytes(10)) == gtx2_proto::ChunkAssembler::Result::ERROR);
+    check("chunk seq0 -> OK", e.feed(DID, 0, 20, Bytes(10)) == gtx2_proto::ChunkAssembler::Result::OK);
+    check("chunk seq-gap -> ERROR",
+          e.feed(DID, 2, 20, Bytes(10)) == gtx2_proto::ChunkAssembler::Result::ERROR);
+    gtx2_proto::ChunkAssembler o;
+    o.feed(DID, 0, 20, Bytes(10));
+    check("chunk overflow -> ERROR",
+          o.feed(DID, 1, 20, Bytes(15)) == gtx2_proto::ChunkAssembler::Result::ERROR);
+    gtx2_proto::ChunkAssembler b;
+    check("chunk total>MAX -> ERROR",
+          b.feed(DID, 0, gtx2_proto::ChunkAssembler::MAX_TOTAL + 1, Bytes(1)) ==
+              gtx2_proto::ChunkAssembler::Result::ERROR);
+  }
+
   std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

@@ -505,4 +505,80 @@ Bytes build_d4_finalize(uint16_t crc16) {
                0x00, 0x00};
 }
 
+// ---- API-direct chunked dial push -------------------------------------------------------
+static inline int b64_val(uint8_t c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '+') return 62;
+  if (c == '/') return 63;
+  return -1;
+}
+
+bool base64_decode(const std::string &b64, Bytes &out) {
+  out.clear();
+  out.reserve(b64.size() * 3 / 4 + 3);
+  uint32_t acc = 0;
+  int bits = 0;
+  size_t pad = 0;
+  for (unsigned char c : b64) {
+    if (c == '\n' || c == '\r' || c == ' ' || c == '\t')
+      continue;                       // tolerate whitespace/newlines in transport
+    if (c == '=') {
+      pad++;
+      continue;
+    }
+    if (pad)
+      return false;                   // data after padding
+    int v = b64_val(c);
+    if (v < 0)
+      return false;                   // invalid character
+    acc = (acc << 6) | static_cast<uint32_t>(v);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push_back(static_cast<uint8_t>((acc >> bits) & 0xFF));
+    }
+  }
+  return pad <= 2;                     // 0..2 '=' is the only valid tail
+}
+
+void ChunkAssembler::reset() {
+  Bytes().swap(buf_);
+  dial_id_ = 0;
+  total_ = 0;
+  next_seq_ = 0;
+  active_ = false;
+}
+
+ChunkAssembler::Result ChunkAssembler::feed(uint32_t dial_id, uint32_t seq, uint32_t total_len,
+                                            const Bytes &chunk) {
+  if (seq == 0) {                                        // (re)start a transfer
+    if (total_len == 0 || total_len > MAX_TOTAL) {
+      this->reset();
+      return Result::ERROR;
+    }
+    Bytes().swap(buf_);
+    buf_.reserve(total_len);
+    dial_id_ = dial_id;
+    total_ = total_len;
+    next_seq_ = 0;
+    active_ = true;
+  }
+  if (!active_)                                          // missed seq 0
+    return Result::ERROR;
+  if (seq != next_seq_ || dial_id != dial_id_ || total_len != total_ ||
+      buf_.size() + chunk.size() > total_) {             // gap/dup/mismatch/overflow
+    this->reset();
+    return Result::ERROR;
+  }
+  buf_.insert(buf_.end(), chunk.begin(), chunk.end());
+  next_seq_++;
+  if (buf_.size() == total_) {
+    active_ = false;                                     // complete; buffer() valid until reset()
+    return Result::COMPLETE;
+  }
+  return Result::OK;
+}
+
 }  // namespace gtx2_proto

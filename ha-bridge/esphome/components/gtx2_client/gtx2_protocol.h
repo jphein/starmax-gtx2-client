@@ -76,6 +76,34 @@ Bytes build_d1_announce(const std::string &name, uint32_t size);   // d1 00 <u32
 Bytes build_d2_chunk(uint8_t counter, const uint8_t *payload, size_t len);  // d2 <ctr> <payload>
 Bytes build_d4_finalize(uint16_t crc16);                           // d4 00 00 <u32 crc16>
 
+// =============================================================================
+// API-direct chunked dial push (node-only; NOT a Python port). HA renders the native container
+// off-node and pushes it over the ESPHome native API in base64 slices — because the API hard-caps
+// ONE message at 32 KiB (api_frame_helper.h MAX_MESSAGE_SIZE) so the whole ~35 KB blob can't ride a
+// single service arg. The node base64-decodes each slice, reassembles in order, and hands the whole
+// blob to the D-plane streamer. This keeps the blob off HTTP entirely (no blobd, no cross-VLAN
+// firewall). Both pieces are pure + host-testable (test/test_gtx2_protocol.cpp).
+// =============================================================================
+// Decode standard base64 (RFC 4648, '=' padded; ASCII whitespace tolerated). false on invalid input.
+bool base64_decode(const std::string &b64, Bytes &out);
+
+// Reassembles the decoded slices of one dial blob. Strict in-order; any gap/overflow/mismatch is a
+// protocol error (caller resets + the driver resends from seq 0). seq==0 (re)starts a transfer.
+class ChunkAssembler {
+ public:
+  enum class Result { OK, COMPLETE, ERROR };
+  static constexpr uint32_t MAX_TOTAL = 262144;  // 256 KB sanity cap (largest vendor dial ~231 KB)
+  Result feed(uint32_t dial_id, uint32_t seq, uint32_t total_len, const Bytes &chunk);
+  uint32_t dial_id() const { return dial_id_; }
+  const Bytes &buffer() const { return buf_; }
+  void reset();
+
+ private:
+  Bytes buf_;
+  uint32_t dial_id_{0}, total_{0}, next_seq_{0};
+  bool active_{false};
+};
+
 
 // =============================================================================
 // Minimal protobuf writer (protobuf.py ProtobufWriter): fields serialised in insertion order.

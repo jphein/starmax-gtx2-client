@@ -95,6 +95,12 @@ class GTX2Client : public Component,
     this->push_dial_blob(dial_id, reinterpret_cast<const uint8_t *>(blob.data()), blob.size());
   }
 
+  // [API-direct] Reassemble a base64-chunked dial container pushed over the ESPHome native API
+  // (the whole ~35 KB blob exceeds the 32 KB API message cap, so HA sends it in slices). seq==0
+  // (re)starts; on the final slice (accumulated == total_len) it streams via push_dial_blob. No
+  // HTTP/blobd/firewall. `total_len` is the RAW (decoded) container length.
+  void push_dial_chunk(uint32_t dial_id, uint32_t seq, uint32_t total_len, const std::string &b64);
+
  protected:
   void send_frame_(const gtx2_proto::Bytes &frame);
   void handle_frame_(const gtx2_proto::Frame &f);
@@ -129,6 +135,7 @@ class GTX2Client : public Component,
   enum class DpState : uint8_t { IDLE, D3, D1, D2, D4 };
   DpState dp_state_{DpState::IDLE};
   gtx2_proto::Bytes dp_blob_;   // the native container being streamed
+  gtx2_proto::ChunkAssembler dp_chunk_;  // [API-direct] reassembles base64 slices before streaming
   uint32_t dp_dial_id_{0};
   uint16_t dp_crc_{0};          // crc16-xmodem of dp_blob_ (D4 finalize)
   size_t dp_offset_{0};         // blob bytes sent
