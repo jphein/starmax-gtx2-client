@@ -84,6 +84,16 @@ class GTX2Client : public Component,
   void activate();                                // 0x04 feature-enable handshake (node-side "Activate")
   bool is_connected() const { return this->connected_; }
 
+  // [#15 dial-push — signature FINAL, body is a no-op STUB until the D-plane streaming lands]
+  // Node flow: http_request GET the pre-rendered NATIVE dial container (dialfmt: not RGB565) into a
+  // buffer → call this. Real impl streams the bulk plane D3 → D1 (custom_id_<dial_id>.bin) →
+  // D2×N (≤234 B, PACED — fire-hosing overruns the C3 GATT queue) → D4 (crc16_xmodem over the whole
+  // container); the install auto-activates on D4. Byte-ref: starmax_client dials.plan_dial_push.
+  void push_dial_blob(uint32_t dial_id, const uint8_t *blob, size_t len);
+  void push_dial_blob(uint32_t dial_id, const std::string &blob) {  // convenience for http_request bodies
+    this->push_dial_blob(dial_id, reinterpret_cast<const uint8_t *>(blob.data()), blob.size());
+  }
+
  protected:
   void send_frame_(const gtx2_proto::Bytes &frame);
   void handle_frame_(const gtx2_proto::Frame &f);

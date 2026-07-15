@@ -346,6 +346,19 @@ void GTX2Client::push_weather(int temp_current, int temp_max, int temp_min, int 
            temp_current, temp_max, temp_min, condition);
 }
 
+void GTX2Client::push_dial_blob(uint32_t dial_id, const uint8_t *blob, size_t len) {
+  // [#15 STUB — no-op] The real impl streams the native dial container over the bulk plane:
+  //   D3(start) → D1(announce custom_id_<dial_id>.bin, size) → D2×N(≤234 B, PACED) → D4(finalize
+  //   crc16_xmodem(blob)); the install auto-activates on D4, confirm via a 0x16 dial-list re-read.
+  // Byte-ref: starmax_client.commands.dials.plan_dial_push → files.plan_bulk_transfer. Blob is the
+  // NATIVE dialfmt container (produced off-node), streamed verbatim — the node does not re-encode.
+  // Wire your http_request → on_response → push_dial_blob(dial_id, body) config against this now.
+  ESP_LOGW(TAG,
+           "[%s] push_dial_blob STUB: dial_id=%u len=%u — no-op (D-plane streaming not yet built)",
+           this->node_(), dial_id, (unsigned) len);
+  (void) blob;
+}
+
 }  // namespace gtx2_client
 }  // namespace esphome
 #endif  // USE_ESP32
