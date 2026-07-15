@@ -37,17 +37,26 @@ Point the node's `http_request` at the bridge's plain-HTTP endpoint on katana (L
 #   or static:              http://10.0.6.129:8088/blobs/custom_id_25001.bin
 ```
 
-Use the `http://` scheme (no TLS / no `verify_ssl`). Body → `push_dial_blob`. Confirm node-VLAN →
-`10.0.6.129:8088` routing.
+Use the `http://` scheme (no TLS / no `verify_ssl`). Body → `push_dial_blob`.
+
+**⚠️ Cross-VLAN:** the nodes are on **VLAN8** (e.g. office `10.0.8.226`); katana is **VLAN6-only**
+(`10.0.6.129`, single-homed on `enp5s0` — no VLAN8 leg). So a node fetching `10.0.6.129:8088` is an
+**outbound VLAN8→VLAN6 flow**, a direction not previously exercised (all node↔HA traffic is
+same-VLAN to HA's VLAN8 leg `10.0.8.111`, or HA-initiated inbound). It may be blocked by
+gatekeeper's inter-VLAN policy — see below. (Binding `0.0.0.0` does **not** help: katana has no
+VLAN8 interface, so the fetch is inherently cross-VLAN.)
 
 ## Security / scope
 
 - **LAN-only, plain HTTP, GET-only, no auth** — acceptable because blobs are rendered face pixels
   (no secrets/credentials). Path-traversal guarded; no directory listing.
 - **Clean-room:** the caller controls `title`/`body` — keep notification/gauge text non-PII.
-- **Recommended hardening (JP's infra lane — NOT applied here):** scope :8088 to the node VLANs on
-  the gatekeeper firewall, e.g. allow `<node-VLAN-subnet> → 10.0.6.129:8088` and drop the rest.
-  Back up the firewall config before applying (per JP's infra rules).
+- **Firewall (JP's infra lane — NOT applied here):** the cross-VLAN fetch **requires** an allow
+  rule on the gatekeeper OpenWrt firewall (10.0.6.3, VIP 10.0.6.1): permit **VLAN8 → `10.0.6.129`
+  tcp/8088**. Scope it tightly (that port + host only; drop the rest) so it doubles as the
+  hardening. Back up the firewall config before applying (per JP's infra rules). controlnode will
+  confirm whether the flow is already permitted the moment `:8088` is listening; if blocked, this
+  is the exact rule to add.
 
 ## New safe ceiling
 
