@@ -198,10 +198,18 @@ Bytes build_set_time(int year, int month, int day, int hour, int minute, int sec
 
 Bytes build_weather(const WeatherParams &wx, uint8_t seq) {
   PbWriter fc;
+  // f7 = UI "current" (big number), f8 = range high, f9 = range low — differential-calibrated
+  // (corrects §3.7's degenerate f7/f9 labels). See base.py build_weather for the derivation.
   fc.varint(1, wx.month).varint(2, wx.day).varint(3, wx.hour).varint(4, wx.minute)
-      .varint(5, wx.condition).varint(6, wx.temp_current).varint(7, wx.temp_min)
-      .varint(8, wx.temp_max).varint(9, wx.temp_min).str(10, wx.city)
-      .varint(22, wx.pressure_cpa);
+      .varint(5, wx.condition).varint(6, wx.temp_current).varint(7, wx.temp_current)
+      .varint(8, wx.temp_max).varint(9, wx.temp_min).str(10, wx.city);
+  // Synthesized forecast (the app always sends f11/f19; with none the widget scrapes the big temp +
+  // condition icon from stale slots → shows temp_min + a flickering icon). §3.7 field structure:
+  // f11 hourly = {1:hi, 2:temp}, f19 daily = {1:hi, 2:lo, 3:cond}. One entry each, from the args —
+  // byte-identical to base.py build_weather's empty-array default (golden "weather" vector).
+  fc.message(11, PbWriter().varint(1, wx.temp_max).varint(2, wx.temp_current).data());
+  fc.message(19, PbWriter().varint(1, wx.temp_max).varint(2, wx.temp_min).varint(3, wx.condition).data());
+  fc.varint(22, wx.pressure_cpa);
   PbWriter w;
   w.varint(1, 2).varint(2, 1).message(3, fc.data());
   return build_command(OP_WEATHER, w.data(), 0, seq);

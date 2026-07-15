@@ -191,11 +191,11 @@ Note the text field differs from 0x11: **0x13 puts text in f5, 0x11 in f6**. Oth
 | f2 | 11 | day |
 | f3 | 0 | hour |
 | f4 | 23 | minute (== capture minute; tracks "now") |
-| f5 | 6 | **current condition code** (observed value 6 = sunny at capture time; full code range not capture-confirmed) |
-| f6 | 31 | **current temp** (°C) |
-| f7 | 22 | (min-ish) |
-| f8 | 31 | temp max |
-| f9 | 22 | temp min |
+| f5 | 6 | **current condition code** — drives the widget's condition icon. Icon-code map being swept on-device (2026-07-15); code 6 rendered cloudy/rainy, NOT "sunny" as first assumed. Full 1..N map is the sweep deliverable (#25). |
+| f6 | 31 | current temp (°C) — **metadata slot, no observed UI display role** (still populated with current, harmless) |
+| f7 | 22 | **UI "current" temp — the BIG number the widget shows.** Differential-calibrated 2026-07-15 (two pushes: the big number tracked f7, the range-low tracked f9). The capture's `22` was degenerate — current==min that day — so the old "(min-ish)" label was wrong. |
+| f8 | 31 | **range HIGH (temp max)** |
+| f9 | 22 | **range LOW (temp min)** — the widget's small "low" in the hi/lo range |
 | f10 | `"<city>"` | **location name** |
 | f11 ×24 | `{f1=temp/hi, f2=temp}` | **24-hour hourly forecast** (e.g. 31/21, 31/20, 32/20 …) |
 | f14 | 44 | |
