@@ -200,7 +200,7 @@ Bytes build_weather(const WeatherParams &wx, uint8_t seq) {
   PbWriter fc;
   fc.varint(1, wx.month).varint(2, wx.day).varint(3, wx.hour).varint(4, wx.minute)
       .varint(5, wx.condition).varint(6, wx.temp_current).varint(7, wx.temp_min)
-      .varint(8, wx.temp_max).varint(9, wx.temp_min).str(10, wx.city);
+      .varint(8, wx.temp_max).varint(9, wx.temp_current).str(10, wx.city);  // f9 = current (see base.py note)
   // Synthesized forecast (the app always sends f11/f19; with none the widget scrapes the big temp +
   // condition icon from stale slots → shows temp_min + a flickering icon). §3.7 field structure:
   // f11 hourly = {1:hi, 2:temp}, f19 daily = {1:hi, 2:lo, 3:cond}. One entry each, from the args —
