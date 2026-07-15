@@ -24,6 +24,7 @@ gtx2_ns = cg.esphome_ns.namespace("gtx2_client")
 GTX2Client = gtx2_ns.class_("GTX2Client", cg.Component, ble_client.BLEClientNode)
 
 CONF_NODE_NAME = "node_name"
+CONF_LABEL = "label"
 CONF_EVENT = "event"
 CONF_HEALTH_INTERVAL = "health_interval"
 CONF_HEART_RATE = "heart_rate"
@@ -40,6 +41,11 @@ CONFIG_SCHEMA = (
         {
             cv.GenerateID(): cv.declare_id(GTX2Client),
             cv.Optional(CONF_NODE_NAME): cv.string,
+            # Optional per-instance discriminator appended to the LOG tag only ("node_name/label",
+            # e.g. "gtx2-office/daily"). Lets multiple gtx2_client instances on one node be told
+            # apart in serial logs. Does NOT touch the wire protocol or the `node` field in the
+            # gtx2_input event (that stays node_name = the room HA maps).
+            cv.Optional(CONF_LABEL): cv.string,
             cv.Optional(CONF_EVENT, default="esphome.gtx2_input"): cv.string,
             cv.Optional(
                 CONF_HEALTH_INTERVAL, default="300s"
@@ -99,6 +105,8 @@ async def to_code(config):
 
     if CONF_NODE_NAME in config:
         cg.add(var.set_node_name(config[CONF_NODE_NAME]))
+    if CONF_LABEL in config:
+        cg.add(var.set_label(config[CONF_LABEL]))
     cg.add(var.set_event_name(config[CONF_EVENT]))
     cg.add(var.set_health_interval(config[CONF_HEALTH_INTERVAL]))
 

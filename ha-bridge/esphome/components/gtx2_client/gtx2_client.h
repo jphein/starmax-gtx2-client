@@ -52,6 +52,7 @@ class GTX2Client : public Component,
 
   // --- config setters (from codegen) ---
   void set_node_name(const std::string &n) { this->node_name_ = n; }
+  void set_label(const std::string &l) { this->label_ = l; }   // log-tag discriminator only
   void set_event_name(const std::string &e) { this->event_name_ = e; }
   void set_health_interval(uint32_t ms) { this->health_interval_ = ms; }
 #ifdef USE_TIME
@@ -113,6 +114,8 @@ class GTX2Client : public Component,
   void dp_abort_(const char *why);
 
   std::string node_name_;
+  std::string label_;      // optional per-instance log discriminator (multi-watch node); LOG-ONLY
+  std::string log_tag_;    // cached "node_name_" or "node_name_/label_"; built once in setup()
   std::string event_name_{"esphome.gtx2_input"};
   uint32_t health_interval_{300000};
   uint16_t write_handle_{0};
