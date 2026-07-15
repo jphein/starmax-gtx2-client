@@ -141,6 +141,26 @@ async def push_dial(client, blob: bytes, *, dial_id: int, chunk: int = CHUNK_MAX
     return result
 
 
+async def push_dial_face(client, background, widgets, *, dial_id: int,
+                         aod=None, name: str = "CustomFace", dial_type: int = 1,
+                         chunk: int = CHUNK_MAX, confirm: bool = True,
+                         on_progress: Optional[Callable[[int, int], None]] = None) -> dict:
+    """Author a LIVE custom face (custom background + live widgets) and stream it.
+
+    Thin wrapper: :func:`starmax_client.dialface.build_dial_face` (offline synthesis of the
+    native container — background + ``dial.json`` live-widget render list) →
+    :func:`push_dial` (the byte-exact bulk-plane transport). Same result dict as ``push_dial``.
+
+    ``widgets`` follows the decoded ``dial.json`` schema (see :mod:`starmax_client.dialface`):
+    e.g. ``[{"type":"hour","widget":"pointer"}, {"type":"date","widget":"text","x":..,...}]``.
+    Needs the ``transcode`` extra (Pillow + lz4) for the offline build; the stream itself does not.
+    """
+    from starmax_client import dialface  # lazy: Pillow + lz4 only needed to BUILD, not to stream
+    blob = dialface.build_dial_face(background, widgets, name=name, aod=aod, dial_type=dial_type)
+    return await push_dial(client, blob, dial_id=dial_id, chunk=chunk,
+                           confirm=confirm, on_progress=on_progress)
+
+
 # =============================================================================
 # CONTROL PLANE — activate an already-installed face  [SCHEMA / INFERRED opcode]
 # =============================================================================
