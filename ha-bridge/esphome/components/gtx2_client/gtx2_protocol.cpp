@@ -1,6 +1,7 @@
 #include "gtx2_protocol.h"
 
 #include <cstdio>
+#include <utility>   // std::move (ChunkAssembler::take)
 
 namespace gtx2_proto {
 
@@ -549,6 +550,13 @@ void ChunkAssembler::reset() {
   total_ = 0;
   next_seq_ = 0;
   active_ = false;
+}
+
+Bytes ChunkAssembler::take() {
+  total_ = 0;
+  next_seq_ = 0;
+  active_ = false;
+  return std::move(buf_);   // buf_ left empty; caller owns the storage (no copy)
 }
 
 ChunkAssembler::Result ChunkAssembler::feed(uint32_t dial_id, uint32_t seq, uint32_t total_len,

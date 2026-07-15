@@ -243,6 +243,8 @@ int main() {
     check("chunk reassembly COMPLETE", R == gtx2_proto::ChunkAssembler::Result::COMPLETE);
     check("chunk reassembly bytes match blob", ca.buffer() == blob);
     check("chunk reassembly dial_id preserved", ca.dial_id() == DID);
+    Bytes moved = ca.take();   // 1x-peak path: move the finished buffer out, no copy
+    check("chunk take() yields the blob + empties the assembler", moved == blob && ca.buffer().empty());
 
     gtx2_proto::ChunkAssembler e;   // error paths
     check("chunk missed-seq0 -> ERROR",

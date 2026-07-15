@@ -96,6 +96,8 @@ class ChunkAssembler {
   Result feed(uint32_t dial_id, uint32_t seq, uint32_t total_len, const Bytes &chunk);
   uint32_t dial_id() const { return dial_id_; }
   const Bytes &buffer() const { return buf_; }
+  Bytes take();     // move the completed buffer OUT (leaves this empty) — lets the caller stream it
+                    // with no second copy (1x peak RAM, not 2x).
   void reset();
 
  private:

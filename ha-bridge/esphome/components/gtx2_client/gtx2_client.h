@@ -115,6 +115,8 @@ class GTX2Client : public Component,
   // Streams the native dial container over the bulk plane (D3->D1->D2*->D4). Each raw frame is a
   // write-WITH-response so the ATT-layer ack paces the stream (write-without-response fire-hoses and
   // the watch drops the tail — the 231KB→84KB failure); we advance one frame per WRITE_CHAR_EVT.
+  bool dp_precheck_(size_t len);                     // shared guards (connected/idle/non-empty/MTU)
+  void dp_begin_(uint32_t dial_id);                  // start the D-plane from an already-filled dp_blob_
   void dp_write_(const gtx2_proto::Bytes &frame);   // raw write-WITH-response (no C1 fragmentation)
   void dp_advance_();                                // send the next plan frame on WRITE_CHAR_EVT
   void dp_abort_(const char *why);

@@ -378,45 +378,58 @@ void GTX2Client::push_weather(int temp_current, int temp_max, int temp_min, int 
            temp_current, temp_max, temp_min, condition);
 }
 
-void GTX2Client::push_dial_blob(uint32_t dial_id, const uint8_t *blob, size_t len) {
-  // Stream the native dial container over the bulk plane (D3->D1->D2*->D4), write-WITH-response so
-  // the ATT ack paces it (byte-ref: starmax_client dials.plan_dial_push / files.plan_bulk_transfer).
-  // `blob` is the off-node-rendered native dialfmt container, streamed verbatim (no re-encode).
+bool GTX2Client::dp_precheck_(size_t len) {
+  // Shared guards for both dial-push entry points (http_request blob + API-direct chunk reassembly).
   if (!this->connected_ || this->write_handle_ == 0) {
     ESP_LOGW(TAG, "[%s] dial-push: not connected — dropped", this->node_());
-    return;
+    return false;
   }
   if (this->dp_state_ != DpState::IDLE) {
     ESP_LOGW(TAG, "[%s] dial-push: a transfer is already in flight — dropped", this->node_());
-    return;
+    return false;
   }
-  if (blob == nullptr || len == 0) {
+  if (len == 0) {
     ESP_LOGW(TAG, "[%s] dial-push: empty blob — dropped", this->node_());
-    return;
+    return false;
   }
   // Raw D-plane frames must each fit ONE ATT PDU (no C1 fragmentation); the largest is a full D2
   // chunk (2 + 234). A short MTU would silently fragment + corrupt the stream — refuse instead.
   if (gtx2_proto::DP_CHUNK_MAX + 2 > this->mtu_payload_) {
     ESP_LOGW(TAG, "[%s] dial-push: MTU payload %u < D2 frame %u — raise MTU first", this->node_(),
              this->mtu_payload_, (unsigned) (gtx2_proto::DP_CHUNK_MAX + 2));
-    return;
+    return false;
   }
-  this->dp_blob_.assign(blob, blob + len);
+  return true;
+}
+
+void GTX2Client::dp_begin_(uint32_t dial_id) {
+  // Start the bulk-plane stream from the ALREADY-populated dp_blob_ (D3->D1->D2*->D4, write-WITH-
+  // response so the ATT ack paces it; byte-ref: starmax_client dials.plan_dial_push). Caller must
+  // have filled dp_blob_ and passed dp_precheck_().
   this->dp_dial_id_ = dial_id;
   this->dp_crc_ = gtx2_proto::crc16_xmodem(this->dp_blob_.data(), this->dp_blob_.size());
   this->dp_offset_ = 0;
   this->dp_ctr_ = 0;
   this->dp_state_ = DpState::D3;
   ESP_LOGI(TAG, "[%s] dial-push start: dial=%u %u bytes crc16=0x%04x", this->node_(), dial_id,
-           (unsigned) len, this->dp_crc_);
+           (unsigned) this->dp_blob_.size(), this->dp_crc_);
   this->dp_write_(gtx2_proto::build_d3_query());
+}
+
+void GTX2Client::push_dial_blob(uint32_t dial_id, const uint8_t *blob, size_t len) {
+  // http_request path: the off-node-rendered native container arrives as one buffer — copy it into
+  // dp_blob_ and stream verbatim (no re-encode).
+  if (blob == nullptr || !this->dp_precheck_(len)) return;
+  this->dp_blob_.assign(blob, blob + len);
+  this->dp_begin_(dial_id);
 }
 
 void GTX2Client::push_dial_chunk(uint32_t dial_id, uint32_t seq, uint32_t total_len,
                                  const std::string &b64) {
   // API-direct ingest: HA pushes the off-node-rendered container in base64 slices (the whole blob
-  // exceeds the 32 KB API message cap). Reassemble in order, then hand the whole thing to the same
-  // D-plane streamer the http path uses. No HTTP/blobd/firewall on the push.
+  // exceeds the 32 KB API message cap). Accumulate in order, then MOVE the finished buffer into
+  // dp_blob_ (O(1), no copy) and stream. Peak RAM = ONE blob + a per-chunk decode temp (~1x, not
+  // 2x) AND no mbedTLS — unlike the http_request path that OOM'd this node (std::bad_alloc on fetch).
   if (this->dp_state_ != DpState::IDLE) {   // a previous blob is still streaming to the watch
     ESP_LOGW(TAG, "[%s] dial-chunk: a push is streaming — dropped (seq=%u)", this->node_(),
              (unsigned) seq);
@@ -436,10 +449,12 @@ void GTX2Client::push_dial_chunk(uint32_t dial_id, uint32_t seq, uint32_t total_
     return;
   }
   if (r == gtx2_proto::ChunkAssembler::Result::COMPLETE) {
+    size_t n = this->dp_chunk_.buffer().size();
+    if (!this->dp_precheck_(n)) { this->dp_chunk_.reset(); return; }
     ESP_LOGI(TAG, "[%s] dial-chunk: reassembled %u bytes (dial=%u) — streaming", this->node_(),
-             (unsigned) this->dp_chunk_.buffer().size(), dial_id);
-    this->push_dial_blob(dial_id, this->dp_chunk_.buffer().data(), this->dp_chunk_.buffer().size());
-    this->dp_chunk_.reset();   // frees the reassembly buffer (dp_blob_ now owns a copy)
+             (unsigned) n, dial_id);
+    this->dp_blob_ = this->dp_chunk_.take();   // MOVE (O(1)) — never two copies of the blob resident
+    this->dp_begin_(dial_id);
   } else {
     ESP_LOGD(TAG, "[%s] dial-chunk: seq=%u ok (%u/%u)", this->node_(), (unsigned) seq,
              (unsigned) this->dp_chunk_.buffer().size(), (unsigned) total_len);
