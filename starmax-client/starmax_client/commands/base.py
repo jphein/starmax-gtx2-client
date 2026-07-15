@@ -266,9 +266,15 @@ def build_weather(weather: Weather, seq: int = 0) -> bytes:
           .varint(8, weather.temp_max)
           .varint(9, weather.temp_min)
           .string(10, weather.city))
-    for hi, temp in list(weather.hourly)[:24]:
+    # The native widget scrapes the big "current" temp + the condition icon from the FORECAST arrays;
+    # with none populated it reads stale/uninitialised slots (calibration showed the big number =
+    # temp_min and a run-to-run-varying icon). Synthesize one entry each from the current args when
+    # the caller gives none (§3.7 f11 hourly = {hi, temp}, f19 daily = {hi, lo, cond}).
+    hourly = list(weather.hourly)[:24] or [(weather.temp_max, weather.temp_current)]
+    for hi, temp in hourly:
         fc.message(11, ProtobufWriter().varint(1, hi).varint(2, temp))
-    for hi, lo, cond in list(weather.daily)[:3]:
+    daily = list(weather.daily)[:3] or [(weather.temp_max, weather.temp_min, weather.condition)]
+    for hi, lo, cond in daily:
         fc.message(19, ProtobufWriter().varint(1, hi).varint(2, lo).varint(3, cond))
     fc.varint(22, int(round(weather.pressure_hpa * 100)))
     payload = ProtobufWriter().varint(1, 2).varint(2, 1).message(3, fc).to_bytes()
