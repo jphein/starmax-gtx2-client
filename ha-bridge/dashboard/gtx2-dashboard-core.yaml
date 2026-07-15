@@ -1,6 +1,17 @@
 # ═══════════════════════════════════════════════════════════════════════════
 #  Starmax GTX2 — CONTROL CENTER  (ZERO-HACS fallback)
 # ═══════════════════════════════════════════════════════════════════════════
+#  ⚠️ NOT FUNCTIONAL AS-IS (#22): every action row below calls a `gtx2.<action>`
+#     service (gtx2.buzz / sync_time / sync_health / push_weather / notify /
+#     set_alarm / camera_shutter). That service namespace is NOT deployed — deployed
+#     HA has no `gtx2` domain (verified via /api/services), so these rows error on tap.
+#     The LIVE control path is the PRIMARY dashboard (gtx2-dashboard.yaml) →
+#     `script.gtx2_{daily,spare}_<action>` wrappers → `script.gtx2_cmd_route`
+#     (node-first, host-bridge fallback; see ha-packages/gtx2_command_routing.yaml).
+#     To make THIS fallback dashboard work, re-point each `gtx2.<action>` row to the
+#     matching `script.gtx2_<watch>_<action>` wrapper (pick a target watch per row).
+#     Tracked in #22.
+# ═══════════════════════════════════════════════════════════════════════════
 #  Same 4-view IA and GB-equivalent feature coverage as gtx2-dashboard.yaml,
 #  but using ONLY built-in cards (button, tile, gauge, glance, entities,
 #  history-graph, logbook, markdown, conditional). No HACS, no custom JS.
