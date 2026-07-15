@@ -138,6 +138,9 @@ class GTX2Client : public Component,
   int pending_cat_{-1};      // category of the in-flight 0x0e read (dispatch the reply)
   int poll_index_{0};        // round-robin over the polled categories
   // dial-push state
+  // [install fix] crude per-chunk pace (ms) for the NO_RSP D-plane; ~15ms is safely slower than the
+  // app's ~9ms/chunk (capture). First-pass; refine to D2-ack windowing once install is confirmed.
+  static constexpr uint32_t DP_PACE_MS = 15;
   enum class DpState : uint8_t { IDLE, D3, D1, D2, D4 };
   DpState dp_state_{DpState::IDLE};
   gtx2_proto::Bytes dp_blob_;   // the native container being streamed

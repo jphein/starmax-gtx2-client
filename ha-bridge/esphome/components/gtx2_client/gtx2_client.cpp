@@ -4,6 +4,7 @@
 #include <string>
 
 #include "esphome/core/application.h"
+#include "esphome/core/helpers.h"   // format_hex_pretty (0x16 dial-list diag log)
 #include "esphome/core/log.h"
 
 namespace esphome {
@@ -161,7 +162,11 @@ void GTX2Client::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
           this->dp_abort_("write error");
           break;
         }
-        this->dp_advance_();
+        // [install fix] NO_RSP write-command acks fire fast (local send); space each frame by
+        // DP_PACE_MS so we don't re-trigger the raw-WWR fire-hose that dropped the tail (231KB->84KB).
+        // Crude uniform delay first (prove the write-type fix); refine to D2-ack windowing (tap the
+        // watch's d2 00 00 <cum_off><crc> replies) once install is confirmed.
+        this->set_timeout("dp_pace", DP_PACE_MS, [this]() { this->dp_advance_(); });
       }
       break;
     }
@@ -250,7 +255,11 @@ void GTX2Client::handle_frame_(const gtx2_proto::Frame &f) {
 #endif
       break;
     }
-    case gtx2_proto::OP_DIAL_LIST: {  // 0x16 — active face
+    case gtx2_proto::OP_DIAL_LIST: {  // 0x16 — dial-list reply (active face + [diag] full installed list)
+      // [install diag] log the RAW 0x16 reply so a post-push read shows the FULL installed list —
+      // is the pushed dial IN it (installed) or absent (rejected at install-validation)? Temp RE aid.
+      ESP_LOGI(TAG, "[%s] 0x16 dial-list (%u B): %s", this->node_(), (unsigned) f.payload.size(),
+               format_hex_pretty(f.payload.data(), f.payload.size()).c_str());
 #ifdef USE_TEXT_SENSOR
       std::string face = gtx2_proto::parse_active_dial(f.payload.data(), f.payload.size());
       if (!face.empty() && this->active_face_ts_ != nullptr)
