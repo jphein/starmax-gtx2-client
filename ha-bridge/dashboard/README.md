@@ -1,168 +1,115 @@
 # GTX2 Control Center — Home Assistant dashboard
 
-A **Gadgetbridge-equivalent** Starmax GTX2 surface for Home Assistant: a
-multi-watch fleet, the full health read-out, every safe command grouped like
-the [project website](../../site/index.html)'s control panel, and a firewalled
-Advanced view for the destructive bits. Built to feel like *this* project —
-the round-watch identity, palette, and typography from `site/index.html`
-carried over into live Lovelace.
+A Gadgetbridge-equivalent Starmax GTX2 surface for Home Assistant: a multi-watch
+fleet (up to 3 watches), live activity rings + health, every SAFE command, and a
+Media & Find card — carrying the round-watch identity, palette, and typography
+from the [project site](../../site/index.html) into live Lovelace.
 
-> **Status:** authored against a **canonical entity/service contract** (below).
-> Exact IDs are reconciled with the `morpheus-ha` bridge manifest at merge.
-> Not yet validated on the live HA VM — deploy is the orchestrator's/JP's call.
+> **Reconciled + live-verified (2026-07-14).** These dashboards bind the **real
+> deployed entities** — the roaming-node routing wrappers `script.gtx2_<watch>_*`,
+> the presence/health aggregates `sensor.gtx2_<watch>_*`, and the host bridge's
+> notify/media scripts. They **replace** the earlier draft that bound an assumed
+> `gtx2.*` service namespace which was never shipped (that draft's action rows
+> errored against live HA — the defect fixed here).
 
 ## Files
 
-| File | What it is | Needs |
-|------|-----------|-------|
-| **`gtx2-dashboard.yaml`** | Full-fidelity control center (4 views) | mushroom + apexcharts + `gtx2-watch-card.js` |
-| **`gtx2-dashboard-core.yaml`** | Same IA & coverage, **zero HACS / zero custom JS** | core HA only |
-| **`gtx2-watch-card.js`** | Custom card — live canvas GTX2 render + safe controls, single **or** fleet | Lovelace resource |
-| **`preview.html`** | Static, self-contained visual mock of all 4 views (open in a browser) | nothing |
+| File | What | Needs |
+|------|------|-------|
+| **`gtx2-dashboard.yaml`** | **Recommended** — 3 views, two-watch heroes + gated 3rd, Media & Find | mushroom + `gtx2-watch-card.js` (1 Lovelace resource) |
+| **`gtx2-dashboard-core.yaml`** | Zero custom-JS / zero-HACS fallback, same IA & bindings | core HA only |
+| **`gtx2-watch-card.js`** | Custom card — live round-watch render + per-watch SAFE controls | Lovelace resource (`/local/`) |
 
-Pick **one** of the two YAMLs. Start with `-core.yaml` if you don't want to add
-resources; move to the full build once mushroom/apexcharts and the card
-resource are in place.
+`apexcharts` is intentionally **not** used (native `history-graph` instead), so the
+recommended build needs only mushroom (already common on this install) + the one
+custom-card resource. Pick **one** YAML.
 
-## The four views
+> The old `preview.html` static mock was **retired** — it depicted the dead
+> assumed-contract layout. The live HA dashboard is the reference; the full deploy
+> guide + verify checklist ships as `DEPLOY.md` in the deploy artifact.
 
-1. **Watches** — the fleet. One card per watch the bridge can see, each a live
-   round-watch canvas render (tri-ring activity face echoing the site) + status
-   (battery, room, SpO₂, link) + safe controls (**Activate**, Buzz, Sync).
-   Auto-enumerated from the bridge registry — multi-watch, not single.
-2. **Health** — the complete GB health surface for the selected watch: activity
-   rings + goals, HR sparkline, SpO₂/Stress/HRV gauges, sleep stages, workouts
-   (recorded activities), 24 h history.
-3. **Control** — every **safe** command as a button, grouped like the website:
-   Connect & control · Personalization · Notifications & calls · Alarms · Music
-   · Sync. A target picker selects which watch commands act on.
-4. **Advanced** — destructive/unverified actions, **off the default views**,
-   behind an unlock toggle **and** per-action confirmation. Read-only OTA probe
-   + guarded camera only; **flashing is deliberately not armable here** (see
-   Safety).
+## The real entity / command contract
 
-## Design rationale
+Per-watch **slug**: `daily`, `spare` (live today), `watch3` (generic 3rd, gated —
+see Scaling). Every entity/service follows the `<slug>` pattern.
 
-- **This-project identity, not generic HA.** Palette lifted straight from
-  `site/index.html` — accent `#7aa2f7`, ok `#43d17a`, warn `#f5a623`, heart
-  `#f77c9a`, spo2 `#6fd3e0`, stress `#c8a2ff`. Mono labels + tabular numerals,
-  the round-watch activity-ring motif as the hero. The custom card literally
-  re-runs the site's canvas ring render, now driven by live entities.
-- **Hierarchy, state encoded in form.** Fleet → drill-in; summary up top,
-  detail below. State shows as a pill / ring / gauge / colored chip, not just a
-  number (battery colour, connection dot, SpO₂ severity, stress band).
-- **GB feature parity as the completeness bar.** Every capability our
-  `StarmaxCoordinator` (branch `feat/starmax-gtx2`) declares has a card:
-  `supportsActivityTracking / RecordedActivities / DataFetching /
-  HeartRateMeasurement / Spo2 / StressMeasurement / HrvMeasurement / RemSleep /
-  AwakeSleep`, `getAlarmSlotCount = 3`, `supportsWeather`, `supportsFindDevice`;
-  plus `StarmaxSupport`'s `onSetTime / onNotification / onFindDevice /
-  onSetAlarms / onSendWeather / onSetCallState` and music-key routing.
-- **Two custom-card tiers of graceful degradation.** Full build → mushroom +
-  apexcharts + the JS card. If any is missing, `-core.yaml` reproduces the same
-  IA with only built-in cards (tile/gauge/glance/entities/history-graph/button).
-- **Dark + light** via the site's `prefers-color-scheme` tokens (preview) and
-  HA theme variables (custom card); accessible focus rings, `aria-label`s on
-  canvases, confirmation text on every risky action.
+### Presence + health (aggregates; nebula builds them from the holding node)
+- `sensor.gtx2_<slug>_room` · `binary_sensor.gtx2_<slug>_present` · `binary_sensor.gtx2_any_present`
+- `binary_sensor.gtx2_<slug>_connected` (GATT link on the node holding the watch)
+- `sensor.gtx2_<slug>_heart_rate | _spo2 | _steps | _distance | _calories`
+- `sensor.gtx2_<slug>_firmware` (a build **stamp**, not a version) · `_active_face` · `_link_rssi`
 
-## Safety (Advanced view)
+Bind the aggregate `<slug>` names — **never** the per-node `gtx2_<room>_*` entities
+(the holder changes as the watch roams).
 
-Consistent with the repo's flash posture (probe-safety basis, verified-safe
-allowlist, D4-ack version-reject):
+### Commands — node-first (roaming routing wrappers, per #40 roles)
+Everyday actions route to whichever node holds the watch, auto-falling back to the
+host bridge if none does (strict upgrade):
+- `script.gtx2_<slug>_{buzz, stop_buzz, sync_time, read_health, read_state, push_weather, release_link, activate}`
+- `script.gtx2_<slug>_{set_alarm, switch_dial}` take parameters → run from **Developer
+  Tools → Actions**, not one-tap buttons.
 
-- **The dashboard cannot arm a firmware flash.** There is no verified un-brick
-  path for a bad image, so flashing only ever runs from `starmax
-  flash-firmware` against a pre-teardown, allowlisted spare. The Advanced view
-  surfaces the **read-only OTA probe** (`gtx2.ota_probe`, writes nothing) and
-  version/allowlist visibility — nothing that mutates the image.
-- Advanced tools are hidden behind `input_boolean.gtx2_advanced_unlock` **and**
-  each action carries a `confirmation:` dialog.
-- Camera shutter is **guarded** (confirmation-gated) and lives only in Advanced.
+### Notify — host-bridge only (render-only role, #20)
+A watch-face push needs off-node render, so it stays on the katana bridge:
+- `script.gtx2_push_notification` (title/body/footer + mac) · `script.gtx2_notify_from_inputs`
+- compose helpers `input_text.gtx2_notify_title | _body`
 
-## Entity / service contract (reconcile with morpheus-ha)
+### Media & Find (watch → HA; the watch's buttons are the remote)
+- `script.gtx2_media_play_pause | _next | _prev` · `script.gtx2_find_my_phone`
+- config `input_text.gtx2_media_player | gtx2_findphone_notify | gtx2_findphone_speaker | gtx2_tts_engine`
 
-Naming convention:
+### Fleet + targeting helpers
+- `binary_sensor.gtx2_bridge_online` · `sensor.gtx2_detected_watches` · `sensor.gtx2_last_result`
+- `input_text.gtx2_<slug>_mac` — the per-watch MAC (kept **out** of this YAML; the
+  custom card resolves it at click time, so the dashboard stays PII-free).
 
-- **un-slugged** `gtx2_<x>` = the **selected / target** watch (a proxy the
-  bridge mirrors from `input_select.gtx2_target_watch`).
-- **slugged** `gtx2_<slug>_<x>` = a **specific** watch from the registry.
-- **services** `gtx2.<action>` act on the target — so static Lovelace actions
-  need no templating (Lovelace `data:`/`target:` are not Jinja-rendered).
+**Not available anywhere** (no card references them): battery (no GTX2 opcode),
+stress/HRV/sleep/workouts, and every danger-tier command. Flashing is CLI-only.
 
-### Fleet / registry
-| Entity | Meaning |
-|--------|---------|
-| `sensor.gtx2_bridge` | state = # watches; `attributes.watches[]` = `[{slug,name,mac,rssi,connected,battery,firmware,activated}]` |
-| `binary_sensor.gtx2_bridge_healthy` | bridge process healthy |
-| `button.gtx2_scan` | rescan for watches |
-| `input_select.gtx2_target_watch` | which watch Control/Health/Advanced act on |
+## The three views
 
-### Target (selected watch) — sensors
-`sensor.gtx2_heart_rate` · `_steps` · `_distance` · `_calories` · `_battery` ·
-`_spo2` · `_stress` · `_hrv` · `_sleep` · `_last_workout` · `_rssi` ·
-`_firmware` · `_room` · `_last_sync` · `_last_time_sync` · `_last_weather_push`
-· `binary_sensor.gtx2_connected`
-- `sensor.gtx2_sleep` attrs: `deep|light|rem|awake` (hours)
-- `sensor.gtx2_last_workout` attrs: `type|duration|avg_hr|max_hr|distance|calories|when`
+1. **Watches** — the fleet. One live round-watch hero per watch (tri-ring
+   steps/calories/distance + center clock/steps/HR, status header, per-watch SAFE
+   action row) + a notify composer + the Media & Find card. Count-agnostic header.
+2. **Health** — per-watch activity gauges, cardio (HR tile + SpO₂ gauge), device
+   read-out (link/firmware-build/active-face/RSSI/room), and a both-watch 24 h trend.
+3. **Status** — bridge/registry health, presence + follow-me-lights summary, and the
+   safety posture (safe surface only; flashing CLI-only).
 
-### Target — controls
-| Entity / service | Use |
-|------------------|-----|
-| `number.gtx2_goal_steps` / `_goal_calories` / `_goal_distance` | activity goals (feed the rings) |
-| `select.gtx2_watchface` | dial-list → dial-switch |
-| `select.gtx2_date_format` | date format |
-| `switch.gtx2_aod` / `_world_clock` / `_weather` / `_hr_monitor` / `_call_alerts` | feature toggles |
-| `input_text.gtx2_notify_text` | notification composer |
-| `switch.gtx2_alarm_1..3` (attrs `time,days`) + `input_datetime.gtx2_alarm_time` + `input_text.gtx2_alarm_label` | alarms (3 slots) |
-| `media_player.gtx2_music_target` | player the watch's media keys drive |
-| **services** `gtx2.activate · buzz · sync_health · sync_time · push_weather · notify · push_watchface · sync_profile · set_alarm` | act on target |
+## Scaling to 3 watches
 
-### Per-watch (fleet card)
-`sensor.gtx2_{slug}_heart_rate|_steps|_distance|_calories|_battery|_spo2|_room`
-· `binary_sensor.gtx2_{slug}_connected|_activated`
-· `button.gtx2_{slug}_activate|_buzz|_sync_health|_sync_time|_push_weather`
+The layout does **not** assume exactly 2. The fleet header counts every
+`binary_sensor.gtx2_*_connected` that's `on`. **Watch 3** is pre-staged (slug
+`watch3`) as a **visibility-gated** hero + Health section — hidden until
+`input_text.gtx2_watch3_mac` is provisioned, then it auto-appears with full rings +
+`script.gtx2_watch3_*` actions. To add a 4th, copy a hero + Health section, swap the
+slug in `entities:`/`actions:`/`mac_entity`, and gate it:
 
-### Advanced (gated)
-`input_boolean.gtx2_advanced_unlock` · `sensor.gtx2_ota_status` ·
-`sensor.gtx2_fw_allowlist` · **services** `gtx2.ota_probe` (read-only) ·
-`gtx2.camera_shutter` (guarded).
+```yaml
+visibility:
+  - condition: state
+    entity: input_text.gtx2_<slug>_mac
+    state_not: unavailable
+```
 
-> **Reconciliation for morpheus-ha:** if the bridge emits different IDs, either
-> (a) alias to these names, or (b) send me the manifest and I'll remap — the
-> contract above is the single source of truth the YAML + card reference.
-> **Bridge-side requirement:** `gtx2.*` services and the `gtx2_*` proxy entities
-> resolve their target from `input_select.gtx2_target_watch`.
+(daily + spare stay ungated so they never vanish on a flaky-node drop; extra watches
+gate on their MAC helper so an unprovisioned slot stays hidden — no broken card.)
 
-## Install
+## Install / deploy
 
-1. **Custom card** (full build only): copy `gtx2-watch-card.js` →
-   `/config/www/`, then register a Lovelace resource
-   `/local/gtx2-watch-card.js` (type: *JavaScript Module*).
-2. **HACS** (full build): `mushroom`, `apexcharts-card` (+ `bar-card` for the
-   sleep-stage bar). Skip all of this for `-core.yaml`.
-3. **Dashboard**: copy the chosen YAML to `/config/dashboards/` and register:
-   ```yaml
-   lovelace:
-     dashboards:
-       gtx2-dashboard:
-         mode: yaml
-         title: GTX2
-         icon: mdi:watch-variant
-         filename: dashboards/gtx2-dashboard.yaml   # or -core.yaml
-         show_in_sidebar: true
-   ```
-4. **Validate before reload** (per `ha` conventions):
-   `POST /api/config/core/check_config`, then reload the dashboard.
+1. **Custom card** (recommended build): copy `gtx2-watch-card.js` → `/config/www/`,
+   register a Lovelace resource `/local/gtx2-watch-card.js` (JavaScript Module) via
+   the UI or WS `lovelace/resources/create` (storage-mode — don't hand-edit
+   `.storage`). `-core` needs none of this.
+2. **Mushroom** (recommended build): install `lovelace-mushroom` via HACS.
+3. **Dashboard**: copy the chosen YAML to `/config/`, register a yaml-mode dashboard
+   under `lovelace: → dashboards:` in `configuration.yaml`, then `check_config` +
+   restart once (content edits thereafter need only a dashboard reload). Full
+   step-by-step + verify checklist: `DEPLOY.md` (deploy artifact). Deploy is
+   JP/orchestrator's via the `ha`-skill ssh workflow.
 
-## Helper entities the bridge (or a package) must provide
+## Safety
 
-Beyond the sensor/button entities morpheus-ha publishes, these input helpers
-back the composer/goals/alarms/target picker (define in a package):
-`input_select.gtx2_target_watch`, `input_text.gtx2_notify_text`,
-`input_text.gtx2_alarm_label`, `input_datetime.gtx2_alarm_time`,
-`input_boolean.gtx2_advanced_unlock`, `number.gtx2_goal_steps|_calories|_distance`.
-
-## Preview
-
-`preview.html` is a self-contained mock of all four views (mock data). Open it
-directly in a browser — no server, no HA. It follows your system dark/light.
+Every command on the card is SAFE/`[CAP]`-verified. The danger tier
+(flash · dnd · music · camera · call) is **not** exposed. Firmware flashing is
+CLI-only (no verified un-brick path). Dark + light follow the active HA theme.
