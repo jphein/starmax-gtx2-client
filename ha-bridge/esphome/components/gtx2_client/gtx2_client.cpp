@@ -153,23 +153,10 @@ void GTX2Client::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
         this->handle_frame_(f);
       break;
     }
-    case ESP_GATTC_WRITE_CHAR_EVT: {
-      // Bulk-plane flow control: advance the dial-push one frame per completed write-WITH-response.
-      // (Idle-gated so ordinary C1 no-response writes never drive the state machine; poll_tick_ is
-      // suppressed during a push so nothing else writes to this char meanwhile.)
-      if (this->dp_state_ != DpState::IDLE && param->write.handle == this->write_handle_) {
-        if (param->write.status != ESP_GATT_OK) {
-          this->dp_abort_("write error");
-          break;
-        }
-        // [install fix] NO_RSP write-command acks fire fast (local send); space each frame by
-        // DP_PACE_MS so we don't re-trigger the raw-WWR fire-hose that dropped the tail (231KB->84KB).
-        // Crude uniform delay first (prove the write-type fix); refine to D2-ack windowing (tap the
-        // watch's d2 00 00 <cum_off><crc> replies) once install is confirmed.
-        this->set_timeout("dp_pace", DP_PACE_MS, [this]() { this->dp_advance_(); });
-      }
+    case ESP_GATTC_WRITE_CHAR_EVT:
+      // [install fix] The D-plane is now NO_RSP (Write-Command) + self-clocked on a DP_PACE_MS timer
+      // (dp_begin_/dp_advance_) — NO_RSP writes produce no WRITE_CHAR_EVT, so nothing to drive here.
       break;
-    }
     default:
       break;
   }
@@ -434,9 +421,9 @@ bool GTX2Client::dp_precheck_(size_t len) {
 }
 
 void GTX2Client::dp_begin_(uint32_t dial_id) {
-  // Start the bulk-plane stream from the ALREADY-populated dp_blob_ (D3->D1->D2*->D4, write-WITH-
-  // response so the ATT ack paces it; byte-ref: starmax_client dials.plan_dial_push). Caller must
-  // have filled dp_blob_ and passed dp_precheck_().
+  // Start the bulk-plane stream from the ALREADY-populated dp_blob_ (D3->D1->D2*->D4, NO_RSP
+  // Write-Command, self-clocked on a DP_PACE_MS timer; byte-ref: starmax_client dials.plan_dial_push).
+  // Caller must have filled dp_blob_ and passed dp_precheck_().
   this->dp_dial_id_ = dial_id;
   this->dp_crc_ = gtx2_proto::crc16_xmodem(this->dp_blob_.data(), this->dp_blob_.size());
   this->dp_offset_ = 0;
@@ -445,6 +432,8 @@ void GTX2Client::dp_begin_(uint32_t dial_id) {
   ESP_LOGI(TAG, "[%s] dial-push start: dial=%u %u bytes crc16=0x%04x", this->node_(), dial_id,
            (unsigned) this->dp_blob_.size(), this->dp_crc_);
   this->dp_write_(gtx2_proto::build_d3_query());
+  // NO_RSP gives no WRITE_CHAR_EVT — self-clock the state machine off DP_PACE_MS.
+  this->set_timeout("dp_pace", DP_PACE_MS, [this]() { this->dp_advance_(); });
 }
 
 void GTX2Client::push_dial_blob(uint32_t dial_id, const uint8_t *blob, size_t len) {
@@ -499,10 +488,13 @@ void GTX2Client::dp_write_(const gtx2_proto::Bytes &frame) {
   // visible chunk-by-chunk on hardware.
   ESP_LOGD(TAG, "[%s] dp tx 0x%02x off=%u/%u len=%u", this->node_(), frame.empty() ? 0 : frame[0],
            (unsigned) this->dp_offset_, (unsigned) this->dp_blob_.size(), (unsigned) frame.size());
-  // write-WITH-response: the resulting WRITE_CHAR_EVT (on the ATT ack) is what advances the stream.
+  // [install fix] Write-WITHOUT-response (Write Command 0x52) — matches the app/capture; bytes enter
+  // the watch's file-install state machine (Write-Request 0x12 ATT-acked but the install handler
+  // ignored it → dial never installed). NO_RSP produces NO WRITE_CHAR_EVT, so the stream is self-
+  // clocked on a DP_PACE_MS timer (dp_begin_/dp_advance_), NOT the write-response event.
   esp_ble_gattc_write_char(this->parent()->get_gattc_if(), this->parent()->get_conn_id(),
                            this->write_handle_, static_cast<uint16_t>(frame.size()),
-                           const_cast<uint8_t *>(frame.data()), ESP_GATT_WRITE_TYPE_RSP,
+                           const_cast<uint8_t *>(frame.data()), ESP_GATT_WRITE_TYPE_NO_RSP,
                            ESP_GATT_AUTH_REQ_NONE);
 }
 
@@ -551,6 +543,11 @@ void GTX2Client::dp_advance_() {
     default:
       break;
   }
+  // [install fix] self-clock: NO_RSP writes give no WRITE_CHAR_EVT, so drive the next frame on the
+  // DP_PACE_MS timer. Stops when the D4 case sets IDLE. (Crude uniform pace; refine to D2-ack
+  // windowing once install is confirmed.)
+  if (this->dp_state_ != DpState::IDLE)
+    this->set_timeout("dp_pace", DP_PACE_MS, [this]() { this->dp_advance_(); });
 }
 
 }  // namespace gtx2_client
