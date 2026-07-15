@@ -62,3 +62,35 @@ def test_missing_icon_raises_faceerror():
 def test_bad_colour_raises_faceerror():
     with pytest.raises(faces.FaceError):
         faces.build_notification_blob("Hi", bg="not-a-colour")
+
+
+# --------------------------------------------------------------------------- grid-watts gauge face
+def test_grid_face_parses_with_live_widgets():
+    import json
+    blob = faces.build_grid_face_blob(1185, max_w=6000)
+    parsed = dialfmt.parse_blob(blob, verify_crc=True)   # == the watch's header CRC-32 check
+    dj = json.loads(parsed.get("dial.json"))
+    bound = {(it["widget"], it["type"]) for it in dj["item"]}
+    # baked bg + the five live native bindings the showcase face overlays
+    assert ("icon", "background") in bound
+    for t in ("hour", "min", "date", "heart", "step", "battery"):
+        assert ("text", t) in bound, f"missing live widget {t}"
+
+
+def test_grid_face_shares_one_stat_font():
+    """heart/step/battery share the 'Stat' glyph font (leanness) — not three folders."""
+    import json
+    blob = faces.build_grid_face_blob(1185)
+    fonts = {e["name"] for e in json.loads(dialfmt.parse_blob(blob).get("file.json"))["item"]}
+    assert fonts == {"Clock", "Date", "Stat"}, fonts   # exactly three digit fonts
+
+
+@pytest.mark.parametrize("watts,expect_col", [
+    (1185, faces._GRID_IMPORT),   # import -> red
+    (-3200, faces._GRID_EXPORT),  # export -> green
+    (5, faces._GRID_IDLE),        # ~zero -> neutral
+])
+def test_grid_gauge_sign_colour(watts, expect_col):
+    """The baked gauge picks import/export/idle colour by the signed watts value."""
+    img = faces.render_grid_gauge(watts, max_w=6000).convert("RGB")
+    assert expect_col in {c for _, c in img.getcolors(maxcolors=100000)}

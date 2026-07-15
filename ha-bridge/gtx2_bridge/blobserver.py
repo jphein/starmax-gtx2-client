@@ -7,6 +7,8 @@ render-role — there is deliberately NO watch-command plane here (that is the d
 Endpoints:
   GET /healthz                       -> 200 "ok"
   GET /face.bin?title=&body=&...     -> render a notification face on the fly -> native dial blob
+  GET /gauge.bin?w=&max=&name=       -> render the grid-watts gauge (baked watts + live clock/date/
+                                        heart/step/battery widgets) -> native dial blob
   GET /blobs/<name>.bin              -> serve a pre-rendered blob from the blob dir (static)
 """
 from __future__ import annotations
@@ -60,6 +62,19 @@ class BlobHandler(BaseHTTPRequestHandler):
                     bg=g("bg", "#000000"), fg=g("fg", "#FFFFFF"), accent=g("accent", "#00E5FF"),
                     name=_clamp(q.get("name", ["NOTIFY"])[0], 29))
                 log.info("rendered face.bin: %d bytes (title=%r)", len(blob), g("title"))
+                return self._send(200, blob)
+            if u.path == "/gauge.bin":
+                q = parse_qs(u.query)
+                try:
+                    watts = int(round(float(q.get("w", ["0"])[0])))       # signed; >=0 import, <0 export
+                    max_w = int(round(float(q.get("max", ["6000"])[0])))
+                except (TypeError, ValueError):
+                    return self._send(400, b"w and max must be numeric", "text/plain")
+                if max_w <= 0:
+                    return self._send(400, b"max must be > 0", "text/plain")
+                blob = faces.build_grid_face_blob(
+                    watts, max_w=max_w, name=_clamp(q.get("name", ["GRIDWATTS"])[0], 29))
+                log.info("rendered gauge.bin: %d bytes (w=%d max=%d)", len(blob), watts, max_w)
                 return self._send(200, blob)
             if u.path.startswith("/blobs/"):
                 return self._serve_static(u.path[len("/blobs/"):])

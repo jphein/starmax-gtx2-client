@@ -67,3 +67,25 @@ def test_unknown_path_404(server):
     with pytest.raises(urllib.error.HTTPError) as e:
         _get(f"{base}/nope")
     assert e.value.code == 404
+
+
+def test_gauge_bin_renders_valid_blob(server):
+    base, _ = server
+    r = _get(f"{base}/gauge.bin?w=1185&max=6000")
+    blob = r.read()
+    assert r.headers["Content-Type"] == "application/octet-stream"
+    parsed = dialfmt.parse_blob(blob)          # valid native dial container
+    assert parsed.name == "GRIDWATTS"
+
+
+def test_gauge_bin_defaults_and_signed(server):
+    base, _ = server
+    dialfmt.parse_blob(_get(f"{base}/gauge.bin?w=-3200").read())   # export, default max, valid
+
+
+@pytest.mark.parametrize("bad", ["w=abc", "w=1&max=0", "w=1&max=nope"])
+def test_gauge_bin_bad_params_400(server, bad):
+    base, _ = server
+    with pytest.raises(urllib.error.HTTPError) as e:
+        _get(f"{base}/gauge.bin?{bad}")
+    assert e.value.code == 400

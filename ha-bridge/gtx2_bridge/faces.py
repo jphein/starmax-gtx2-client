@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
@@ -233,3 +234,123 @@ def build_notification_blob(title: str, body: str = "", footer: str = "", *,
     face = NotificationFace(title=title, body=body, footer=footer, icon=icon,
                             bg=bg, fg=fg, accent=accent, name=name)
     return image_to_blob(render_image(face), name=name)
+
+
+# =============================================================================
+# Grid-watts showcase face  (rendered watts gauge bg + live native widgets)
+# =============================================================================
+# The grid-power value has NO native dial.json binding (CDN weather-binding verdict = NO), so it is
+# BAKED into the arc-gauge background and the face is re-rendered/re-pushed on a cadence (blobd
+# render-on-fetch: GET /gauge.bin?w=<signed_watts>&max=<full_scale>). Clock / date / heart / step /
+# battery ARE native firmware bindings, so they ride as live dial.json widgets (zero push, always
+# current between watt re-pushes) — the payoff of the live-widget builder.
+_GRID_BG = (5, 7, 10)            # near-black — long RGB565 runs crush under LZ4
+_GRID_TRACK = (28, 36, 48)       # dim gauge track
+_GRID_IMPORT = (255, 59, 48)     # red — pulling FROM grid (>=0)
+_GRID_EXPORT = (52, 199, 89)     # green — pushing TO grid (<0)
+_GRID_IDLE = (120, 130, 145)     # |w| < IDLE_W
+_GRID_LABEL = (120, 132, 150)    # dim labels
+_GRID_STAT = (200, 208, 220)     # shared neutral stat digits (one glyph font, not three)
+_GRID_WHITE = (255, 255, 255)
+_GRID_IDLE_W = 15                # |watts| below this reads IDLE (neutral)
+DEFAULT_MAX_W = 6000             # full-scale watts (JP's 6 kW inverter); override via ?max=
+
+# geometry (466x466). Live-widget cells are kept DARK in the bg so the native text stays legible.
+_CLK_Y, _CLK_H, _HR_X, _MIN_X, _DIG_W = 34, 64, 116, 266, 84
+_DATE_X, _DATE_Y, _DATE_W, _DATE_H = 207, 112, 52, 30
+_G_CX, _G_CY, _G_R, _G_ARC_W = 233, 250, 134, 20
+_G_START, _G_SWEEP = 135, 270    # 270 deg, 90 deg gap centred on the bottom
+_NUM_Y = 236
+_STAT_Y, _STAT_H, _STAT_W = 392, 34, 84
+_HEART_CX, _STEP_CX, _BATT_CX = 100, 233, 366
+
+
+def _fmt_watts(watts: float) -> str:
+    """934 -> '934', 1293 -> '1293', 12800 -> '12.8k'."""
+    a = abs(int(round(watts)))
+    return f"{a / 1000:.1f}k" if a >= 10000 else str(a)
+
+
+def render_grid_gauge(watts: float, *, max_w: int = DEFAULT_MAX_W) -> Image.Image:
+    """Render the 466x466 grid-power gauge background (art + baked watts; live-widget cells dark).
+
+    ``watts`` signed: >=0 IMPORT (red, arrow into house), <0 EXPORT (green, arrow to grid),
+    ``|watts| < _GRID_IDLE_W`` IDLE (neutral). ``max_w`` sets the arc fill fraction.
+    """
+    import datetime
+    img = Image.new("RGB", (W, H), _GRID_BG)
+    d = ImageDraw.Draw(img)
+
+    importing = watts >= 0
+    mag = abs(float(watts))
+    frac = max(0.0, min(1.0, mag / float(max_w or DEFAULT_MAX_W)))
+    col = _GRID_IDLE if mag < _GRID_IDLE_W else (_GRID_IMPORT if importing else _GRID_EXPORT)
+
+    bbox = [_G_CX - _G_R, _G_CY - _G_R, _G_CX + _G_R, _G_CY + _G_R]
+    d.arc(bbox, _G_START, _G_START + _G_SWEEP, fill=_GRID_TRACK, width=_G_ARC_W)   # track
+    if frac > 0:                                                                   # filled proportion
+        d.arc(bbox, _G_START, _G_START + _G_SWEEP * frac, fill=col, width=_G_ARC_W)
+        end = math.radians(_G_START + _G_SWEEP * frac)                             # end-cap dot
+        ex, ey = _G_CX + _G_R * math.cos(end), _G_CY + _G_R * math.sin(end)
+        r = _G_ARC_W // 2 + 2
+        d.ellipse([ex - r, ey - r, ex + r, ey + r], fill=col)
+
+    # big watts number (auto-shrink to fit), unit, direction word + triangle
+    num = _fmt_watts(watts)
+    size = 116
+    while size > 60 and d.textlength(num, font=_load_font(size, bold=True)) > 250:
+        size -= 6
+    d.text((_G_CX, _NUM_Y), num, font=_load_font(size, bold=True), fill=col, anchor="mm")
+    d.text((_G_CX, _NUM_Y + 62), "WATTS", font=_load_font(24, bold=True), fill=_GRID_LABEL, anchor="mm")
+    word = "IMPORT" if (mag >= _GRID_IDLE_W and importing) else ("EXPORT" if mag >= _GRID_IDLE_W else "IDLE")
+    wf = _load_font(26, bold=True)
+    ay = _NUM_Y + 96
+    if mag >= _GRID_IDLE_W:
+        ax, s = _G_CX - d.textlength(word, font=wf) // 2 - 24, 11
+        pts = ([(ax, ay - s), (ax + 2 * s, ay - s), (ax + s, ay + s)] if importing
+               else [(ax, ay + s), (ax + 2 * s, ay + s), (ax + s, ay - s)])
+        d.polygon(pts, fill=col)
+    d.text((_G_CX + (12 if mag >= _GRID_IDLE_W else 0), ay), word, font=wf, fill=col, anchor="mm")
+
+    # baked static overlays (the live widgets draw their numbers on top of these):
+    d.text((_G_CX, _CLK_Y + _CLK_H // 2 - 4), ":", font=_load_font(60, bold=True),
+           fill=_GRID_WHITE, anchor="mm")                                          # clock colon
+    now = datetime.datetime.now()
+    d.text((_DATE_X - 34, _DATE_Y + _DATE_H // 2), now.strftime("%a").upper(),      # weekday (baked)
+           font=_load_font(22, bold=True), fill=_GRID_LABEL, anchor="mm")
+    d.text((_DATE_X + _DATE_W + 34, _DATE_Y + _DATE_H // 2), now.strftime("%b").upper(),  # month (baked)
+           font=_load_font(22, bold=True), fill=_GRID_LABEL, anchor="mm")
+    lf = _load_font(18, bold=True)                                                  # stat labels (baked)
+    for cx, lab in ((_HEART_CX, "HR"), (_STEP_CX, "STEPS"), (_BATT_CX, "BATT")):
+        d.text((cx, _STAT_Y + _STAT_H + 12), lab, font=lf, fill=_GRID_LABEL, anchor="mm")
+    return img
+
+
+def _grid_widgets() -> List[dict]:
+    """Live native dial.json widgets overlaid on the gauge: clock HH:MM + date + heart + step +
+    battery. HR/step/battery share ONE neutral glyph font (``Stat``) to avoid three 10-glyph font
+    folders (~10 KB saved) — colour is carried by the baked labels, not the digits."""
+    def _txt(binding, cx, y, w, h, *, font, color, nw=1):
+        return {"widget": "text", "type": binding, "x": cx - w // 2, "y": y, "w": w, "h": h,
+                "color": color, "align": "center", "min_numwidth": nw, "font": font}
+    white = "#FFFFFF"
+    stat = "#C8D0DC"
+    return [
+        _txt("hour", (_HR_X + _DIG_W // 2), _CLK_Y, _DIG_W, _CLK_H, font="Clock", color=white, nw=2),
+        _txt("min", (_MIN_X + _DIG_W // 2), _CLK_Y, _DIG_W, _CLK_H, font="Clock", color=white, nw=2),
+        _txt("date", (_DATE_X + _DATE_W // 2), _DATE_Y, _DATE_W, _DATE_H, font="Date",
+             color="#9AA4B2", nw=2),
+        _txt("heart", _HEART_CX, _STAT_Y, _STAT_W, _STAT_H, font="Stat", color=stat),
+        _txt("step", _STEP_CX, _STAT_Y, _STAT_W, _STAT_H, font="Stat", color=stat),
+        _txt("battery", _BATT_CX, _STAT_Y, _STAT_W, _STAT_H, font="Stat", color=stat),
+    ]
+
+
+def build_grid_face_blob(watts: float, *, max_w: int = DEFAULT_MAX_W,
+                         name: str = "GRIDWATTS", preview_size: int = 128) -> bytes:
+    """Render the grid-watts gauge at ``watts`` + pack it with live clock/date/heart/step/battery
+    widgets into the native dial container (one call). This is what ``GET /gauge.bin`` serves."""
+    from starmax_client import dialface   # live-widget builder (bg + dial.json overlay)
+    img = render_grid_gauge(watts, max_w=max_w)
+    return dialface.build_dial_face(img, _grid_widgets(), name=_safe_name(name),
+                                    dial_type=1, preview_size=preview_size)
