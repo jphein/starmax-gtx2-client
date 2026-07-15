@@ -262,12 +262,13 @@ def build_weather(weather: Weather, seq: int = 0) -> bytes:
           .varint(4, weather.minute)
           .varint(5, weather.condition)
           .varint(6, weather.temp_current)
-          .varint(7, weather.temp_min)
-          .varint(8, weather.temp_max)
-          # f9 = temp_CURRENT (not a duplicate min). The §3.7 capture had f9==f7 (both 22) only
-          # because current==min at capture time — degenerate, so f9 was mislabelled "duplicate min".
-          # Calibration (current=11 → big still showed 22) says the widget's big "current" reads f9.
-          .varint(9, weather.temp_current)
+          # UI field mapping SOLVED by differential calibration (2026-07-15) — corrects §3.7, whose
+          # f7/f9 labels were degenerate (current==min at capture, so both read 22). Two pushes
+          # decoded it: the range-LOW tracked f9 (22→11), the big number stayed f7's constant.
+          # TRUE: f7 = UI "current" (big number) · f8 = range high (max) · f9 = range low (real min).
+          .varint(7, weather.temp_current)   # f7 -> big "current" number
+          .varint(8, weather.temp_max)       # f8 -> range high
+          .varint(9, weather.temp_min)       # f9 -> range low
           .string(10, weather.city))
     # The native widget scrapes the big "current" temp + the condition icon from the FORECAST arrays;
     # with none populated it reads stale/uninitialised slots (calibration showed the big number =
