@@ -49,6 +49,11 @@ class BridgeConfig:
     default_city: str = DEFAULT_CITY
     scan_interval: float = 60.0        # seconds between registry scans
     client_id: str = "gtx2-bridge"
+    # plain-HTTP blob server (render role, `serve-blobs`): nodes fetch face blobs over http:// to
+    # dodge the ~40 KB TLS spike that crashes the C3 on >~15 KB blobs. LAN-only.
+    blob_host: str = "0.0.0.0"
+    blob_port: int = 8088
+    blob_dir: str = ""                 # optional; enables the static /blobs/<name>.bin route
 
     # ------------------------------------------------------------------ topics
     @property
@@ -91,4 +96,7 @@ class BridgeConfig:
             default_city=e.get("GTX2_DEFAULT_CITY", DEFAULT_CITY),
             scan_interval=float(e.get("GTX2_SCAN_INTERVAL", "60")),
             client_id=e.get("GTX2_CLIENT_ID", "gtx2-bridge"),
+            blob_host=e.get("GTX2_BLOB_HOST", "0.0.0.0"),
+            blob_port=int(e.get("GTX2_BLOB_PORT", "8088")),
+            blob_dir=e.get("GTX2_BLOB_DIR", ""),
         )

@@ -1,0 +1,19 @@
+# gtx2-blobd — plain-HTTP render+serve blob endpoint for the GTX2 nodes.
+# Install: ~/.config/systemd/user/gtx2-blobd.service ; systemctl --user enable --now gtx2-blobd
+# (linger is already enabled for jp, so the --user service survives logout).
+[Unit]
+Description=GTX2 render-bridge plain-HTTP blob server (node fetch, no TLS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=GTX2_BLOB_HOST=0.0.0.0
+Environment=GTX2_BLOB_PORT=8088
+Environment=GTX2_BLOB_DIR=%h/.local/share/gtx2-blobd
+ExecStart=%h/Projects/smartwatch/starmax-client/venv/bin/gtx2-bridge serve-blobs
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
