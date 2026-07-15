@@ -67,7 +67,7 @@ class BlobHandler(BaseHTTPRequestHandler):
                 q = parse_qs(u.query)
                 try:
                     watts = int(round(float(q.get("w", ["0"])[0])))       # signed; >=0 import, <0 export
-                    max_w = int(round(float(q.get("max", ["21600"])[0])))  # 90A*240V service full-scale
+                    max_w = int(round(float(q.get("max", ["12000"])[0])))  # JP-set 0-12kW full-scale
                 except (TypeError, ValueError):
                     return self._send(400, b"w and max must be numeric", "text/plain")
                 if max_w <= 0:

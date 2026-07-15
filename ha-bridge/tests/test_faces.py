@@ -86,11 +86,13 @@ def test_grid_face_shares_one_stat_font():
 
 
 @pytest.mark.parametrize("watts,expect_col", [
-    (1185, faces._GRID_IMPORT),   # import -> red
-    (-3200, faces._GRID_EXPORT),  # export -> green
-    (5, faces._GRID_IDLE),        # ~zero -> neutral
+    (1185, faces._GRID_IMPORT),    # normal draw -> import colour
+    (-3200, faces._GRID_IMPORT),   # magnitude-only v1: sign ignored on the face -> still import colour
+    (5, faces._GRID_IDLE),         # ~zero -> neutral idle
 ])
-def test_grid_gauge_sign_colour(watts, expect_col):
-    """The baked gauge picks import/export/idle colour by the signed watts value."""
-    img = faces.render_grid_gauge(watts, max_w=6000).convert("RGB")
-    assert expect_col in {c for _, c in img.getcolors(maxcolors=100000)}
+def test_grid_gauge_magnitude_only_colour(watts, expect_col):
+    """v1 is magnitude-only: |watts| picks import vs idle; the sign never selects export (no green)."""
+    img = faces.render_grid_gauge(watts, max_w=12000).convert("RGB")
+    cols = {c for _, c in img.getcolors(maxcolors=100000)}
+    assert expect_col in cols
+    assert faces._GRID_EXPORT not in cols   # export colour never rendered in v1

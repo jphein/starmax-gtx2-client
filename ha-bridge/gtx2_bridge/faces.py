@@ -247,14 +247,13 @@ def build_notification_blob(title: str, body: str = "", footer: str = "", *,
 _GRID_BG = (5, 7, 10)            # near-black — long RGB565 runs crush under LZ4
 _GRID_TRACK = (28, 36, 48)       # dim gauge track
 _GRID_IMPORT = (255, 59, 48)     # red — pulling FROM grid (>=0)
-_GRID_EXPORT = (52, 199, 89)     # green — pushing TO grid (<0)
+_GRID_EXPORT = (52, 199, 89)     # green — reserved for a future signed/export sensor (v1 = import-only)
 _GRID_IDLE = (120, 130, 145)     # |w| < IDLE_W
 _GRID_LABEL = (120, 132, 150)    # dim labels
 _GRID_STAT = (200, 208, 220)     # shared neutral stat digits (one glyph font, not three)
 _GRID_WHITE = (255, 255, 255)
 _GRID_IDLE_W = 15                # |watts| below this reads IDLE (neutral)
-DEFAULT_MAX_W = 21600            # full-scale watts = JP's 90 A x 240 V service (%-of-service gauge);
-#                                  NOT the inverter rating. Override via ?max=
+DEFAULT_MAX_W = 12000            # full-scale watts (JP-set 0-12 kW gauge scale). Override via ?max=
 
 # geometry (466x466). Live-widget cells are kept DARK in the bg so the native text stays legible.
 _CLK_Y, _CLK_H, _HR_X, _MIN_X, _DIG_W = 34, 64, 116, 266, 84
@@ -282,10 +281,11 @@ def render_grid_gauge(watts: float, *, max_w: int = DEFAULT_MAX_W) -> Image.Imag
     img = Image.new("RGB", (W, H), _GRID_BG)
     d = ImageDraw.Draw(img)
 
-    importing = watts >= 0
     mag = abs(float(watts))
     frac = max(0.0, min(1.0, mag / float(max_w or DEFAULT_MAX_W)))
-    col = _GRID_IDLE if mag < _GRID_IDLE_W else (_GRID_IMPORT if importing else _GRID_EXPORT)
+    # magnitude-only v1 (this system never exports — no signed/net sensor exists): single import
+    # colour, no direction word/arrow. The signed `watts` param is kept for a future export sensor.
+    col = _GRID_IDLE if mag < _GRID_IDLE_W else _GRID_IMPORT
 
     bbox = [_G_CX - _G_R, _G_CY - _G_R, _G_CX + _G_R, _G_CY + _G_R]
     d.arc(bbox, _G_START, _G_START + _G_SWEEP, fill=_GRID_TRACK, width=_G_ARC_W)   # track
@@ -296,22 +296,13 @@ def render_grid_gauge(watts: float, *, max_w: int = DEFAULT_MAX_W) -> Image.Imag
         r = _G_ARC_W // 2 + 2
         d.ellipse([ex - r, ey - r, ex + r, ey + r], fill=col)
 
-    # big watts number (auto-shrink to fit), unit, direction word + triangle
+    # big watts number (auto-shrink to fit) + unit. No direction word/arrow (magnitude-only).
     num = _fmt_watts(watts)
     size = 116
     while size > 60 and d.textlength(num, font=_load_font(size, bold=True)) > 250:
         size -= 6
     d.text((_G_CX, _NUM_Y), num, font=_load_font(size, bold=True), fill=col, anchor="mm")
     d.text((_G_CX, _NUM_Y + 62), "WATTS", font=_load_font(24, bold=True), fill=_GRID_LABEL, anchor="mm")
-    word = "IMPORT" if (mag >= _GRID_IDLE_W and importing) else ("EXPORT" if mag >= _GRID_IDLE_W else "IDLE")
-    wf = _load_font(26, bold=True)
-    ay = _NUM_Y + 96
-    if mag >= _GRID_IDLE_W:
-        ax, s = _G_CX - d.textlength(word, font=wf) // 2 - 24, 11
-        pts = ([(ax, ay - s), (ax + 2 * s, ay - s), (ax + s, ay + s)] if importing
-               else [(ax, ay + s), (ax + 2 * s, ay + s), (ax + s, ay - s)])
-        d.polygon(pts, fill=col)
-    d.text((_G_CX + (12 if mag >= _GRID_IDLE_W else 0), ay), word, font=wf, fill=col, anchor="mm")
 
     # baked static overlays (the live widgets draw their numbers on top of these):
     d.text((_G_CX, _CLK_Y + _CLK_H // 2 - 4), ":", font=_load_font(60, bold=True),
