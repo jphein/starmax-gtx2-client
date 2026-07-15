@@ -100,26 +100,30 @@ void GTX2Client::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
       if (this->connected_bs_ != nullptr)
         this->connected_bs_->publish_state(true);
 #endif
-      // accountless bind (0x01), read device state + active face.
-      this->send_frame_(gtx2_proto::build_bind(this->next_seq_()));
-      this->request_state();
-      // [find-fix #17] Feature-enable (0x04, payload 08 01 10 02) — the watch ignores app commands
-      // (0x18 find included) until it runs (docs/notifications.md §2). This send is per-INSTANCE
-      // (this->send_frame_ / this->next_seq_), NO shared/static guard. But WRITE_WITHOUT_RESPONSE
-      // has no flow control: fired INLINE it was the 4th back-to-back write and the shared C3
-      // controller DROPPED it for the 2nd concurrently-connecting watch (spare cold-buzz was dead;
-      // an explicit later re-enable worked). So schedule it OFF the connect burst, STAGGERED by
-      // connection slot so N watches don't align, and re-send once for resilience against a dropped
-      // WWR. NON-destructive + idempotent (unlike the 0x03 profile bundle, never sent on this path).
+      // [find-fix #17] PACE the connect-write burst. The watch ignores app commands (0x18 find
+      // included) until the 0x04 feature-bitmap "enable" runs (docs/notifications.md §2). All these
+      // sends are per-INSTANCE (this->send_frame_ / this->next_seq_), NO shared/static guard — but
+      // WRITE_WITHOUT_RESPONSE has no flow control, so bind+state+enable fired back-to-back overrun
+      // the shared C3 controller queue under two-links-on-one-radio contention, and the 2nd
+      // concurrently-connecting watch's enable was DROPPED (spare cold-buzz dead; an explicit later
+      // re-enable worked = a transient drop, not a permanent failure). So schedule EACH write off the
+      // burst, STAGGERED per connection slot so N watches don't align, and re-send the enable once for
+      // resilience vs a dropped WWR. NON-destructive + idempotent (the 0x03 profile bundle — which
+      // resets profile/goals — is never sent on this path). Guards on connected_ in case the link
+      // drops mid-handshake. Sized for JP's 3-watches-per-board directive.
       {
-        uint32_t stagger = 300 + (uint32_t) (this->parent()->get_conn_id() % 8) * 120;
-        this->set_timeout("gtx2_enable", stagger, [this]() {
-          if (this->connected_)
-            this->send_frame_(gtx2_proto::build_feature_bitmap(this->next_seq_()));
+        uint32_t base = (uint32_t) (this->parent()->get_conn_id() % 8) * 80;  // per-connection offset
+        this->set_timeout("gtx2_c_bind", base + 0, [this]() {
+          if (this->connected_) this->send_frame_(gtx2_proto::build_bind(this->next_seq_()));
         });
-        this->set_timeout("gtx2_enable_retry", stagger + 700, [this]() {  // idempotent retry
-          if (this->connected_)
-            this->send_frame_(gtx2_proto::build_feature_bitmap(this->next_seq_()));
+        this->set_timeout("gtx2_c_state", base + 150, [this]() {
+          if (this->connected_) this->request_state();
+        });
+        this->set_timeout("gtx2_c_enable", base + 340, [this]() {
+          if (this->connected_) this->send_frame_(gtx2_proto::build_feature_bitmap(this->next_seq_()));
+        });
+        this->set_timeout("gtx2_c_enable_retry", base + 1000, [this]() {  // idempotent retry vs a dropped WWR
+          if (this->connected_) this->send_frame_(gtx2_proto::build_feature_bitmap(this->next_seq_()));
         });
       }
       break;
