@@ -270,59 +270,11 @@ script:
         target:
           entity_id: input_boolean.gtx2_arm_danger
 
-# ------------------------------------------------------------------ time + weather sync
-automation:
-  - id: gtx2_time_weather_sync
-    alias: "GTX2: keep time + weather synced"
-    mode: single
-    triggers:
-      - trigger: time_pattern
-        minutes: "/30"
-      - trigger: homeassistant
-        event: start
-    variables:
-      weather_entity: weather.forecast_home       # <-- EDIT to your weather entity
-      target_mac: "{{ states('input_text.gtx2_target_mac') }}"
-      # watch condition codes are 1-based; only 6=clear is capture-verified. Best-effort map.
-      cond_map:
-        sunny: 6
-        clear-night: 6
-        partlycloudy: 5
-        cloudy: 4
-        fog: 4
-        windy: 4
-        rainy: 2
-        pouring: 2
-        lightning: 2
-        lightning-rainy: 2
-        snowy: 3
-        snowy-rainy: 3
-        hail: 3
-    actions:
-      # keep the clock synced
-      - action: mqtt.publish
-        data:
-          topic: "gtx2/cmd"
-          payload: '{{ {"command": "set-time", "mac": target_mac} | to_json }}'
-      # pull today's forecast (hi/lo) and push weather
-      - action: weather.get_forecasts
-        target:
-          entity_id: "{{ weather_entity }}"
-        data:
-          type: daily
-        response_variable: fc
-      - variables:
-          today: "{{ (fc[weather_entity].forecast | first) if fc.get(weather_entity, {}).get('forecast') else {} }}"
-          temp: "{{ state_attr(weather_entity, 'temperature') | int(20) }}"
-          cond: "{{ cond_map.get(states(weather_entity), 6) }}"
-      - action: mqtt.publish
-        data:
-          topic: "gtx2/cmd"
-          payload: >-
-            {{ {"command": "weather",
-                "mac": target_mac,
-                "params": {"temp": temp,
-                           "hi": today.get('temperature', temp) | int(temp),
-                           "lo": today.get('templow', temp) | int(temp),
-                           "condition": cond,
-                           "city": "Home"}} | to_json }}
+# ------------------------------------------------------------------ periodic time + weather sync
+# REMOVED (#21 behavioural cutover): the bridge's `gtx2_time_weather_sync` automation used to push
+# set-time + weather to `gtx2/cmd` (host-bridge) every 30 min. Per the node migration that role
+# moved to the node-first per-watch wrappers: periodic sync now runs via `gtx2_periodic_sync.yaml`
+# (routing lane), which calls `script.gtx2_{daily,spare}_sync_time` + `_push_weather` — routed to
+# the node holding each watch, with the host-bridge as the labeled last-resort (the wrappers'
+# `fb_script`). Keeping this automation too would DOUBLE-SEND. The host-bridge still executes
+# set-time/weather on demand as that fallback; it just no longer drives the periodic cadence.
