@@ -21,16 +21,24 @@ static constexpr int POLL_CATS_N = 3;
 void GTX2Client::setup() {
   if (this->node_name_.empty())
     this->node_name_ = App.get_name();
+  // Cache the log tag once: "node_name" alone, or "node_name/label" when a per-instance label is
+  // configured. This is LOG-ONLY — the gtx2_input event still reports node_name (the HA room).
+  this->log_tag_ = this->label_.empty() ? this->node_name_ : this->node_name_ + "/" + this->label_;
   if (this->health_interval_ > 0) {
     this->set_interval("gtx2_poll", this->health_interval_, [this]() { this->poll_tick_(); });
   }
 }
 
-const char *GTX2Client::node_() const { return this->node_name_.c_str(); }
+const char *GTX2Client::node_() const {
+  // Fall back to node_name_ if a log line ever fires before setup() caches log_tag_.
+  return this->log_tag_.empty() ? this->node_name_.c_str() : this->log_tag_.c_str();
+}
 
 void GTX2Client::dump_config() {
   ESP_LOGCONFIG(TAG, "GTX2 client:");
   ESP_LOGCONFIG(TAG, "  node: %s", this->node_name_.c_str());
+  if (!this->label_.empty())
+    ESP_LOGCONFIG(TAG, "  label: %s (log tag: %s)", this->label_.c_str(), this->node_());
   ESP_LOGCONFIG(TAG, "  event: %s", this->event_name_.c_str());
   ESP_LOGCONFIG(TAG, "  health poll: %ums", this->health_interval_);
 }
