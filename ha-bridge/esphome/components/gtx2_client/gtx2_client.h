@@ -81,6 +81,7 @@ class GTX2Client : public Component,
   void push_weather(int temp_current, int temp_max, int temp_min, int condition,
                     const std::string &city);     // 0x04 enable + 0x12 weather
   void set_alarm(int index, int hour, int minute, bool enabled);  // 0x07
+  void activate();                                // 0x04 feature-enable handshake (node-side "Activate")
   bool is_connected() const { return this->connected_; }
 
  protected:

@@ -100,9 +100,15 @@ void GTX2Client::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
       if (this->connected_bs_ != nullptr)
         this->connected_bs_->publish_state(true);
 #endif
-      // accountless bind (0x01), then read device state + active face.
+      // accountless bind (0x01), read device state + active face, then the LE feature-enable.
       this->send_frame_(gtx2_proto::build_bind(this->next_seq_()));
       this->request_state();
+      // [find-fix] The watch ignores app-originated commands until the 0x04 feature-bitmap "enable"
+      // handshake runs (docs/notifications.md §2 — proven for 0x11 notifications; this extends it to
+      // 0x18 find, which failed from nodes that only bind+state). NON-destructive: it's a capability
+      // handshake (payload 08 01 10 02), unlike the 0x03 profile bundle (resets profile/goals),
+      // which is deliberately NOT sent on the node path.
+      this->send_frame_(gtx2_proto::build_feature_bitmap(this->next_seq_()));
       break;
     }
     case ESP_GATTC_NOTIFY_EVT: {
@@ -227,6 +233,19 @@ void GTX2Client::poll_tick_() {
 void GTX2Client::find(bool on) {
   ESP_LOGI(TAG, "[%s] find/buzz %s", this->node_(), on ? "start" : "stop");
   this->send_frame_(gtx2_proto::build_find_device(on, this->next_seq_()));
+}
+
+void GTX2Client::activate() {
+  // Node-side "Activate" (the dashboard button had no node path). Re-runs the NON-destructive
+  // feature-enable: set-time (when a valid source exists) + the 0x04 feature bitmap. Deliberately
+  // omits the 0x03 profile bundle — that writes a default profile, resetting the watch's
+  // profile/goals (docs/notifications.md §2); keep it opt-in, never on an auto path.
+  ESP_LOGI(TAG, "[%s] activate: feature-enable handshake", this->node_());
+#ifdef USE_TIME
+  if (this->time_ != nullptr && this->time_->now().is_valid())
+    this->set_time_now();
+#endif
+  this->send_frame_(gtx2_proto::build_feature_bitmap(this->next_seq_()));
 }
 
 void GTX2Client::request_health() { this->poll_tick_(); }
