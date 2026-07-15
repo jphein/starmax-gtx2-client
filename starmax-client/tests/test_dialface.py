@@ -130,6 +130,22 @@ def test_build_rejects_bad_name():
         dialface.build_dial_face(_bg(), _DEMO_WIDGETS, name="x" * 40)   # too long for the 30B field
 
 
+def test_preview_size_shrinks_container():
+    """A smaller preview_size yields a valid, strictly smaller container (the on-watch thumbnail
+    is a real slice of the blob — matters on the memory-constrained node push path)."""
+    big = dialface.build_dial_face(_bg(), _DEMO_WIDGETS, name="LucidLive")               # default 256
+    small = dialface.build_dial_face(_bg(), _DEMO_WIDGETS, name="LucidLive", preview_size=64)
+    assert len(small) < len(big)
+    p = dialfmt.parse_blob(small, verify_crc=True)     # still passes the watch's header CRC-32
+    assert "preview_0565.bmp" in p.asset_names
+
+
+@pytest.mark.parametrize("bad", [0, 8, 999, 2.0, "128"])
+def test_build_rejects_bad_preview_size(bad):
+    with pytest.raises(dialface.DialFaceError, match="preview_size"):
+        dialface.build_dial_face(_bg(), _DEMO_WIDGETS, name="LucidLive", preview_size=bad)
+
+
 # --------------------------------------------------------------------------- push wrapper
 class _FakeClient:
     def __init__(self, active="custom_id_25040.bin", mtu=244):

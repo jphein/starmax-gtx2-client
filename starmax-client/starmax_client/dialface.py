@@ -275,7 +275,8 @@ def build_dial_face(background: ImageLike,
                     aod: Optional[Sequence[dict]] = None,
                     dial_type: int = 1,
                     dial_version: int = 4,
-                    canvas: int = CANVAS) -> bytes:
+                    canvas: int = CANVAS,
+                    preview_size: int = 256) -> bytes:
     """Build a native dial container from a custom ``background`` + live ``widgets``.
 
     Returns the container bytes to stream with :func:`starmax_client.commands.dials.push_dial`
@@ -290,7 +291,13 @@ def build_dial_face(background: ImageLike,
       auto-generate a hand sprite when no ``picture`` is given; ``arc`` needs no asset;
       ``icon`` requires ``picture``.
     * ``aod`` — optional widgets for the always-on / dimmed ``fade_item[]`` list (same schema).
+    * ``preview_size`` — edge length of the on-watch dial-picker thumbnail (``preview_0565.bmp``).
+      Vendor dials ship 256; a smaller value trades picker sharpness for a markedly smaller
+      container (the 256px preview is ~9 KB of an RGB565+LZ4 blob — 128px is ~4 KB), which matters
+      on the memory-constrained ESPHome node push path. [SCHEMA] (256 is the observed vendor size).
     """
+    if not isinstance(preview_size, int) or not (16 <= preview_size <= canvas):
+        raise DialFaceError(f"preview_size must be an int in 16..{canvas}, got {preview_size!r}")
     if not isinstance(name, str) or not name or len(name) >= dialfmt.NAME_LEN:
         raise DialFaceError(f"name must be 1..{dialfmt.NAME_LEN - 1} ASCII chars, got {name!r}")
     try:
@@ -412,8 +419,8 @@ def build_dial_face(background: ImageLike,
     file_json = {"item": [{"name": n, "format": fmt} for n, fmt in font_folders.items()],
                  "fade_item": []}
 
-    # small on-watch preview thumbnail (256x256 24-bit BMP), like every vendor dial. [SCHEMA]
-    prev = bg_img.resize((256, 256))
+    # small on-watch preview thumbnail (24-bit BMP), like every vendor dial. [SCHEMA]
+    prev = bg_img.resize((preview_size, preview_size))
     _emit("preview_0565.bmp", dialtranscode.encode_image("preview_0565.bmp", _bmp_bytes(prev)))
 
     # dial.json + file.json go FIRST and verbatim (UTF-8), matching the captured container. [CAP]

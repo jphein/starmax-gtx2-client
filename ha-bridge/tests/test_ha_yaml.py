@@ -22,7 +22,9 @@ def doc():
 
 def test_yaml_loads(doc):
     assert isinstance(doc, dict)
-    assert {"mqtt", "script", "automation", "input_text", "input_boolean"} <= set(doc)
+    # NB: no "automation" — the bridge's periodic time/weather automation was retired in the #21
+    # cutover (see test_time_weather_periodic_sync_retired); the bridge package is now command-only.
+    assert {"mqtt", "script", "input_text", "input_boolean"} <= set(doc)
 
 
 def test_safe_command_scripts_exist(doc):
@@ -63,7 +65,12 @@ def test_registry_and_health_sensors_present(doc):
     assert any(b.get("unique_id") == "gtx2_bridge_online" for b in bins)
 
 
-def test_time_weather_automation_present(doc):
-    autos = doc["automation"]
+def test_time_weather_periodic_sync_retired(doc):
+    """#21 behavioural cutover: the bridge no longer DRIVES the periodic time/weather sync — that
+    moved to the node-first wrappers (gtx2_periodic_sync.yaml → script.gtx2_<watch>_sync_time /
+    _push_weather) to avoid DOUBLE-SENDING. So the bridge package must NOT carry a
+    gtx2_time_weather_sync automation; the host-bridge stays an on-demand fallback only.
+    (Guards against the automation being reintroduced and double-sending.)"""
+    autos = doc.get("automation", [])
     ids = {a.get("id") for a in autos}
-    assert "gtx2_time_weather_sync" in ids
+    assert "gtx2_time_weather_sync" not in ids
