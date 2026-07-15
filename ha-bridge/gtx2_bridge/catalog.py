@@ -173,15 +173,24 @@ CATALOG: Dict[str, Command] = {c.name: c for c in [
 # The bridge is demoted (docs/gtx2-bridge-reduced-role.md, #20): node-capable commands route to the
 # ESP node holding the watch; the bridge runs them only as a labeled last-resort. Its permanent jobs
 # are the off-node render (`render`) and the LE-impossible classic-BT text-notify (`classic-notify`).
-_NODE_DELEGATED = frozenset({"find", "activate", "set-time", "weather", "sync-health",
-                             "dial-list", "dial-switch", "alarm-set"})
+# Node-capable commands route to the node holding the watch (#35 wrappers). Two sub-classes,
+# matching what the deployed wrappers actually do (#21 ruling b):
+#  * NODE + host-bridge last-resort: the wrapper carries an `fb_script`, so the bridge runs the
+#    command when no node holds the watch (fallback_only=True).
+#  * NODE-ONLY: the wrapper has no `fb_script` -> it no-ops with a warning when no node holds the
+#    watch (fallback_only=False). Accepted by design: alarm/dial ops aren't time-critical and we
+#    are retiring host-bridge scripts, not adding them.
+_NODE_WITH_FALLBACK = frozenset({"find", "activate", "set-time", "weather", "sync-health"})
+_NODE_ONLY = frozenset({"alarm-set", "dial-switch", "dial-list"})   # node-only by design (#21)
 _RENDER = frozenset({"notify"})     # render half is permanent; the node does the D-plane push (#37)
 
 
 def _apply_roles() -> None:
     for name, c in CATALOG.items():
-        if name in _NODE_DELEGATED:
+        if name in _NODE_WITH_FALLBACK:
             c.role, c.fallback_only = "node", True
+        elif name in _NODE_ONLY:
+            c.role, c.fallback_only = "node", False   # node-only: no host-bridge last-resort
         elif name in _RENDER:
             c.role, c.fallback_only = "render", False
         else:
@@ -207,8 +216,14 @@ def host_commands() -> List[str]:
 
 
 def fallback_only_commands() -> List[str]:
-    """Commands the bridge runs only when no node currently holds the watch."""
-    return sorted(n for n, c in CATALOG.items() if c.fallback_only)
+    """Node-delegated commands with a host-bridge last-resort (bridge runs them only when no node
+    holds the watch)."""
+    return sorted(n for n, c in CATALOG.items() if c.role == "node" and c.fallback_only)
+
+
+def node_only_commands() -> List[str]:
+    """Node-delegated commands with NO host-bridge fallback (no-op + warn when no node holds it)."""
+    return sorted(n for n, c in CATALOG.items() if c.role == "node" and not c.fallback_only)
 
 
 def get(name: str) -> Command:
@@ -240,6 +255,7 @@ def manifest(topics: Optional[Dict[str, str]] = None) -> dict:
         "roles": {"node": node_delegated(), "bridge_permanent": bridge_permanent(),
                   "host": host_commands()},
         "fallback_only": fallback_only_commands(),
+        "node_only": node_only_commands(),
         "topics": topics or {},
         "commands": [CATALOG[n].as_manifest() for n in sorted(CATALOG)],
     }
