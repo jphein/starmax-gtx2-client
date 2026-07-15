@@ -58,6 +58,26 @@ static constexpr uint16_t CHR_NOTIFY_UUID16 = 0x0002;
 uint16_t crc16_ccitt_false(const uint8_t *data, size_t len);
 
 // =============================================================================
+// CRC-16/XMODEM (files.py) — the bulk-plane whole-file check: poly 0x1021, init 0x0000.
+// =============================================================================
+uint16_t crc16_xmodem(const uint8_t *data, size_t len);
+
+// =============================================================================
+// Bulk plane (D1/D2/D3/D4) — dial/resource install (commands/files.py, byte-exact). [CAP]
+// Raw frames, NOT the C1 envelope; each must fit ONE ATT PDU (no C1 fragmentation).
+// Sequence: D3(state probe) -> D1(announce) -> D2*(chunks <=234 B) -> D4(finalize crc16-xmodem).
+// =============================================================================
+static constexpr uint8_t D1 = 0xD1, D2 = 0xD2, D3 = 0xD3, D4 = 0xD4;
+static constexpr uint8_t D1_TYPE_FLAG = 0x0F;
+static constexpr size_t DP_CHUNK_MAX = 234;   // D2 payload cap (236-B ATT value = d2 + ctr + 234)
+
+Bytes build_d3_query();                                             // d3 00
+Bytes build_d1_announce(const std::string &name, uint32_t size);   // d1 00 <u32 size> <u32 size> 0f name\0
+Bytes build_d2_chunk(uint8_t counter, const uint8_t *payload, size_t len);  // d2 <ctr> <payload>
+Bytes build_d4_finalize(uint16_t crc16);                           // d4 00 00 <u32 crc16>
+
+
+// =============================================================================
 // Minimal protobuf writer (protobuf.py ProtobufWriter): fields serialised in insertion order.
 // =============================================================================
 class PbWriter {

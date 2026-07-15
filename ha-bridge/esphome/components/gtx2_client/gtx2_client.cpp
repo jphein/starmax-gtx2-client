@@ -49,6 +49,10 @@ void GTX2Client::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
       this->pending_cat_ = -1;
       this->reasm_.reset();
       this->dedup_.reset();
+      if (this->dp_state_ != DpState::IDLE) {   // abort any in-flight dial-push
+        this->dp_state_ = DpState::IDLE;
+        gtx2_proto::Bytes().swap(this->dp_blob_);
+      }
 #ifdef USE_BINARY_SENSOR
       if (this->connected_bs_ != nullptr)
         this->connected_bs_->publish_state(false);
@@ -140,6 +144,19 @@ void GTX2Client::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
         this->handle_frame_(f);
       break;
     }
+    case ESP_GATTC_WRITE_CHAR_EVT: {
+      // Bulk-plane flow control: advance the dial-push one frame per completed write-WITH-response.
+      // (Idle-gated so ordinary C1 no-response writes never drive the state machine; poll_tick_ is
+      // suppressed during a push so nothing else writes to this char meanwhile.)
+      if (this->dp_state_ != DpState::IDLE && param->write.handle == this->write_handle_) {
+        if (param->write.status != ESP_GATT_OK) {
+          this->dp_abort_("write error");
+          break;
+        }
+        this->dp_advance_();
+      }
+      break;
+    }
     default:
       break;
   }
@@ -150,6 +167,11 @@ void GTX2Client::send_frame_(const gtx2_proto::Bytes &frame) {
     ESP_LOGW(TAG, "[%s] send while not connected — dropped", this->node_());
     return;
   }
+  // Write-path observability: surfaces the connect-burst order (bind/state/enable/…) + seq at DEBUG
+  // (per morpheus-controlnode — the staggered connect sends were otherwise silent). C1 frames only.
+  if (frame.size() >= 6)
+    ESP_LOGD(TAG, "[%s] tx C1 op=0x%02x seq=%u len=%u", this->node_(), frame[5],
+             frame[1] & 0x7F, (unsigned) frame.size());
   for (auto &pdu : gtx2_proto::frame_to_pdus(frame, this->mtu_payload_)) {
     esp_ble_gattc_write_char(this->parent()->get_gattc_if(), this->parent()->get_conn_id(),
                              this->write_handle_, static_cast<uint16_t>(pdu.size()),
@@ -237,6 +259,8 @@ void GTX2Client::handle_frame_(const gtx2_proto::Frame &f) {
 
 void GTX2Client::poll_tick_() {
   if (!this->connected_)
+    return;
+  if (this->dp_state_ != DpState::IDLE)   // don't inject a C1 poll write into a dial-push stream
     return;
   uint8_t cat = POLL_CATS[this->poll_index_ % POLL_CATS_N];
   this->poll_index_++;
@@ -344,6 +368,101 @@ void GTX2Client::push_weather(int temp_current, int temp_max, int temp_min, int 
   this->send_frame_(gtx2_proto::build_weather(w, this->next_seq_()));      // 0x12
   ESP_LOGI(TAG, "[%s] weather push: %s %dC (hi %d lo %d cond %d)", this->node_(), city.c_str(),
            temp_current, temp_max, temp_min, condition);
+}
+
+void GTX2Client::push_dial_blob(uint32_t dial_id, const uint8_t *blob, size_t len) {
+  // Stream the native dial container over the bulk plane (D3->D1->D2*->D4), write-WITH-response so
+  // the ATT ack paces it (byte-ref: starmax_client dials.plan_dial_push / files.plan_bulk_transfer).
+  // `blob` is the off-node-rendered native dialfmt container, streamed verbatim (no re-encode).
+  if (!this->connected_ || this->write_handle_ == 0) {
+    ESP_LOGW(TAG, "[%s] dial-push: not connected — dropped", this->node_());
+    return;
+  }
+  if (this->dp_state_ != DpState::IDLE) {
+    ESP_LOGW(TAG, "[%s] dial-push: a transfer is already in flight — dropped", this->node_());
+    return;
+  }
+  if (blob == nullptr || len == 0) {
+    ESP_LOGW(TAG, "[%s] dial-push: empty blob — dropped", this->node_());
+    return;
+  }
+  // Raw D-plane frames must each fit ONE ATT PDU (no C1 fragmentation); the largest is a full D2
+  // chunk (2 + 234). A short MTU would silently fragment + corrupt the stream — refuse instead.
+  if (gtx2_proto::DP_CHUNK_MAX + 2 > this->mtu_payload_) {
+    ESP_LOGW(TAG, "[%s] dial-push: MTU payload %u < D2 frame %u — raise MTU first", this->node_(),
+             this->mtu_payload_, (unsigned) (gtx2_proto::DP_CHUNK_MAX + 2));
+    return;
+  }
+  this->dp_blob_.assign(blob, blob + len);
+  this->dp_dial_id_ = dial_id;
+  this->dp_crc_ = gtx2_proto::crc16_xmodem(this->dp_blob_.data(), this->dp_blob_.size());
+  this->dp_offset_ = 0;
+  this->dp_ctr_ = 0;
+  this->dp_state_ = DpState::D3;
+  ESP_LOGI(TAG, "[%s] dial-push start: dial=%u %u bytes crc16=0x%04x", this->node_(), dial_id,
+           (unsigned) len, this->dp_crc_);
+  this->dp_write_(gtx2_proto::build_d3_query());
+}
+
+void GTX2Client::dp_write_(const gtx2_proto::Bytes &frame) {
+  if (!this->connected_ || this->write_handle_ == 0) { this->dp_abort_("link down"); return; }
+  if (frame.size() > this->mtu_payload_) { this->dp_abort_("frame > MTU"); return; }
+  // D-plane progress at DEBUG (frame kind 0xD1..0xD4 + running offset) — makes a stalled stream
+  // visible chunk-by-chunk on hardware.
+  ESP_LOGD(TAG, "[%s] dp tx 0x%02x off=%u/%u len=%u", this->node_(), frame.empty() ? 0 : frame[0],
+           (unsigned) this->dp_offset_, (unsigned) this->dp_blob_.size(), (unsigned) frame.size());
+  // write-WITH-response: the resulting WRITE_CHAR_EVT (on the ATT ack) is what advances the stream.
+  esp_ble_gattc_write_char(this->parent()->get_gattc_if(), this->parent()->get_conn_id(),
+                           this->write_handle_, static_cast<uint16_t>(frame.size()),
+                           const_cast<uint8_t *>(frame.data()), ESP_GATT_WRITE_TYPE_RSP,
+                           ESP_GATT_AUTH_REQ_NONE);
+}
+
+void GTX2Client::dp_abort_(const char *why) {
+  ESP_LOGW(TAG, "[%s] dial-push aborted: %s (dial=%u, %u/%u bytes)", this->node_(), why,
+           this->dp_dial_id_, (unsigned) this->dp_offset_, (unsigned) this->dp_blob_.size());
+  this->dp_state_ = DpState::IDLE;
+  gtx2_proto::Bytes().swap(this->dp_blob_);  // free the buffer
+}
+
+void GTX2Client::dp_advance_() {
+  switch (this->dp_state_) {
+    case DpState::D3: {  // D3 acked -> announce
+      std::string name = "custom_id_" + std::to_string(this->dp_dial_id_) + ".bin";
+      this->dp_state_ = DpState::D1;
+      this->dp_write_(gtx2_proto::build_d1_announce(name, (uint32_t) this->dp_blob_.size()));
+      break;
+    }
+    case DpState::D1:
+    case DpState::D2: {  // announce/chunk acked -> next chunk, or finalize
+      if (this->dp_offset_ < this->dp_blob_.size()) {
+        size_t remaining = this->dp_blob_.size() - this->dp_offset_;
+        size_t n = remaining < gtx2_proto::DP_CHUNK_MAX ? remaining : gtx2_proto::DP_CHUNK_MAX;
+        gtx2_proto::Bytes chunk =
+            gtx2_proto::build_d2_chunk(this->dp_ctr_++, this->dp_blob_.data() + this->dp_offset_, n);
+        this->dp_offset_ += n;
+        this->dp_state_ = DpState::D2;
+        this->dp_write_(chunk);
+      } else {
+        this->dp_state_ = DpState::D4;
+        this->dp_write_(gtx2_proto::build_d4_finalize(this->dp_crc_));
+      }
+      break;
+    }
+    case DpState::D4: {  // finalize acked — the watch verifies the whole-file CRC + auto-activates
+      ESP_LOGI(TAG, "[%s] dial-push complete: dial=%u %u bytes streamed", this->node_(),
+               this->dp_dial_id_, (unsigned) this->dp_blob_.size());
+      this->dp_state_ = DpState::IDLE;
+      gtx2_proto::Bytes().swap(this->dp_blob_);
+      // the install auto-activates on D4; confirm the active face changed after a short settle
+      this->set_timeout("gtx2_dp_confirm", 800, [this]() {
+        if (this->connected_) this->request_state();
+      });
+      break;
+    }
+    default:
+      break;
+  }
 }
 
 }  // namespace gtx2_client

@@ -84,6 +84,16 @@ class GTX2Client : public Component,
   void activate();                                // 0x04 feature-enable handshake (node-side "Activate")
   bool is_connected() const { return this->connected_; }
 
+  // [#15 dial-push — signature FINAL, body is a no-op STUB until the D-plane streaming lands]
+  // Node flow: http_request GET the pre-rendered NATIVE dial container (dialfmt: not RGB565) into a
+  // buffer → call this. Real impl streams the bulk plane D3 → D1 (custom_id_<dial_id>.bin) →
+  // D2×N (≤234 B, PACED — fire-hosing overruns the C3 GATT queue) → D4 (crc16_xmodem over the whole
+  // container); the install auto-activates on D4. Byte-ref: starmax_client dials.plan_dial_push.
+  void push_dial_blob(uint32_t dial_id, const uint8_t *blob, size_t len);
+  void push_dial_blob(uint32_t dial_id, const std::string &blob) {  // convenience for http_request bodies
+    this->push_dial_blob(dial_id, reinterpret_cast<const uint8_t *>(blob.data()), blob.size());
+  }
+
  protected:
   void send_frame_(const gtx2_proto::Bytes &frame);
   void handle_frame_(const gtx2_proto::Frame &f);
@@ -93,6 +103,14 @@ class GTX2Client : public Component,
     return this->seq_;
   }
   const char *node_() const;
+
+  // --- dial-push (D-plane bulk transfer) state machine ---
+  // Streams the native dial container over the bulk plane (D3->D1->D2*->D4). Each raw frame is a
+  // write-WITH-response so the ATT-layer ack paces the stream (write-without-response fire-hoses and
+  // the watch drops the tail — the 231KB→84KB failure); we advance one frame per WRITE_CHAR_EVT.
+  void dp_write_(const gtx2_proto::Bytes &frame);   // raw write-WITH-response (no C1 fragmentation)
+  void dp_advance_();                                // send the next plan frame on WRITE_CHAR_EVT
+  void dp_abort_(const char *why);
 
   std::string node_name_;
   std::string event_name_{"esphome.gtx2_input"};
@@ -104,6 +122,14 @@ class GTX2Client : public Component,
   bool connected_{false};
   int pending_cat_{-1};      // category of the in-flight 0x0e read (dispatch the reply)
   int poll_index_{0};        // round-robin over the polled categories
+  // dial-push state
+  enum class DpState : uint8_t { IDLE, D3, D1, D2, D4 };
+  DpState dp_state_{DpState::IDLE};
+  gtx2_proto::Bytes dp_blob_;   // the native container being streamed
+  uint32_t dp_dial_id_{0};
+  uint16_t dp_crc_{0};          // crc16-xmodem of dp_blob_ (D4 finalize)
+  size_t dp_offset_{0};         // blob bytes sent
+  uint8_t dp_ctr_{0};           // D2 counter
   gtx2_proto::Reassembler reasm_{gtx2_proto::DIR_W2A};
   gtx2_proto::NotifyDedup dedup_;
 #ifdef USE_TIME

@@ -455,4 +455,46 @@ std::string parse_active_dial(const uint8_t *payload, size_t len) {
   return std::string(reinterpret_cast<const char *>(f14), f14len);
 }
 
+// =============================================================================
+// CRC-16/XMODEM + bulk-plane (D1/D2/D3/D4) builders (files.py, byte-exact). [CAP]
+// =============================================================================
+uint16_t crc16_xmodem(const uint8_t *data, size_t len) {
+  uint16_t crc = 0x0000;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= static_cast<uint16_t>(data[i]) << 8;
+    for (int b = 0; b < 8; b++)
+      crc = (crc & 0x8000) ? static_cast<uint16_t>((crc << 1) ^ 0x1021)
+                           : static_cast<uint16_t>(crc << 1);
+  }
+  return crc;
+}
+
+Bytes build_d3_query() { return Bytes{D3, 0x00}; }
+
+Bytes build_d1_announce(const std::string &name, uint32_t size) {
+  // d1 00 <u32 size LE> <u32 field2=size LE> 0f <name ascii> 00  (field2=size => from-scratch push)
+  Bytes f{D1, 0x00};
+  for (int i = 0; i < 4; i++)
+    f.push_back(static_cast<uint8_t>((size >> (8 * i)) & 0xFF));   // size
+  for (int i = 0; i < 4; i++)
+    f.push_back(static_cast<uint8_t>((size >> (8 * i)) & 0xFF));   // field2 = size
+  f.push_back(D1_TYPE_FLAG);
+  f.insert(f.end(), name.begin(), name.end());
+  f.push_back(0x00);
+  return f;
+}
+
+Bytes build_d2_chunk(uint8_t counter, const uint8_t *payload, size_t len) {
+  Bytes f{D2, counter};
+  f.insert(f.end(), payload, payload + len);
+  return f;
+}
+
+Bytes build_d4_finalize(uint16_t crc16) {
+  // d4 00 00 <u32 crc LE> — 16-bit crc stored in a u32, high half zero.
+  return Bytes{D4, 0x00, 0x00,
+               static_cast<uint8_t>(crc16 & 0xFF), static_cast<uint8_t>((crc16 >> 8) & 0xFF),
+               0x00, 0x00};
+}
+
 }  // namespace gtx2_proto
