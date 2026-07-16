@@ -31,6 +31,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import ssl
 import sys
 import urllib.error
@@ -268,6 +269,23 @@ def run_baseline_diff(path, watches, metrics, require_watch3) -> int:
     return 0
 
 
+CONTRACT_DOMAINS = ("sensor", "binary_sensor", "switch", "text", "select", "number", "time")
+
+
+def find_collisions(have_entities, contract) -> list[str]:
+    """Live gtx2_* entities HA registered with a `_N` suffix because a retired template/MQTT registry
+    entry still holds the canonical id (config entry created before the orphans were deleted —
+    MIGRATION.md Step 4). Signature: a `_N`-suffixed entity whose de-suffixed base is a contract id
+    while the entity itself is not. This is the deploy-order failure Step 4 exists to prevent."""
+    prefixes = tuple(f"{d}.gtx2_" for d in CONTRACT_DOMAINS)
+    out = []
+    for e in have_entities:
+        if e.startswith(prefixes) and re.search(r"_\d+$", e):
+            if re.sub(r"_\d+$", "", e) in contract and e not in contract:
+                out.append(e)
+    return sorted(out)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="GTX2 integration contract-diff (deploy gate #4)")
     ap.add_argument("--base", default=DEFAULT_BASE, help=f"HA base URL (default {DEFAULT_BASE})")
@@ -312,6 +330,7 @@ def main(argv=None) -> int:
     missing_required = sorted(required - have_entities)
     missing_optional = sorted(optional - have_entities)
     missing_services = sorted(f"{DOMAIN}.{s}" for s in services if s not in have_services)
+    collisions = find_collisions(have_entities, required | optional)
 
     print(f"GTX2 contract-diff against {args.base} (source: {source})")
     print(f"  required entities: {len(required)}  optional: {len(optional)}  "
@@ -324,6 +343,14 @@ def main(argv=None) -> int:
             print(f"  · {e}")
 
     ok = True
+    if collisions:
+        ok = False
+        print(f"\n✗ COLLISION — {len(collisions)} gtx2_* entity(ies) registered with a `_N` suffix. "
+              f"A retired template/MQTT registry entry still holds the canonical id — the config "
+              f"entry was created BEFORE the orphans were deleted. Fix: delete the config entry, do "
+              f"MIGRATION.md Step 4 (remove the orphans AND these `_N` dupes), recreate the entry:")
+        for e in collisions:
+            print(f"  ✗ {e}  (wanted {re.sub(r'_[0-9]+$', '', e)})")
     if missing_required:
         ok = False
         print(f"\nMISSING — {len(missing_required)} required entity(ies):")
@@ -336,10 +363,10 @@ def main(argv=None) -> int:
             print(f"  ✗ {s}")
 
     if ok:
-        print("\n✓ contract satisfied — every required entity and service is live. "
+        print("\n✓ contract satisfied — every required entity and service is live, no collisions. "
               "Safe to swap dashboards.")
         return 0
-    print("\n✗ contract NOT satisfied — do NOT swap dashboards until the above exist.")
+    print("\n✗ contract NOT satisfied — do NOT swap dashboards until the above are resolved.")
     return 1
 
 

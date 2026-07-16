@@ -55,7 +55,7 @@ Confirm the tarball exists and is non-empty before proceeding:
 ssh jp@10.0.6.108 "ls -lh /root/packages-backup-$(date +%F).tgz"
 ```
 
-### Step 2 — Copy the component + restart HA
+### Step 2 — Copy the component + restart HA (⚠️ do NOT add the integration yet)
 
 ```bash
 # from repo root
@@ -67,18 +67,84 @@ curl -fsS -X POST https://ha.jphe.in:8123/api/services/homeassistant/restart -H 
 
 Wait for HA to come back (`curl -fsS https://ha.jphe.in:8123/api/ -H "Authorization: Bearer $TOKEN"` returns `API running`).
 
-### Step 3 — Create the config entry + enter options
+> **CRITICAL ORDER — do NOT create the config entry here.** The component is now installed but has no
+> config entry, so `async_setup_entry` never runs and it registers **zero** entities. This is
+> deliberate. The retired packages still own the canonical `gtx2_*` entity_ids; if the entry were
+> created now, HA would append `_2` to ours (`sensor.gtx2_daily_heart_rate_2`) — and retiring the
+> packages later does **not** free the canonical ids (the orphaned registry entries keep the
+> reservation). So we retire the packages (Step 3) and delete the orphaned registry entries (Step 4)
+> **first**, then create the entry (Step 5) so it claims the freed canonical ids cleanly.
+>
+> **Expect a brief outage window (minutes):** from Step 3's restart until Step 5's entry creation,
+> the `gtx2_*` entities don't exist, so the dashboard reads *unavailable*. This is acceptable per
+> JP's deploy-live decision; rollback (below) is unchanged.
+
+### Step 3 — Retire the 8 packages + deploy `gtx2_lights.yaml` + restart
+
+Move the 8 retiring packages aside (do NOT delete — `.bak-migration-<date>` in a `retired/` dir), drop
+in the slim lights package, and restart so the template/MQTT entities stop being provided (they become
+orphaned registry entries — deleted in Step 4):
+
+```bash
+D=$(date +%F)
+ssh jp@10.0.6.108 "sudo mkdir -p /homeassistant/packages/retired && for p in \
+  gtx2_bridge_control gtx2_command_routing gtx2_media gtx2_notify gtx2_periodic_sync \
+  gtx2_presence gtx2_push_controls gtx2_screen_break; do \
+    if [ -f /homeassistant/packages/\$p.yaml ]; then \
+      sudo mv /homeassistant/packages/\$p.yaml /homeassistant/packages/retired/\$p.yaml.bak-migration-$D; \
+    fi; done"
+# sweep any stale VM .bak files into retired/ (survey §4 #11 housekeeping)
+ssh jp@10.0.6.108 "sudo find /homeassistant/packages -maxdepth 1 -name 'gtx2_*.bak*' -exec mv {} /homeassistant/packages/retired/ \;"
+# deploy the lights-union package
+cat ha-bridge/ha-packages/gtx2_lights.yaml | ssh jp@10.0.6.108 "sudo tee /homeassistant/packages/gtx2_lights.yaml > /dev/null"
+curl -fsS -X POST https://ha.jphe.in:8123/api/config/core/check_config -H "Authorization: Bearer $TOKEN"
+curl -fsS -X POST https://ha.jphe.in:8123/api/services/homeassistant/restart -H "Authorization: Bearer $TOKEN"
+```
+
+**Staged packages** (`gtx2_gridwatts_face`, `gtx2_weatherface_live`) never deployed → nothing to move.
+`gtx2_media_state` stays staged/disabled (blocked opcode) — leave it.
+
+The `gtx2_lights` **label** must already be applied to the follow-me light/switch entities (Settings →
+Labels). Labels can't be set from YAML; if the label is new, create it and tag the entities per
+`scratch/cfw/deploy/DEPLOY.md` §3.
+
+### Step 4 — Delete the orphaned `gtx2_*` registry entries (frees the canonical ids)
+
+After Step 3 the retired entities are gone from the running config but **still hold their entity_id
+reservations** in `.storage/core.entity_registry` (state *restored / not provided*). Delete exactly
+the ids the integration will re-claim — the `--baseline` **CARRIED** bucket (the 37 per-watch
+aggregates + hub status sensors that existed as template/MQTT and are re-provided by the integration).
+Enumerate them offline from the committed snapshot:
+
+```bash
+python ha-bridge/deploy/contract_diff.py --baseline | sed -n '/^CARRIED/,/^NEW/p' | grep '^  = ' | awk '{print $2}'
+```
+
+Delete each — scripted (preferred) or UI fallback:
+
+- **Scripted, WebSocket API** — one `config/entity_registry/remove` per id:
+  ```
+  wscat -c wss://ha.jphe.in:8123/api/websocket   # auth: {"type":"auth","access_token":"'$TOKEN'"}
+  #   {"id":1,"type":"config/entity_registry/remove","entity_id":"sensor.gtx2_daily_heart_rate"}
+  #   … repeat for every CARRIED id …
+  ```
+- **UI (fallback):** Settings → Devices & Services → Entities → filter `gtx2` → for each CARRIED id
+  shown as **"Restored / not provided"**, open → Delete.
+
+> Delete ONLY the CARRIED ids. Do **not** delete the PERSISTS ids (ESPHome node-source — still live)
+> or the 5 PROTECTED CFW/flash helpers. `--baseline` labels all three buckets; when in doubt, don't.
+
+### Step 5 — Create the config entry + enter options (claims the freed canonical ids)
 
 The integration is single-instance. Add it via **Settings → Devices & Services → Add Integration →
 GTX2**, then fill the options flow:
 
 - **watches**: `daily`, `spare`, `watch3` — enter each `name` + `mac`. **Read the MACs live** from
-  the current helpers (never from this repo):
+  the retiring helpers *before* Step 3 removed them, or from `bw`/the `.bak-migration` copies (never
+  from this repo). If you didn't capture them earlier, read them from the retired package file:
   ```bash
-  for w in daily spare watch3; do
-    curl -fsS "https://ha.jphe.in:8123/api/states/input_text.gtx2_${w}_mac" \
-      -H "Authorization: Bearer $TOKEN" | python3 -c "import sys,json;print(json.load(sys.stdin)['state'])"
-  done
+  ssh jp@10.0.6.108 "sudo grep -hoE 'gtx2_(daily|spare|watch3)_mac' /homeassistant/packages/retired/*bridge_control* 2>/dev/null" || true
+  # the MAC values live beside those helper defs in the retired bridge/push_controls packages
   ```
   Leave `watch3` MAC **empty** if it isn't in use — its entities won't be created and the dashboard
   section auto-hides.
@@ -86,10 +152,10 @@ GTX2**, then fill the options flow:
   luna→Luna's Room, shed→Shed) — accept unless the fleet changed.
 - **gridwatts**: `source_entity` `sensor.total_grid_power`, `max_w` `12000`,
   `target` (the watch that shows the gauge), `blobd_base` `http://10.0.6.129:8088`.
-- **media**: `media_player`, `findphone_notify`, `findphone_speaker`, `tts_engine` — copy the values
-  from the retiring `input_text.gtx2_media_*` helpers (read them live like the MACs above).
+- **media**: `media_player`, `findphone_notify`, `findphone_speaker`, `tts_engine` — the values from
+  the retired `gtx2_media` package (capture before Step 3, or read from the `.bak-migration` copy).
 
-### Step 4 — Contract diff (GATE — zero missing before proceeding)
+### Step 6 — Contract diff (GATE — zero missing, zero `_2` collisions)
 
 ```bash
 HA_TOKEN=$TOKEN python ha-bridge/deploy/contract_diff.py
@@ -97,23 +163,17 @@ HA_TOKEN=$TOKEN python ha-bridge/deploy/contract_diff.py
 # to hard-require watch3: add --require-watch3
 ```
 
-**Do not continue to Step 5 until this exits 0** ("contract satisfied"). Any `✗ MISSING` line means
-the integration didn't claim an id the dashboard binds to — fix the config entry / restart and re-run.
+The gate also **fails loud on any `*_2`-suffixed `gtx2_*` entity** in `/api/states` — the signature of
+the collision Step 4 prevents (entry created before the orphans were freed). If you see a `✗ COLLISION`
+line: you created the entry too early — delete the config entry, redo Step 4 (delete the orphans **and**
+the `_2` dupes), then recreate the entry (Step 5) and re-run.
 
-Optionally, before deploy, eyeball what the migration changes vs the captured snapshot (offline, no
-token needed):
+**Do not continue to Step 7 until this exits 0** ("contract satisfied"). Any `✗ MISSING` line means the
+integration didn't claim an id the dashboard binds to — check the entry/options and restart, then re-run.
 
-```bash
-python ha-bridge/deploy/contract_diff.py --baseline
-# classifies the 188 baseline ids: CARRIED (re-provided) · NEW (integration adds) ·
-# RETIRES (scripts/input_* helpers/automations gone with the 8 packages) ·
-# PERSISTS (ESPHome node-source sensors the coordinator reads — stay) ·
-# PROTECTED (the 5 out-of-scope CFW/flash helpers — must stay). Reconciles to 188.
-```
+### Step 7 — Deploy dashboards + re-point the card resource
 
-### Step 5 — Deploy dashboards + re-point the card resource
-
-**5a — Dashboard file (YAML-mode; edit + reload, NO restart).** The live dashboard is
+**7a — Dashboard file (YAML-mode; edit + reload, NO restart).** The live dashboard is
 `gtx2-dashboard.yaml` at config-dir root (`configuration.yaml` → `dashboards: gtx2-watch: {filename:
 gtx2-dashboard.yaml}`). Fetch-live → diff → tee (luna's method):
 
@@ -129,7 +189,7 @@ curl -fsS -X POST https://ha.jphe.in:8123/api/config/core/check_config -H "Autho
 A YAML-mode dashboard is re-read on page load — a **browser hard-refresh** picks up the edit. No HA
 restart, no config reload for dashboard *content*.
 
-**5b — Card resource (STORAGE, not YAML).** lovelace is `mode: storage`, so the card is a storage
+**7b — Card resource (STORAGE, not YAML).** lovelace is `mode: storage`, so the card is a storage
 resource (`.storage/lovelace_resources`), NOT a `resources:` YAML line the integration can rewrite.
 The integration serves the canonical card at `/gtx2-static/gtx2-watch-card.js` (via
 `async_register_static_paths` + `frontend.add_extra_js_url`, so it auto-loads with no resource
@@ -149,48 +209,19 @@ double-loaded:
   then delete the `/local/` one. **Always bump the `?v=` cache-buster on any swap** or the browser
   serves the old card.
 
-After 5a+5b, hard-refresh. Confirm every view renders and the hero-card action buttons resolve to
+After 7a+7b, hard-refresh. Confirm every view renders and the hero-card action buttons resolve to
 `gtx2.*` services (not the retired `script.gtx2_*`).
 
-### Step 6 — Retire superseded packages + deploy `gtx2_lights.yaml`
-
-Move the 8 retiring packages aside (do NOT delete — `.bak-migration-<date>` in a `retired/` dir), then
-drop in the slim lights package:
-
-```bash
-D=$(date +%F)
-ssh jp@10.0.6.108 "sudo mkdir -p /homeassistant/packages/retired && for p in \
-  gtx2_bridge_control gtx2_command_routing gtx2_media gtx2_notify gtx2_periodic_sync \
-  gtx2_presence gtx2_push_controls gtx2_screen_break; do \
-    if [ -f /homeassistant/packages/\$p.yaml ]; then \
-      sudo mv /homeassistant/packages/\$p.yaml /homeassistant/packages/retired/\$p.yaml.bak-migration-$D; \
-    fi; done"
-# also sweep any stale VM .bak files into retired/ (survey §4 #11 housekeeping)
-ssh jp@10.0.6.108 "sudo find /homeassistant/packages -maxdepth 1 -name 'gtx2_*.bak*' -exec mv {} /homeassistant/packages/retired/ \;"
-# deploy the lights-union package
-cat ha-bridge/ha-packages/gtx2_lights.yaml | ssh jp@10.0.6.108 "sudo tee /homeassistant/packages/gtx2_lights.yaml > /dev/null"
-curl -fsS -X POST https://ha.jphe.in:8123/api/config/core/check_config -H "Authorization: Bearer $TOKEN"
-curl -fsS -X POST https://ha.jphe.in:8123/api/services/homeassistant/restart -H "Authorization: Bearer $TOKEN"
-```
-
-> Retiring the template packages BEFORE this restart is what frees the `gtx2_*` entity_ids so the
-> integration owns them (spec §Risks — entity-ID handoff). The Step-4 contract diff already proved
-> the integration claimed them; this restart removes the old template duplicates.
-
-**Staged packages** (`gtx2_gridwatts_face`, `gtx2_weatherface_live`) never deployed → nothing to move.
-`gtx2_media_state` stays staged/disabled (blocked opcode) — leave it.
-
-The `gtx2_lights` **label** must already be applied to the follow-me light/switch entities (Settings →
-Labels). Labels can't be set from YAML; if the label is new, create it and tag the entities per
-`scratch/cfw/deploy/DEPLOY.md` §3.
-
-### Step 7 — Live smoke
+### Step 8 — Live smoke
 
 Run each and eyeball the watch + dashboard:
 
 1. **buzz** — `gtx2.buzz {watch: daily}` → the held watch vibrates (node route).
 2. **weather push** — `gtx2.push_weather {watch: daily}` → icon parity on BOTH the node route and,
-   with the watch away, the host-bridge fallback (same cond-map now).
+   with the watch away, the host-bridge fallback (same cond-map now). **Expected VISIBLE change vs the
+   old deployed behavior:** the temperature on the frame now reads correct **°C**, not raw °F (e.g.
+   76 → 24) — this is the documented unit-split fix (spec: `weather.home` is °F, the wire wants °C),
+   NOT a regression. Sanity: the number should look like a plausible °C, not a °F value.
 3. **presence walk** — carry a watch room→room; `sensor.gtx2_<watch>_room` follows; labeled lights union.
 4. **gridwatts one-shot** — toggle `switch.gtx2_gridwatts_face` on → gauge face pushes to the target.
 5. **notify** — set `text.gtx2_notify_title` / `_body`, fire `gtx2.push_notification {watch: daily}`.
@@ -198,7 +229,7 @@ Run each and eyeball the watch + dashboard:
 
 **Live-system notes (recon 2026-07-15) — read before you panic at a walk test:**
 
-- **Contract size**: the integration provides **53 entities + 18 services** (Step-4 gate proves them
+- **Contract size**: the integration provides **53 entities + 18 services** (Step-6 gate proves them
   live). That is the canonical count — 12 per watch ×3 (2 binary + room/holder + 8 metrics) + hub
   (any_present, bridge_online, detected_watches, last_result, 6 switches, 3 text, 2 select, 1 number,
   1 time).
@@ -215,11 +246,11 @@ Run each and eyeball the watch + dashboard:
   gridwatts package never deployed). The integration adds them — a fresh `unknown`→node value on
   first resolve is normal.
 
-### Step 8 — Rollback (if any smoke step fails hard)
+### Step 9 — Rollback (if any smoke step fails hard)
 
 See §Rollback below.
 
-### Step 9 — Commit the repo
+### Step 10 — Commit the repo
 
 Conventional commits, **no AI co-author trailer** (repo rule). Component + dashboards + spec + docs
 should already be committed on `feat/gtx2-integration-migration`; commit any deploy-time doc tweaks.
@@ -253,7 +284,7 @@ them in the expected contract:**
 - `button.gtx2_office_safe_mode`
 
 `contract_diff.py` protects these by construction (they are not in any platform table, and
-`--baseline` reports them as PROTECTED). The Step-6 `mv` loop names files explicitly, so it never
+`--baseline` reports them as PROTECTED). The Step-3 `mv` loop names files explicitly, so it never
 touches an entity/helper.
 
 ---
@@ -283,14 +314,22 @@ After rollback: verify the old `sensor.gtx2_daily_room` etc. reappear and the pr
 renders. The retired originals are also preserved in `/homeassistant/packages/retired/` if the tar
 restore is ever incomplete.
 
+> **Why rollback needs no orphan-deletion step (the reverse of Step 4):** deleting the config entry
+> (step 3 above) **removes** the integration's entities from the registry — config-entry-owned
+> entities are cleaned up on entry removal, freeing the canonical `gtx2_*` ids. Do this **before** the
+> step-4 restart so the restored template/MQTT packages reclaim those ids cleanly (no `_2`). The
+> asymmetry is exactly why the forward path (Step 4) must delete orphans by hand but rollback doesn't:
+> YAML-provided entities persist as "restored" and hold their ids; config-entry entities don't.
+
 ---
 
 ## Deploy gates (all must pass in order)
 
 1. Backup tarball exists + non-empty (Step 1).
-2. `check_config` returns OK after the component copy (Step 2).
-3. Config entry created; watches have MACs (Step 3).
-4. **`contract_diff.py` exits 0** — all **53 entities + 18 services** live (Step 4).
-5. Stale `/local/` card storage resource deleted; new card auto-loads (Step 5b).
-6. `check_config` OK after the dashboard edit (Step 5) and after retirement (Step 6).
-7. All Step-7 smoke checks pass on the physical watch.
+2. `check_config` OK after the component copy; **NO config entry created yet** (Step 2).
+3. 8 packages retired + `gtx2_lights.yaml` deployed; `check_config` OK (Step 3).
+4. Orphaned CARRIED registry ids deleted — no `gtx2_*` aggregate shows "restored / not provided" (Step 4).
+5. Config entry created; watches have MACs (Step 5).
+6. **`contract_diff.py` exits 0** — all **53 entities + 18 services** live, **zero `_2` collisions** (Step 6).
+7. Stale `/local/` card storage resource deleted; new card auto-loads (Step 7b).
+8. All Step-8 smoke checks pass on the physical watch.
