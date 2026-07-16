@@ -1,0 +1,249 @@
+"""Vendored FLAT-STATIC grid-watts renderer — self-contained (Pillow + lz4 + stdlib only).
+
+Why vendored (not a package dep): HAOS installs the component from this folder with no private-repo
+pip step, so the render primitives must live here. This is a byte-exact copy of the STATIC subset of
+three canonical sources — do NOT edit the algorithm; keep it in sync and let the parity test guard it:
+
+  * ha-bridge/gtx2_bridge/faces.py            -> render_grid_static / _hard_text / _fmt_watts /
+                                                 _load_font / image_to_blob / _manifest / _GRID_* consts
+  * starmax_client/dialtranscode.py           -> encode_image / _rgb565_le / pack_field / asset_type_for
+  * starmax_client/dialfmt.py                 -> build_blob / parse_blob / _fixed_name (+ consts)
+
+Locked public signature (matches faces.build_grid_static_blob):
+    build_grid_static_blob(watts, *, max_w=12000, name="GRIDWATTS", preview_size=48) -> bytes
+
+The static face is WATTS-ONLY (hard-edged number + WATTS label + bar gauge, no clock/live widgets)
+and measures ~6.5-7.4 KB across 0.9-11.8 kW — under the 8 KB node-safe /local/ ceiling.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import struct
+import zlib
+
+import lz4.block
+from PIL import Image, ImageDraw, ImageFont
+
+# --------------------------------------------------------------------------- geometry / assets
+W = H = 466                      # GTX2 screen
+PREVIEW = 256                    # default dial-picker thumbnail edge
+_MANIFEST_NAME_MAX = 29          # dialfmt name field is 30 B, NUL-terminated
+
+_TTF_BOLD = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+]
+_TTF_REG = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+]
+
+# --------------------------------------------------------------------------- grid-face palette
+_GRID_BG = (5, 7, 10)
+_GRID_TRACK = (28, 36, 48)
+_GRID_IMPORT = (255, 59, 48)
+_GRID_IDLE = (120, 130, 145)
+_GRID_LABEL = (120, 132, 150)
+_GRID_IDLE_W = 15
+DEFAULT_MAX_W = 12000
+_G_CX = 233                       # gauge/number centre x
+_GRID_S_NUM = 84                  # watts glyph height (84 keeps every value < 8 KB with margin)
+
+
+# ============================ VENDORED from gtx2_bridge.faces (static subset) ==================
+def _load_font(size: int, *, bold: bool = False):
+    for path in (_TTF_BOLD if bold else _TTF_REG):
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except OSError:
+                pass
+    try:
+        return ImageFont.load_default(size=size)   # Pillow >= 10.1
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _fmt_watts(watts: float) -> str:
+    """934 -> '934', 1293 -> '1293', 12800 -> '12.8k'."""
+    a = abs(int(round(watts)))
+    return f"{a / 1000:.1f}k" if a >= 10000 else str(a)
+
+
+def _hard_text(img: Image.Image, cx: int, cy: int, s: str, size: int, color, *,
+               anchor: str = "mm", thresh: int = 96) -> None:
+    """Paint hard-edged (no-AA) text: render to an L mask, threshold it, paste a solid fill.
+
+    Anti-aliased glyph edges are the LZ4 entropy killer; a 2-value mask keeps the background in
+    long runs so a full-canvas number still compresses into the < 8 KB budget."""
+    layer = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(layer).text((cx, cy), s, font=_load_font(size, bold=True), fill=255, anchor=anchor)
+    img.paste(Image.new("RGB", (W, H), color), (0, 0), layer.point(lambda p: 255 if p > thresh else 0))
+
+
+def render_grid_static(watts: float, *, max_w: int = DEFAULT_MAX_W) -> Image.Image:
+    """Render the FLAT < 8 KB grid-watts face: hard-edged watts number + WATTS label + bar gauge."""
+    img = Image.new("RGB", (W, H), _GRID_BG)
+    d = ImageDraw.Draw(img)
+    mag = abs(int(round(watts)))
+    col = _GRID_IDLE if mag < _GRID_IDLE_W else _GRID_IMPORT
+    frac = max(0.0, min(1.0, mag / float(max_w or DEFAULT_MAX_W)))
+
+    _hard_text(img, _G_CX, 224, _fmt_watts(watts), _GRID_S_NUM, col)
+    _hard_text(img, _G_CX, 224 + _GRID_S_NUM // 2 + 22, "WATTS", 26, _GRID_LABEL)
+
+    bx0, by0, bx1, by1 = 70, 338, W - 70, 366          # hard-edged bar gauge (LZ4-friendly rects)
+    d.rectangle([bx0, by0, bx1, by1], fill=_GRID_TRACK)
+    if frac > 0:
+        d.rectangle([bx0, by0, bx0 + int((bx1 - bx0) * frac), by1], fill=col)
+    return img
+
+
+def _safe_name(name: str) -> str:
+    ascii_name = "".join(c for c in name if 32 <= ord(c) < 127) or "NOTIFY"
+    return ascii_name[:_MANIFEST_NAME_MAX]
+
+
+def _manifest(name: str) -> dict:
+    """A minimal, valid dial.json: one full-screen background item (no live fields)."""
+    bg_item = {"widget": "icon", "type": "background", "x": 0, "y": 0,
+               "w": W, "h": H, "picture": "BG_0565.bmp"}
+    return {
+        "frame_version": 1, "dial_version": 2, "name": name, "preview": "preview_0565.bmp",
+        "dial_type": 1, "resolution_ratio": f"{W}x{H}", "platform": "ats3085s",
+        "size": 256, "enable_pic_compress": 0, "app_preview": "app_preview.png",
+        "item": [bg_item], "fade_item": [dict(bg_item)],
+    }
+
+
+def _bmp_bytes(img: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="BMP")
+    return buf.getvalue()
+
+
+def image_to_blob(img: Image.Image, *, name: str = "NOTIFY", preview_size: int = PREVIEW) -> bytes:
+    """Pack a rendered 466x466 image into the native dial container (RGB565 + LZ4 background)."""
+    if img.size != (W, H):
+        img = img.resize((W, H))
+    name = _safe_name(name)
+    bg_bytes = _bmp_bytes(img)
+    preview_bytes = _bmp_bytes(img.resize((preview_size, preview_size)))
+    assets = [
+        ("dial.json", json.dumps(_manifest(name), separators=(",", ":")).encode("utf-8")),
+        ("file.json", json.dumps({"item": [], "fade_item": []},
+                                 separators=(",", ":")).encode("utf-8")),
+        ("BG_0565.bmp", _encode_image("BG_0565.bmp", bg_bytes)),
+        ("preview_0565.bmp", _encode_image("preview_0565.bmp", preview_bytes)),
+    ]
+    blob = _build_blob(name, assets)
+    _parse_blob(blob)   # fail fast: never hand a malformed container to the radio
+    return blob
+
+
+def build_grid_static_blob(watts: float, *, max_w: int = DEFAULT_MAX_W,
+                           name: str = "GRIDWATTS", preview_size: int = 48) -> bytes:
+    """Render the flat < 8 KB static grid-watts face + pack it as a native dial container."""
+    return image_to_blob(render_grid_static(watts, max_w=max_w), name=name, preview_size=preview_size)
+
+
+# ============================ VENDORED from starmax_client.dialtranscode ======================
+_ASSET_RGBA8888 = 0x18
+_ASSET_RGB565 = 0x04
+
+
+def _pack_field(width: int, height: int) -> bytes:
+    """The 3-byte u24-LE resolution field: (height << 13) | (width << 2)."""
+    if not (0 < width < 2048 and 0 < height < 2048):
+        raise ValueError(f"dimensions out of range: {width}x{height}")
+    return struct.pack("<I", (height << 13) | (width << 2))[:3]
+
+
+def _rgb565_le(image) -> bytes:
+    rgb = image.convert("RGB").tobytes()  # R,G,B row-major
+    out = bytearray(len(rgb) // 3 * 2)
+    j = 0
+    for i in range(0, len(rgb), 3):
+        v = ((rgb[i] & 0xF8) << 8) | ((rgb[i + 1] & 0xFC) << 3) | (rgb[i + 2] >> 3)
+        out[j] = v & 0xFF
+        out[j + 1] = v >> 8
+        j += 2
+    return bytes(out)
+
+
+def _asset_type_for(name: str) -> int:
+    low = name.lower()
+    if low.endswith("_8888.png"):
+        return _ASSET_RGBA8888
+    if low.endswith("_0565.bmp"):
+        return _ASSET_RGB565
+    raise ValueError(f"unrecognized image asset suffix: {name!r} (expected *_8888.png or *_0565.bmp)")
+
+
+def _encode_image(name: str, source_bytes: bytes) -> bytes:
+    """Encode one source PNG/BMP into a native image asset (header + lz4 block)."""
+    atype = _asset_type_for(name)
+    im = Image.open(io.BytesIO(source_bytes))
+    w, h = im.size
+    if atype == _ASSET_RGBA8888:
+        raw = im.convert("RGBA").tobytes()  # R,G,B,A row-major
+    else:
+        raw = _rgb565_le(im)
+    block = lz4.block.compress(raw, store_size=False)
+    return bytes([atype]) + _pack_field(w, h) + block
+
+
+# ============================ VENDORED from starmax_client.dialfmt ============================
+_MAGIC1 = 0x4321
+_MAGIC2 = 0x5AA5
+_CONST_A = b"\x06\x04"
+_CONST_B = b"\x00\x04"
+_NAME_LEN = 30
+_ENTRY_LEN = 38
+_HEADER_LEN = 0x2C
+
+
+def _fixed_name(name: str) -> bytes:
+    raw = name.encode("ascii")
+    if len(raw) >= _NAME_LEN:
+        raise ValueError(f"name {name!r} too long for {_NAME_LEN}-byte field")
+    return raw + b"\x00" * (_NAME_LEN - len(raw))
+
+
+def _build_blob(name: str, assets, *, const_a: bytes = _CONST_A, const_b: bytes = _CONST_B) -> bytes:
+    """Serialize a native dial blob from (asset_name, payload) pairs (byte-exact container)."""
+    count = len(assets)
+    data_start = _HEADER_LEN + count * _ENTRY_LEN
+    table = bytearray()
+    data = bytearray()
+    cursor = data_start
+    for aname, payload in assets:
+        table += _fixed_name(aname) + struct.pack("<II", cursor, len(payload))
+        data += payload
+        cursor += len(payload)
+    body = bytes(table) + bytes(data)
+    crc = zlib.crc32(body) & 0xFFFFFFFF
+    header = (_fixed_name(name) + struct.pack("<HH", _MAGIC1, _MAGIC2)
+              + bytes(const_a) + struct.pack(">H", count) + bytes(const_b)
+              + struct.pack("<I", crc))
+    return header + body
+
+
+def _parse_blob(buf: bytes, *, verify_crc: bool = True) -> None:
+    """Fail-fast validation only (raises on malformed container); mirrors dialfmt.parse_blob."""
+    if len(buf) < _HEADER_LEN:
+        raise ValueError(f"too short for a dial header: {len(buf)} < {_HEADER_LEN}")
+    magic1, magic2 = struct.unpack_from("<HH", buf, _NAME_LEN)
+    if magic1 != _MAGIC1 or magic2 != _MAGIC2:
+        raise ValueError(f"bad magic: {magic1:#06x} {magic2:#06x}")
+    count = struct.unpack_from(">H", buf, 0x24)[0]
+    crc = struct.unpack_from("<I", buf, 0x28)[0]
+    if verify_crc:
+        calc = zlib.crc32(buf[_HEADER_LEN:]) & 0xFFFFFFFF
+        if calc != crc:
+            raise ValueError(f"header crc32 mismatch: stored {crc:#010x} != calc {calc:#010x}")
+    table_end = _HEADER_LEN + count * _ENTRY_LEN
+    if table_end > len(buf):
+        raise ValueError(f"asset table ({count} entries) overruns buffer")

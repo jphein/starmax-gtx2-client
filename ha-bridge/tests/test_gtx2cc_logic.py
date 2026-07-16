@@ -1,0 +1,129 @@
+"""Pure decision logic for the gtx2 custom component (Task 2).
+
+These tests import the component's `logic` module WITHOUT homeassistant (repo
+convention). The import shim in conftest.py registers `custom_components.gtx2`
+with an explicit __path__ so submodules load without running the HA-heavy
+package __init__.
+"""
+import base64
+
+import pytest
+
+from custom_components.gtx2 import logic
+from custom_components.gtx2 import render as gtx2_render
+from custom_components.gtx2.const import COND_MAP, NODE_ROOMS
+
+try:
+    from gtx2_bridge import faces as _faces
+except Exception:  # noqa: BLE001 — canonical renderer optional in the pure-pytest env
+    _faces = None
+
+_STATIC_WATTS = [0, 14, 900, 1158, 11999, 12800]
+
+
+def _is_on(on_set):
+    return lambda eid: eid in on_set
+
+
+def test_holder_last_match_wins():
+    on = {"binary_sensor.gtx2_bedroom_daily_connected",
+          "binary_sensor.gtx2_shed_daily_connected"}
+    assert logic.resolve_holder("daily", _is_on(on), list(NODE_ROOMS)) == "gtx2_shed"
+
+
+def test_holder_none():
+    assert logic.resolve_holder("daily", _is_on(set()), list(NODE_ROOMS)) is None
+
+
+def test_room_for_matches_presence_yaml():
+    on = {"binary_sensor.gtx2_office_spare_connected"}
+    assert logic.room_for("spare", _is_on(on), NODE_ROOMS) == "Office / Laundry"
+    assert logic.room_for("spare", _is_on(set()), NODE_ROOMS) == "Away"
+
+
+def test_metric_source_holds_when_away():
+    # room known -> holder's metric entity id; room Away -> None (caller keeps last value)
+    assert (logic.metric_source("daily", "Bedroom", "heart_rate", NODE_ROOMS)
+            == "sensor.gtx2_bedroom_daily_heart_rate")
+    assert logic.metric_source("daily", "Away", "heart_rate", NODE_ROOMS) is None
+
+
+def test_weather_frame_converts_f_to_c_and_maps_condition():
+    f = logic.weather_frame(state="rainy", temp_f=76.0, hi_f=93.0, lo_f=73.0)
+    assert f == {"temp_current": 24, "temp_max": 34, "temp_min": 23,
+                 "condition": 6, "city": "Home"}
+
+
+def test_weather_frame_default_condition_is_clear_not_rain():
+    assert logic.weather_frame("some-new-state", 50, 50, 50)["condition"] == 8
+
+
+def test_weather_frame_unavailable_returns_none():
+    for s in ("unknown", "unavailable", "none", None):
+        assert logic.weather_frame(s, 76, 93, 73) is None
+
+
+def test_chunk_blob_roundtrip():
+    blob = bytes(range(256)) * 100          # 25600 bytes
+    chunks = logic.chunk_blob(blob, raw_chunk=6144)
+    assert [c["seq"] for c in chunks] == [0, 1, 2, 3, 4]
+    assert all(c["total_len"] == len(blob) for c in chunks)
+    assert b"".join(base64.b64decode(c["b64"]) for c in chunks) == blob
+
+
+def test_gridwatts_deadband():
+    # pushes when |Δ| >= 100 W AND >= 90 s since last push, or 120 s heartbeat elapsed
+    assert logic.gridwatts_should_push(last_w=1000, new_w=1150, last_push_ts=0, now_ts=95)
+    assert not logic.gridwatts_should_push(1000, 1050, 0, 95)          # inside deadband
+    assert not logic.gridwatts_should_push(1000, 1300, 0, 60)          # too soon
+    assert logic.gridwatts_should_push(1000, 1000, 0, 121)             # heartbeat
+
+
+def test_node_suffix_parity():
+    from custom_components.gtx2.const import NODE_SUFFIX
+    # Engine parity with gtx2_command_routing.yaml — sync_time drives the node's set_time service.
+    assert NODE_SUFFIX["sync_time"] == "set_time"
+    for a in ("buzz", "stop_buzz", "read_health", "read_state", "release_link",
+              "push_weather", "activate", "set_alarm", "switch_dial", "push_face"):
+        assert NODE_SUFFIX[a] == a
+
+
+def test_all_services_is_stable_set():
+    from custom_components.gtx2.const import ALL_SERVICES
+    assert len(ALL_SERVICES) == len(set(ALL_SERVICES)) == 18
+    for s in ("buzz", "push_weather", "set_alarm", "switch_dial", "push_text",
+              "push_text_label", "push_notification", "push_face",
+              "media_play_pause", "media_next", "media_prev", "find_my_phone"):
+        assert s in ALL_SERVICES
+
+
+def test_fallback_payloads_match_bridge_contract():
+    assert logic.fallback_payload("buzz", "AA:BB", {}) == \
+        {"command": "find", "mac": "AA:BB", "params": {"duration": 5}}
+    assert logic.fallback_payload("sync_time", "AA:BB", {}) == \
+        {"command": "set-time", "mac": "AA:BB"}
+    assert logic.fallback_payload("read_health", "AA:BB", {}) == \
+        {"command": "sync-health", "mac": "AA:BB"}
+    assert logic.fallback_payload("activate", "AA:BB", {}) == \
+        {"command": "activate", "mac": "AA:BB"}
+    wf = {"temp_current": 24, "temp_max": 34, "temp_min": 23, "condition": 6, "city": "Home"}
+    assert logic.fallback_payload("push_weather", "AA:BB", wf) == \
+        {"command": "weather", "mac": "AA:BB",
+         "params": {"city": "Home", "temp": 24, "hi": 34, "lo": 23, "condition": 6}}
+    assert logic.fallback_payload("stop_buzz", "AA:BB", {}) is None    # node-only
+
+
+# --- Task 7: vendored static renderer -------------------------------------------------------
+@pytest.mark.skipif(_faces is None or not hasattr(_faces, "build_grid_static_blob"),
+                    reason="canonical faces.build_grid_static_blob not present in this tree yet")
+@pytest.mark.parametrize("w", _STATIC_WATTS)
+def test_static_render_byte_parity(w):
+    # Vendored render.py must be byte-identical to luna's canonical renderer (activates on merge).
+    assert gtx2_render.build_grid_static_blob(w) == _faces.build_grid_static_blob(w)
+
+
+@pytest.mark.parametrize("w", _STATIC_WATTS)
+def test_static_render_under_8kb(w):
+    # The vendored renderer stands alone (pillow+lz4); every value stays under the node-safe ceiling.
+    blob = gtx2_render.build_grid_static_blob(w)
+    assert len(blob) <= 8192, f"{w} W -> {len(blob)} B exceeds the 8 KB /local/ ceiling"
