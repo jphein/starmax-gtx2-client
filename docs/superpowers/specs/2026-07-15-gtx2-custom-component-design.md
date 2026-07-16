@@ -87,24 +87,30 @@ push to every **linked** watch **including watch3** (fixes survey risks 2 double
 watch3 gap), yielding to gridwatts when its switch is on. Gridwatts listener: 100 W deadband,
 ≥90 s min interval, /2-min heartbeat (semantics from the staged `gtx2_gridwatts_face.yaml`).
 
-### Face-push seam (lane split — the one external interface)
+### Face-push seam (RESOLVED 2026-07-15 evening — rune:1 coordination)
 
-`gtx2.push_face` = resolve holder → hand off to luna's render/delivery via ONE of (awaiting rune:1):
+Superseded A/B: luna-gridha delivered the render and team-lead assigned the component ownership of
+**render → stage → push**. The chunked D-plane dial-list install is the UNSOLVED barrier (project
+memory: **don't chase**); the PROVEN display path is the node's url-based `push_face` fetching from
+HA's `/local/` (faces MUST stay <8 KB or the C3 OOMs on the TLS fetch).
 
-- **A (proposed):** HTTP GET `http://<katana>:8088/gauge.bin?w=<signed_watts>&max=<max_w>` (luna's
-  locked blobd spec, dial 25041) → stream via the existing chunked ESPHome-API glue (`gridface.py`
-  `chunk_blob`/`push_grid_face`, luna's roam-safe design, kept as-is minus the render import).
-- **B:** call a single luna-owned service with `{watch, watts}`; delivery entirely her side.
-
-Either way `render.py` and the pillow/lz4 manifest requirements are **removed** from this component
-(manifest `dependencies` become `["esphome", "mqtt"]` — MQTT is now load-bearing for fallback +
-status sensors). Distinguish two push mechanisms: the **public** `gtx2.push_face(watts,…)` is the
-gauge trigger above; screen-break **internally** pushes its pre-rendered dials via the node's
-url-based `push_face` ESPHome service (`/config/www` HTTPS path, unchanged) — not a public service.
-The seam is one function; the build does not block on the A/B answer. Note: on-watch install is
-currently unreliable (rune session finding: streamed dials not appearing in the dial list —
-suspected max-faces; remove-faces tooling in flight on their side). Not this lane's problem to fix;
-`push_face` reports delivery, not display.
+- **Locked render signature (vendored into the component as `render.py`):**
+  `build_grid_static_blob(watts: float, *, max_w: int = 12000, name: str = "GRIDWATTS",
+  preview_size: int = 48) -> bytes` — luna's flat static face (watts + bar gauge, NO clock),
+  measured 4.5–7.6 KB. Canonical source: `gtx2_bridge.faces.build_grid_static_blob` (luna's lane).
+- **Flow (`gtx2.push_face(watts, dial_id=25041, max_w)`):** render in an executor (PIL must not
+  block the loop) → write `/config/www/gtx2_gridwatts.bin` → route the `push_face` action to the
+  holding node with `{dial_id, url: f"{www_url_base}/local/gtx2_gridwatts.bin"}`. Same delivery
+  mechanism as screen-break (one path, converged).
+- Manifest: `requirements: ["pillow>=10", "lz4>=4"]` return (render is in-component now);
+  `dependencies` stay `["esphome", "mqtt"]`.
+- New options: `www_url_base` (default `https://10.0.8.111:8123` — the VLAN8 leg the nodes reach),
+  staging filename fixed.
+- Parity: byte-parity test vs `gtx2_bridge.faces.build_grid_static_blob`, skip-if-absent (her
+  faces.py addition is uncommitted on main until her lane commits; test activates on merge). No
+  frozen-clock caveat — the static face bakes no datetime.
+- `logic.chunk_blob` + node `push_dial_chunk` glue stay as tested utilities (reserved for the
+  D-plane lane if the install barrier ever falls) but are NOT in the push path.
 
 ### Dashboards + card (lockstep, this lane)
 

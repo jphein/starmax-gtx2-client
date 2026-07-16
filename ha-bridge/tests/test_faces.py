@@ -96,3 +96,28 @@ def test_grid_gauge_magnitude_only_colour(watts, expect_col):
     cols = {c for _, c in img.getcolors(maxcolors=100000)}
     assert expect_col in cols
     assert faces._GRID_EXPORT not in cols   # export colour never rendered in v1
+
+
+# ---------------------------------------------------------------- flat STATIC grid face (< 8 KB)
+@pytest.mark.parametrize("watts", [0, 8, 934, 1158, 2500, 6000, 11800, 15000])
+def test_grid_static_blob_under_8kb_and_valid(watts):
+    """The shipping /local/ face MUST stay < 8 KB (12 KB OOMs the ESP32-C3 mbedTLS+BLE heap)."""
+    blob = faces.build_grid_static_blob(watts)
+    assert dialfmt.parse_blob(blob).name == "GRIDWATTS"    # valid native container
+    assert len(blob) <= 8192, f"{watts} W -> {len(blob)} B exceeds the 8 KB node-safe ceiling"
+
+
+def test_grid_static_blob_is_bg_only_no_live_widgets():
+    """Static face: no glyph-font folders / live-widget items (that's the byte lever + the reason
+    it fits < 8 KB). Values are baked; 'live' is a re-push, not a native binding."""
+    import json
+    parsed = dialfmt.parse_blob(faces.build_grid_static_blob(1158))
+    assert json.loads(parsed.get("file.json"))["item"] == []          # zero font folders
+    items = json.loads(parsed.get("dial.json"))["item"]
+    assert [it.get("type") for it in items] == ["background"]          # bg-only
+
+
+def test_grid_static_blob_is_deterministic():
+    """Watts-only (no clock/time/random) → pure watts-in/bytes-out, so the VM-local component can
+    cache/executor it safely and re-push only on value change."""
+    assert faces.build_grid_static_blob(1158) == faces.build_grid_static_blob(1158)
