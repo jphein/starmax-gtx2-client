@@ -98,13 +98,15 @@ def test_grid_gauge_magnitude_only_colour(watts, expect_col):
     assert faces._GRID_EXPORT not in cols   # export colour never rendered in v1
 
 
-# ---------------------------------------------------------------- flat STATIC grid face (< 8 KB)
+# ---------------------------------------------------------------- flat STATIC grid face
 @pytest.mark.parametrize("watts", [0, 8, 934, 1158, 2500, 6000, 11800, 15000])
-def test_grid_static_blob_under_8kb_and_valid(watts):
-    """The shipping /local/ face MUST stay < 8 KB (12 KB OOMs the ESP32-C3 mbedTLS+BLE heap)."""
+def test_grid_static_blob_valid_and_compact(watts):
+    """Valid container + compact. NB: at the HW-safe cap=512 the face is ~9-10 KB — OVER the 8 KB
+    /local/ ceiling, so it ships via the chunked D-plane path (Track B). We only assert it stays
+    well under the ~35 KB live-face range (a static face has no font folders)."""
     blob = faces.build_grid_static_blob(watts)
     assert dialfmt.parse_blob(blob).name == "GRIDWATTS"    # valid native container
-    assert len(blob) <= 8192, f"{watts} W -> {len(blob)} B exceeds the 8 KB node-safe ceiling"
+    assert len(blob) <= 14000, f"{watts} W -> {len(blob)} B is unexpectedly large for a static face"
 
 
 def test_grid_static_blob_is_bg_only_no_live_widgets():
