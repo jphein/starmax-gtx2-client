@@ -1,32 +1,34 @@
 /* ═══════════════════════════════════════════════════════════════════════════
  *  gtx2-watch-card.js — live round-watch Lovelace card for the Starmax GTX2
- *  (TWO-WATCH build — both watches are full citizens; per-watch MAC targeting)
+ *  (THREE-WATCH build — daily · spare · watch3 — routed via the gtx2 integration)
  * ═══════════════════════════════════════════════════════════════════════════
  *  Recreates the round tri-ring activity face from the project site
  *  (smartwatch/site/index.html) as a live HA card, and adds a row of SAFE
  *  one-tap actions that act on THIS watch. Dark/light follow the active HA
  *  theme; accents match the site (#7aa2f7 / #43d17a / #f5a623 / #f77c9a / #6fd3e0).
  *
- *  WHY A CUSTOM CARD OWNS THE ACTIONS (2026-07-14, Luna): the bridge scripts
- *  (`script.gtx2_find`, `_activate`, …) take a `mac` field and default to the
- *  DAILY mac when omitted. Lovelace `tap_action` `data:` is NOT Jinja-templated,
- *  so a plain button can't inject the SPARE mac. This card resolves the mac from
- *  a configured `mac_entity` (an `input_text` holding the real MAC) **at click
- *  time in JS** and passes it as service data — so the dashboard YAML stays
- *  PII-free (no literal MAC) and each watch's buttons hit the right watch.
+ *  WHY A CUSTOM CARD OWNS THE ACTIONS: the `gtx2.*` services take a `watch` slug
+ *  (`daily`/`spare`/`watch3`); the integration owns MAC lookup + node routing +
+ *  host-bridge fallback. Lovelace `tap_action` `data:` is NOT Jinja-templated, so
+ *  a plain button can't inject the right slug for the card it lives in. This card
+ *  injects `watch: <this card's watch>` into every `gtx2.*` call at click time —
+ *  so the dashboard YAML stays PII-free (no MAC anywhere) and each watch's buttons
+ *  hit the right watch.
  *
- *  Only SAFE (GREEN) actions are wired. No destructive command exists on the
- *  bridge, so none can be reached here by construction.
+ *  Only SAFE (GREEN) actions are wired. No destructive command exists as a
+ *  `gtx2.*` service, so none can be reached here by construction.
  *
- *  INSTALL (Lovelace resource):
- *    copy this file → /config/www/gtx2-watch-card.js
- *    Settings → Dashboards → ⋮ → Resources → Add
- *      URL:  /local/gtx2-watch-card.js      Type: JavaScript Module
+ *  INSTALL: the gtx2 integration serves this file at `/gtx2-static/gtx2-watch-card.js`
+ *  and registers it as a frontend module automatically. Canonical source lives in
+ *  the component at `custom_components/gtx2/www/gtx2-watch-card.js` (single source of
+ *  truth — no `/config/www` copy). If a stale `/local/gtx2-watch-card.js` storage
+ *  resource exists from the pre-migration build, delete it (see deploy/MIGRATION.md
+ *  Step 5b) so the card isn't double-loaded.
  *
- *  USAGE — spare (live rings from the dedicated node; graceful until it lands):
+ *  USAGE:
  *    - type: custom:gtx2-watch-card
  *      name: Spare GTX2
- *      mac_entity: input_text.gtx2_spare_mac
+ *      watch: spare                      # daily | spare | watch3 — the integration owns the MAC
  *      entities:
  *        connected: binary_sensor.gtx2_spare_connected
  *        present:   binary_sensor.gtx2_spare_present
@@ -37,22 +39,15 @@
  *        distance: sensor.gtx2_spare_distance
  *        room: sensor.gtx2_spare_room
  *        rssi: sensor.gtx2_spare_link_rssi
- *        firmware: sensor.gtx2_spare_firmware
+ *        active_face: sensor.gtx2_spare_active_face
  *      goals: { steps: 8000, calories: 600, distance: 6 }
  *      actions: [ …see below… ]
  *
- *  USAGE — daily (no continuous-health source → `note` instead of rings):
- *    - type: custom:gtx2-watch-card
- *      name: Daily GTX2
- *      mac_entity: input_text.gtx2_daily_mac
- *      note: "Live health rings need a dedicated node (kept unpaired). Commands work now."
- *      entities: { present: binary_sensor.gtx2_daily_present, room: sensor.gtx2_daily_room }
- *      actions: [ …same six… ]
- *
- *  actions: each { label, icon?, service, kind? }
- *    service = a `script.*` (or `button.*`) entity_id; called with data.mac from
- *    mac_entity. kind: "notify" also attaches title/body from the notify inputs
- *    (notify_title_entity / notify_body_entity, default input_text.gtx2_notify_*).
+ *  actions: each { label, icon?, service, kind?, data? }
+ *    service = a `gtx2.*` service (or a `button.*` entity). For `gtx2.*` the card
+ *    adds `watch:` automatically. kind: "notify" also attaches title/body from the
+ *    notify text entities (notify_title_entity / notify_body_entity, default
+ *    text.gtx2_notify_title / text.gtx2_notify_body).
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 const PALETTE = {
@@ -63,13 +58,13 @@ class Gtx2WatchCard extends HTMLElement {
   setConfig(config) {
     this._config = {
       name: "GTX2",
-      mac_entity: null,          // input_text holding this watch's MAC (resolved at click)
+      watch: "daily",            // slug the integration routes on (daily|spare|watch3)
       entities: {},              // explicit entity_id map
-      actions: [],               // [{label, icon, service, kind}]
+      actions: [],               // [{label, icon, service, kind, data}]
       note: null,                // if set → render note face instead of rings
       goals: { steps: 8000, calories: 600, distance: 6 },
-      notify_title_entity: "input_text.gtx2_notify_title",
-      notify_body_entity: "input_text.gtx2_notify_body",
+      notify_title_entity: "text.gtx2_notify_title",
+      notify_body_entity: "text.gtx2_notify_body",
       ...config,
     };
     this._built = false;
@@ -81,7 +76,7 @@ class Gtx2WatchCard extends HTMLElement {
   static getStubConfig() {
     return {
       name: "Spare GTX2",
-      mac_entity: "input_text.gtx2_spare_mac",
+      watch: "spare",
       entities: {
         connected: "binary_sensor.gtx2_spare_connected",
         present: "binary_sensor.gtx2_spare_present",
@@ -92,11 +87,11 @@ class Gtx2WatchCard extends HTMLElement {
         distance: "sensor.gtx2_spare_distance",
         room: "sensor.gtx2_spare_room",
         rssi: "sensor.gtx2_spare_link_rssi",
-        firmware: "sensor.gtx2_spare_firmware",
+        active_face: "sensor.gtx2_spare_active_face",
       },
       actions: [
-        { label: "Find", service: "script.gtx2_find" },
-        { label: "Sync", service: "script.gtx2_read_health" },
+        { label: "Find", service: "gtx2.buzz" },
+        { label: "Sync", service: "gtx2.read_health" },
       ],
     };
   }
@@ -109,19 +104,27 @@ class Gtx2WatchCard extends HTMLElement {
   _has(id) { return !!(id && this._hass && this._hass.states[id]); }
   _live(id) { const v = this._s(id); return v != null && !["unknown", "unavailable", "none", ""].includes(v); }
 
-  /* ---- SAFE actions only; resolve mac at click ---- */
+  /* ---- SAFE actions only; the integration owns MAC/routing — card injects the watch slug ---- */
   _invoke(action) {
     if (!this._hass || !action || !action.service) return;
     const [domain, service] = action.service.split(".");
-    const data = {};
-    const macEnt = this._config.mac_entity;
-    if (macEnt && this._live(macEnt)) data.mac = this._s(macEnt);   // resolved value, never in YAML
+    const data = { ...(action.data || {}) };
+    if (domain === "gtx2") data.watch = this._config.watch;        // integration owns MAC lookup
     if (action.kind === "notify") {
       if (this._live(this._config.notify_title_entity)) data.title = this._s(this._config.notify_title_entity);
       if (this._live(this._config.notify_body_entity)) data.body = this._s(this._config.notify_body_entity);
     }
     if (domain === "button") this._hass.callService("button", "press", { entity_id: action.service });
-    else this._hass.callService(domain, service, data);           // script.<name> called as a service
+    else this._hass.callService(domain, service, data);
+  }
+  /* is an action callable right now? gtx2.* → the service must be registered (it is NOT an entity,
+     so _has() would always disable it); button.* → the entity must exist; else → service registered. */
+  _avail(a) {
+    if (!a || !a.service || !this._hass) return false;
+    const [domain, service] = a.service.split(".");
+    if (domain === "gtx2") return !!(this._hass.services.gtx2 && this._hass.services.gtx2[service]);
+    if (domain === "button") return this._has(a.service);
+    return !!(this._hass.services[domain] && this._hass.services[domain][service]);
   }
   _moreInfo(entityId) {
     const ev = new Event("hass-more-info", { bubbles: true, composed: true });
@@ -198,7 +201,7 @@ class Gtx2WatchCard extends HTMLElement {
       ${this._config.note ? `<div class="foot-note">${this._esc(this._config.note)}</div>` : (pending ? `<div class="foot-note">Rings light up once the dedicated <code>gtx2-spare</code> node is placed.</div>` : "")}
       <div class="ctl">
         ${(this._config.actions || []).map((a, i) =>
-          `<button class="b${i === 0 ? " prim" : ""}" data-i="${i}" ${this._has(a.service) ? "" : "disabled"} title="${this._esc(a.label)}">${a.icon ? `<span class="ico">${this._esc(a.icon)}</span>` : ""}${this._esc(a.label)}</button>`
+          `<button class="b${i === 0 ? " prim" : ""}" data-i="${i}" ${this._avail(a) ? "" : "disabled"} title="${this._esc(a.label)}">${a.icon ? `<span class="ico">${this._esc(a.icon)}</span>` : ""}${this._esc(a.label)}</button>`
         ).join("")}
       </div>`;
 
@@ -322,4 +325,4 @@ window.customCards.push({
   description: "Live round-watch render + per-watch SAFE controls for the Starmax GTX2.",
   preview: true,
 });
-console.info("%c GTX2-WATCH-CARD %c two-watch ", "background:#7aa2f7;color:#0e1217;font-weight:700", "color:#7aa2f7");
+console.info("%c GTX2-WATCH-CARD %c three-watch gtx2.* ", "background:#7aa2f7;color:#0e1217;font-weight:700", "color:#7aa2f7");
