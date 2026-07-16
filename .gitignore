@@ -35,3 +35,6 @@ __pycache__/
 
 # Standalone Python client venv (bleak)
 /starmax-client/venv/
+
+# MoYoung-v2 client venv (bleak)
+/moyoung-client/venv/
