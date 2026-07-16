@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "GTX2 Watch",
+        "description": "Add the GTX2 watch integration. Provides the gtx2.push_face service (chunked grid-watts gauge push). No configuration needed."
+      }
+    },
+    "abort": {
+      "already_configured": "GTX2 is already set up."
+    }
+  }
+}
