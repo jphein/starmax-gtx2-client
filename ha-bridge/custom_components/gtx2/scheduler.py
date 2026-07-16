@@ -37,7 +37,6 @@ class Gtx2Scheduler:
         self.grid_source = grid_source
         self.grid_target = grid_target
         self.grid_max_w = grid_max_w
-        self.www_url_base = www_url_base
         self._unsubs: list = []
 
     def _is_on(self, eid: str) -> bool:
