@@ -502,11 +502,13 @@ def build_grid_static_blob(watts: float, *, max_w: int = DEFAULT_MAX_W,
 # on the narrow date-widget viewport — dropped for a big readable integer HERO (0-12, 2-digit cell).
 # `second` is now unused. Floors at 1 kW because the RTC `day` field can't be 0. Match-cap = static face.
 _GKL_HDR = (150, 160, 175)                              # dim "GRID" header text
-_GKL_CLK_Y, _GKL_CLK_H, _GKL_CLK_DW = 118, 108, 96      # clock digit cell (hour/min): top-y, height, per-pair width
-_GKL_HR_X, _GKL_MIN_X = 120, 250                        # left x of the hour / minute digit pair
+_GKL_CLK_Y, _GKL_CLK_H, _GKL_CLK_DW = 118, 108, 136     # clock digit cell (hour/min): top-y, height, per-pair width.
+#   DW widened 96->136: a 2-digit pair renders at glyph_w=int(h*0.6)=64 => 128 px, which CLIPPED the old
+#   96 px cell bbox (JP on-glass). 136 fits 128 + padding.
+_GKL_HR_X, _GKL_MIN_X = 81, 249                         # left x of hour / min pair — repositioned for DW=136 around the centre colon
 _GKL_KW_Y, _GKL_KW_H, _GKL_KW_CELL_W = 296, 88, 104     # kW HERO row: top-y, height (big), 2-digit cell width
-_GKL_INT_X = 196                                        # centre x of the integer-kW digit cell
-_GKL_UNIT_X = 272                                       # centre x of the baked "kW" unit (adjacent to the cell)
+_GKL_INT_X = 185                                        # centre x of the integer-kW digit cell (shifted left for unit clearance)
+_GKL_UNIT_X = 290                                       # centre x of the baked "kW" unit — spaced clear of a 2-digit number (was 272, too close)
 
 
 def render_grid_live() -> Image.Image:
