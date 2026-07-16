@@ -21,7 +21,7 @@ from homeassistant.util import dt as dt_util
 from . import logic, router
 from .const import (BLOBD_BASE_DEFAULT, DEFAULT_DIAL_ID, DEFAULT_MAX_W, DEFAULT_WATCHES, DOMAIN,
                     MQTT_AVAILABILITY_TOPIC, MQTT_CMD_TOPIC, MQTT_REGISTRY_TOPIC, MQTT_RESULT_TOPIC,
-                    NODE_ROOMS, PUSH_TEXT_DIAL_ID, WEATHER_ENTITY)
+                    NODE_ROOMS, PUSH_TEXT_DIAL_ID, WEATHER_ENTITY, WWW_URL_BASE_DEFAULT)
 from .coordinator import Gtx2Hub
 
 _LOGGER = logging.getLogger(__name__)
@@ -196,12 +196,12 @@ def _register_services(hass: HomeAssistant, entry: ConfigEntry, hub: Gtx2Hub) ->
 
     async def push_face(call: ServiceCall) -> None:
         w = call.data["watch"]
-        from . import facepush  # Task 7 seam — lazy so __init__ imports cleanly before it lands
+        from . import facepush  # Task 7 seam
         await facepush.push_face(
             hass, hub, w, int(call.data["watts"]),
             int(call.data.get("dial_id", DEFAULT_DIAL_ID)),
             int(call.data.get("max_w", DEFAULT_MAX_W)),
-            _gw(entry, "blobd_base", BLOBD_BASE_DEFAULT))
+            _gw(entry, "www_url_base", WWW_URL_BASE_DEFAULT))
 
     # ---- register ----
     # Node-only / simple-routed actions share one handler factory (holder-first, fallback via table).

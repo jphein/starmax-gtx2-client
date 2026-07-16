@@ -15,19 +15,10 @@ WATCHES = ("daily", "spare", "watch3")
 DEFAULT_DIAL_ID = 25041
 DEFAULT_MAX_W = 12000
 
-# Raw bytes per chunk before base64. ~6 KB → ~8 KB base64, safely under the 32 KB ESPHome
-# single-API-message cap (the reason we chunk rather than push the ~35 KB face in one arg).
+# Raw bytes per chunk before base64. Reserved for the D-plane chunked-install lane (logic.chunk_blob);
+# the proven /local/ face-push path (Task 7) does NOT chunk. ~6 KB -> ~8 KB base64, under the 32 KB
+# ESPHome single-API-message cap.
 RAW_CHUNK_BYTES = 6144
-
-# The per-watch holder sensor exposed by the gtx2_gridwatts_face package (mirrors the cmd_route
-# engine). Its state is the holding node prefix (e.g. "gtx2_office") or "none".
-HOLDER_SENSOR = "sensor.gtx2_{watch}_holder"
-
-# Node ESPHome service that reassembles + streams the chunked face: esphome.<holder>_<watch>_push_dial_chunk
-CHUNK_SERVICE_DOMAIN = "esphome"
-CHUNK_SERVICE_FMT = "{holder}_{watch}_push_dial_chunk"
-
-_UNSET = ("none", "unknown", "unavailable", "", None)
 
 # ---------------------------------------------------------------------------
 # Full-migration tables (Task 2). The pure-logic module (logic.py) reads these;
@@ -82,9 +73,15 @@ NODE_SUFFIX = {
 # Weather source (°F; converted to °C on the wire). Hardcoded per gtx2_periodic_sync.yaml.
 WEATHER_ENTITY = "weather.home"
 
-# Face-push seam (Task 7): luna's locked blobd host. Configurable via options (Task 10).
-BLOBD_BASE_DEFAULT = "http://10.0.6.129:8088"
+# Face-push seam (Task 7, REVISED): the gauge is rendered in-component (render.py), staged to
+# HA /config/www and fetched by the holding node over TLS from /local/. www_url_base is the VLAN8
+# leg the room nodes reach. Configurable via options (Task 10).
+WWW_URL_BASE_DEFAULT = "https://10.0.8.111:8123"
 GRIDWATTS_SOURCE_DEFAULT = "sensor.total_grid_power"
+
+# blobd render-on-fetch host — used ONLY by the GATED push_text rendered-text face (#27), a separate
+# (still-unsolved) feature. NOT the push_face gauge path, which uses www_url_base above.
+BLOBD_BASE_DEFAULT = "http://10.0.6.129:8088"
 
 # push_text rides the blobd render-on-fetch face at this dial id (gtx2_command_routing.yaml).
 PUSH_TEXT_DIAL_ID = 25040

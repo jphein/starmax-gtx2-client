@@ -7,8 +7,18 @@ package __init__.
 """
 import base64
 
+import pytest
+
 from custom_components.gtx2 import logic
+from custom_components.gtx2 import render as gtx2_render
 from custom_components.gtx2.const import COND_MAP, NODE_ROOMS
+
+try:
+    from gtx2_bridge import faces as _faces
+except Exception:  # noqa: BLE001 — canonical renderer optional in the pure-pytest env
+    _faces = None
+
+_STATIC_WATTS = [0, 14, 900, 1158, 11999, 12800]
 
 
 def _is_on(on_set):
@@ -101,3 +111,19 @@ def test_fallback_payloads_match_bridge_contract():
         {"command": "weather", "mac": "AA:BB",
          "params": {"city": "Home", "temp": 24, "hi": 34, "lo": 23, "condition": 6}}
     assert logic.fallback_payload("stop_buzz", "AA:BB", {}) is None    # node-only
+
+
+# --- Task 7: vendored static renderer -------------------------------------------------------
+@pytest.mark.skipif(_faces is None or not hasattr(_faces, "build_grid_static_blob"),
+                    reason="canonical faces.build_grid_static_blob not present in this tree yet")
+@pytest.mark.parametrize("w", _STATIC_WATTS)
+def test_static_render_byte_parity(w):
+    # Vendored render.py must be byte-identical to luna's canonical renderer (activates on merge).
+    assert gtx2_render.build_grid_static_blob(w) == _faces.build_grid_static_blob(w)
+
+
+@pytest.mark.parametrize("w", _STATIC_WATTS)
+def test_static_render_under_8kb(w):
+    # The vendored renderer stands alone (pillow+lz4); every value stays under the node-safe ceiling.
+    blob = gtx2_render.build_grid_static_blob(w)
+    assert len(blob) <= 8192, f"{w} W -> {len(blob)} B exceeds the 8 KB /local/ ceiling"

@@ -68,6 +68,12 @@ def fallback_payload(action: str, mac: str, data: dict) -> Optional[dict]:
 
 
 def chunk_blob(blob: bytes, *, raw_chunk: int = RAW_CHUNK_BYTES) -> List[dict]:
+    """Slice a blob into ordered push_dial_chunk payloads.
+
+    RESERVED utility for the D-plane chunked-install lane (Track B) — the PROVEN face-push path
+    (facepush.py) stages a <8 KB face to /local/ and does NOT chunk. Kept (with its tests) because
+    the chunked dial-list install may be revisited; do not delete.
+    """
     total = len(blob)
     return [{"seq": seq, "total_len": total,
              "b64": base64.b64encode(blob[off:off + raw_chunk]).decode("ascii")}
