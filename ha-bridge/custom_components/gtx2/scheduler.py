@@ -30,7 +30,7 @@ _UNAVAIL = ("unknown", "unavailable", "none", "")
 
 class Gtx2Scheduler:
     def __init__(self, hass: HomeAssistant, hub, *, weather_entity: str, grid_source: str,
-                 grid_target: str, grid_max_w: int, www_url_base: str) -> None:
+                 grid_target: str, grid_max_w: int) -> None:
         self.hass = hass
         self.hub = hub
         self.weather_entity = weather_entity
@@ -101,7 +101,7 @@ class Gtx2Scheduler:
         if not should:
             return
         await facepush.push_face(self.hass, self.hub, tgt, watts, DEFAULT_DIAL_ID,
-                                 self.grid_max_w, self.www_url_base)
+                                 self.grid_max_w)
         self.hub.grid_last_w = watts
         self.hub.grid_last_push_ts = now_ts
 

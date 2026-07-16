@@ -95,8 +95,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass, hub, weather_entity=WEATHER_ENTITY,
         grid_source=_gw(entry, "source_entity", GRIDWATTS_SOURCE_DEFAULT),
         grid_target=grid_target,
-        grid_max_w=int(_gw(entry, "max_w", DEFAULT_MAX_W)),
-        www_url_base=_gw(entry, "www_url_base", WWW_URL_BASE_DEFAULT))
+        grid_max_w=int(_gw(entry, "max_w", DEFAULT_MAX_W)))
     await hub._scheduler.async_start()
 
     hub._media = MediaController(hass, hub, entry)
@@ -251,12 +250,11 @@ def _register_services(hass: HomeAssistant, entry: ConfigEntry, hub: Gtx2Hub) ->
 
     async def push_face(call: ServiceCall) -> None:
         w = call.data["watch"]
-        from . import facepush  # Task 7 seam
+        from . import facepush  # chunked gauge delivery (slice 2)
         await facepush.push_face(
             hass, hub, w, int(call.data["watts"]),
             int(call.data.get("dial_id", DEFAULT_DIAL_ID)),
-            int(call.data.get("max_w", DEFAULT_MAX_W)),
-            _gw(entry, "www_url_base", WWW_URL_BASE_DEFAULT))
+            int(call.data.get("max_w", DEFAULT_MAX_W)))
 
     # ---- register ----
     # Node-only / simple-routed actions share one handler factory (holder-first, fallback via table).
