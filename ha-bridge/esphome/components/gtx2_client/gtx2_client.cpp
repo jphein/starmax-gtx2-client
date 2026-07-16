@@ -3,6 +3,8 @@
 
 #include <string>
 
+#include <esp_gap_ble_api.h>   // [#24 link-tolerance] esp_ble_gap_update_conn_params (anti-0x08)
+
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"       // millis() (D-plane stall watchdog)
 #include "esphome/core/helpers.h"   // format_hex_pretty (0x16 dial-list diag log)
@@ -10,6 +12,12 @@
 
 namespace esphome {
 namespace gtx2_client {
+
+// [#24 quiesce-siblings] The ≤3 GTX2Client instances share ONE C3 radio. While one is doing a dial-
+// push, the others' polls contend for connection events → dropped chunks / a starved link. This
+// class-static names the instance currently pushing (nullptr = radio free); siblings yield their poll.
+// Assumes one radio per node (true today: max_connections:3 on one C3). Multi-adapter → key by adapter.
+GTX2Client *GTX2Client::radio_push_owner_ = nullptr;
 
 static const char *const TAG = "gtx2_client";
 
@@ -64,6 +72,8 @@ void GTX2Client::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
         this->dp_state_ = DpState::IDLE;
         gtx2_proto::Bytes().swap(this->dp_blob_);
       }
+      if (GTX2Client::radio_push_owner_ == this)   // [#24] release the shared radio if WE held it
+        GTX2Client::radio_push_owner_ = nullptr;
 #ifdef USE_BINARY_SENSOR
       if (this->connected_bs_ != nullptr)
         this->connected_bs_->publish_state(false);
@@ -115,6 +125,23 @@ void GTX2Client::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
       if (this->connected_bs_ != nullptr)
         this->connected_bs_->publish_state(true);
 #endif
+      // [#24 link-tolerance] Request a longer supervision timeout + slave latency so a starved/coex-
+      // contended connection event doesn't trip the 0x08 supervision-timeout drop — a link drop sweeps
+      // the STAGED (not-yet-committed) dial off the watch entirely. Default supervision (~2s) is what
+      // the 0x08 trips on one C3 juggling 3 links + WiFi coex; 6s tolerates the coex gaps. Fire-and-
+      // forget (the watch may renegotiate); constraint timeout > (1+latency)*max_int*2 holds (6000>500).
+      {
+        esp_ble_conn_update_params_t cp{};
+        const uint8_t *bda = this->parent()->get_remote_bda();
+        for (int i = 0; i < 6; i++) cp.bda[i] = bda[i];
+        cp.min_int = 24;   // 30 ms (1.25 ms units)
+        cp.max_int = 40;   // 50 ms
+        cp.latency = 4;    // may skip up to 4 events (power + missed-event tolerance)
+        cp.timeout = 600;  // 6000 ms supervision (10 ms units)
+        esp_err_t rc = esp_ble_gap_update_conn_params(&cp);
+        if (rc != ESP_OK)
+          ESP_LOGW(TAG, "[%s] conn-param update request rc=%d", this->node_(), (int) rc);
+      }
       // [find-fix #17] PACE the connect-write burst. The watch ignores app commands (0x18 find
       // included) until the 0x04 feature-bitmap "enable" runs (docs/notifications.md §2). All these
       // sends are per-INSTANCE (this->send_frame_ / this->next_seq_), NO shared/static guard — but
@@ -303,6 +330,8 @@ void GTX2Client::handle_frame_(const gtx2_proto::Frame &f) {
 void GTX2Client::poll_tick_() {
   if (!this->connected_)
     return;
+  if (GTX2Client::radio_push_owner_ != nullptr && GTX2Client::radio_push_owner_ != this)
+    return;   // [#24 quiesce] a sibling instance is pushing on the shared radio — yield this poll
   if (this->dp_state_ != DpState::IDLE)   // don't inject a C1 poll write into a dial-push stream
     return;
   uint8_t cat = POLL_CATS[this->poll_index_ % POLL_CATS_N];
@@ -539,6 +568,7 @@ void GTX2Client::dp_begin_(uint32_t dial_id) {
   this->dp_resends_ = 0;
   this->dp_congested_ = false;
   this->dp_last_progress_ms_ = millis();
+  GTX2Client::radio_push_owner_ = this;   // [#24 quiesce] claim the shared radio for this push
   this->dp_state_ = DpState::SEND_D3;
   ESP_LOGI(TAG, "[%s] dial-push start: dial=%u %u bytes crc16=0x%04x (closed-loop, window=%u)",
            this->node_(), dial_id, (unsigned) this->dp_blob_.size(), this->dp_crc_,
@@ -612,6 +642,8 @@ void GTX2Client::dp_abort_(const char *why) {
            this->dp_dial_id_, (unsigned) this->dp_offset_, (unsigned) this->dp_blob_.size());
   this->dp_state_ = DpState::IDLE;
   gtx2_proto::Bytes().swap(this->dp_blob_);  // free the buffer
+  if (GTX2Client::radio_push_owner_ == this)   // [#24] release the shared radio
+    GTX2Client::radio_push_owner_ = nullptr;
 }
 
 void GTX2Client::dp_advance_() {
@@ -694,6 +726,8 @@ void GTX2Client::dp_advance_() {
                this->node_(), this->dp_dial_id_, (unsigned) this->dp_blob_.size(), this->dp_crc_);
       this->dp_state_ = DpState::IDLE;
       gtx2_proto::Bytes().swap(this->dp_blob_);
+      if (GTX2Client::radio_push_owner_ == this)   // [#24] release the shared radio
+        GTX2Client::radio_push_owner_ = nullptr;
       this->set_timeout("gtx2_dp_confirm", 800, [this]() {
         if (this->connected_) this->request_state();
       });

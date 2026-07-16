@@ -195,6 +195,9 @@ class GTX2Client : public Component,
   size_t dp_last_good_off_{0};  // last CRC-verified cumulative offset (retransmit anchor)
   uint8_t dp_resends_{0};       // consecutive retransmits of the current window
   uint32_t dp_wait_since_ms_{0};// millis() the current WAIT_* began (ack timeout)
+  // [#24 quiesce-siblings] the instance currently doing a dial-push on the shared C3 radio (nullptr =
+  // free). Siblings yield their poll while a push is in flight, so it doesn't contend for the radio.
+  static GTX2Client *radio_push_owner_;
   gtx2_proto::Reassembler reasm_{gtx2_proto::DIR_W2A};
   gtx2_proto::NotifyDedup dedup_;
 #ifdef USE_TIME
