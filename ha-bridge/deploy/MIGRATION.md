@@ -224,6 +224,10 @@ Run each and eyeball the watch + dashboard:
    NOT a regression. Sanity: the number should look like a plausible °C, not a °F value.
 3. **presence walk** — carry a watch room→room; `sensor.gtx2_<watch>_room` follows; labeled lights union.
 4. **gridwatts one-shot** — toggle `switch.gtx2_gridwatts_face` on → gauge face pushes to the target.
+   **If the face doesn't appear, suspect the watch's custom-face cap, not the push path:** the
+   custom-face *category* holds ~5 slots, and when it's full new face pushes are **silently
+   discarded** (no error). Delete an installed custom face and retry (lucid's PR #54 dial-delete is
+   the durable fix). The `push_face` service/route can be working fine while the frame never lands.
 5. **notify** — set `text.gtx2_notify_title` / `_body`, fire `gtx2.push_notification {watch: daily}`.
 6. **screen-break** — toggle `switch.gtx2_daily_screen_break` on → break sequence; off → restore.
 
