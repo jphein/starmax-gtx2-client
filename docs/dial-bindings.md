@@ -72,6 +72,11 @@ arbitrary datetime. Therefore:
 **Proven on hardware (2026-07-16):** the shipping live-kW face feeds `hour/min = clock, day = integer
 kW, second = tenths kW` via `set_time_custom` and rendered `1126 W → "1.1 kW"` with **no image re-push**.
 
+**On-glass diagnostic confirmation (2026-07-16, JP's read of a labelled binding-map face):** every
+prediction held — `day` renders a **big, readable plain number** (the firmware HONORS a large *declared*
+widget height, not the tiny vendor h≈20); `date` **truncates** its compound value (showed `0731`);
+`week`/`month` render as **image arrays**. This locks Path A (§4).
+
 ---
 
 ## 4. Consequence for showing an external value (grid kW)
@@ -80,16 +85,21 @@ Two viable paths; the choice is a **size/readability** call (settled by the on-g
 
 - **Path A — live-on-`day` (no re-push).** JP's kW is integer 0–12, which *fits* `day` (int part) +
   `second` (tenths). Push it via `set_time_custom`; the value updates live with **no blob re-push**.
-  Viable **iff** the `day` widget renders large enough to read. This is the shipping approach.
+  **LOCKED (confirmed on-glass 2026-07-16):** the firmware honors a large declared `day` height, so
+  `day` renders big + readable — kW lives on `day` at full size, live, **no baking**. Shipping approach.
 - **Path B — bake per value (re-push).** Bake a big/prominent kW number into the background art and
   re-push the whole blob on each change (reliable since the radio-contention fix, see
   [[dial-push-streams-not-installs]] / `gtx2-face-value-display`). Needed if `day` is too small, or for
   values that don't fit a calendar field (raw watts, >12, more precision).
 
-**Geometry note** (vendor faces — which slots render big): `hour`/`min` are the big text slots
-(h≈108–136); `day` is a small complication (h≈20) but renders at the declared size; `date` clips
-regardless of size; `week`/`month` are image arrays. So a *big* readable kW is either Path B (bake) or
-takes over the `hour`/`min` clock slots.
+**Geometry note — the widget height is OURS to set (confirmed on-glass 2026-07-16).** The firmware
+honors the *declared* `w`/`h` for plain-number text bindings: `day` declared large renders big + readable
+(vendors merely *chose* a tiny h≈20 for it — that is not a firmware limit). The one exception is `date`,
+which truncates its compound value regardless of declared size (on-glass: `0731`); `week`/`month` are
+image arrays. ⇒ a *big* readable number can live on ANY plain-number binding (`day`/`second`/`hour`/`min`)
+just by declaring a large height — it is NOT restricted to the `hour`/`min` clock slots, and it does NOT
+require baking. Path B (bake) is only needed for values that don't fit a calendar range (raw watts, >12,
+more precision).
 
 ---
 
