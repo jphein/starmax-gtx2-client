@@ -10,6 +10,51 @@
       "already_configured": "GTX2 is already set up."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "GTX2 options",
+        "menu_options": {
+          "watches": "Watches (name / MAC)",
+          "nodes": "Holder-scan nodes",
+          "gridwatts": "Grid-watts face",
+          "media": "Media & find-phone"
+        }
+      },
+      "watches": {
+        "title": "Watches",
+        "description": "Name + MAC per watch. An empty MAC disables that watch (its entities are not created). MACs stay on the VM — never in YAML or the repo.",
+        "data": {
+          "daily_name": "Daily — name", "daily_mac": "Daily — MAC",
+          "spare_name": "Spare — name", "spare_mac": "Spare — MAC",
+          "watch3_name": "Watch3 — name", "watch3_mac": "Watch3 — MAC"
+        }
+      },
+      "nodes": {
+        "title": "Holder-scan nodes",
+        "description": "One 'prefix=Room' per line (last match wins), e.g. gtx2_office=Office / Laundry.",
+        "data": { "nodes": "Nodes" }
+      },
+      "gridwatts": {
+        "title": "Grid-watts face",
+        "data": {
+          "source_entity": "Grid power sensor",
+          "max_w": "Full-scale watts",
+          "target": "Target watch",
+          "www_url_base": "HA base URL the nodes fetch /local/ from"
+        }
+      },
+      "media": {
+        "title": "Media & find-phone",
+        "data": {
+          "media_player": "Media player",
+          "findphone_notify": "Find-phone notify service (e.g. notify.mobile_app_phone)",
+          "findphone_speaker": "Find-phone TTS speaker",
+          "tts_engine": "TTS engine"
+        }
+      }
+    }
+  },
   "services": {
     "buzz": {
       "name": "Buzz",

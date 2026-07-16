@@ -24,6 +24,7 @@ from .const import (BLOBD_BASE_DEFAULT, DEFAULT_DIAL_ID, DEFAULT_MAX_W, DEFAULT_
                     MQTT_REGISTRY_TOPIC, MQTT_RESULT_TOPIC, NODE_ROOMS, PUSH_TEXT_DIAL_ID,
                     WEATHER_ENTITY, WWW_URL_BASE_DEFAULT)
 from .coordinator import Gtx2Hub
+from .frontend import async_register_frontend
 from .media import MediaController
 from .scheduler import Gtx2Scheduler
 from .screen_break import ScreenBreakController
@@ -37,7 +38,10 @@ PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR, Platform.SWITCH, Platform.
 # --------------------------------------------------------------------------- entry -> config
 def _watches_from_entry(entry: ConfigEntry) -> dict[str, dict]:
     w = entry.options.get("watches") or entry.data.get("watches")
-    return {k: dict(v) for k, v in w.items()} if w else {k: dict(v) for k, v in DEFAULT_WATCHES.items()}
+    if not w:
+        return {k: dict(v) for k, v in DEFAULT_WATCHES.items()}   # bootstrap: all three
+    # options configured: a watch with an empty MAC is disabled -> no entities (watch3 auto-hides)
+    return {k: dict(v) for k, v in w.items() if (v.get("mac") or "").strip()}
 
 
 def _nodes_from_entry(entry: ConfigEntry) -> dict[str, str]:
@@ -100,7 +104,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hub.screen_break = ScreenBreakController(
         hass, hub, www_url_base=_gw(entry, "www_url_base", WWW_URL_BASE_DEFAULT))
     _register_media_services(hass, hub)
+
+    await async_register_frontend(hass)
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
+
+
+async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reload the entry when options change (re-reads watches/nodes/gridwatts/media)."""
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 def _register_media_services(hass: HomeAssistant, hub: Gtx2Hub) -> None:
