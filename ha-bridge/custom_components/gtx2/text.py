@@ -1,7 +1,8 @@
 """Text platform — notify composer (title/body) + the staged push-text calibration (max 32).
 
-Replaces input_text.gtx2_notify_title/_body/_push_text. All persist via RestoreEntity (user-set
-values). push_text default is the PII-safe synthetic "Anytown" (never seed a real place/name).
+Replaces the retired notify-title, notify-body and push-text input_text helpers. All persist via
+RestoreEntity (user-set values). push_text default is the PII-safe synthetic "Anytown" (never seed a
+real place/name).
 """
 from __future__ import annotations
 
