@@ -450,7 +450,8 @@ async def route(hass: HomeAssistant, hub, watch: str, action: str, node_data: di
   - `push_notification(title,body,footer)` → **host-bridge only** (render on katana): publish `logic.fallback_payload("push_notification", mac, data)` (footer default = now HH:MM).
   - `push_face(watts, dial_id=25041, max_w=12000)` → Task 7 seam.
 - MQTT status subscriptions (port of `gtx2_notify.yaml`): `gtx2/bridge/availability` (online/offline → bridge_online), `gtx2/registry` (json `count` → detected_watches), `gtx2/result` (json → `f"{command}: ok"` / `f"{command}: ERR {error}"` → last_result).
-- `manifest.json`: `"dependencies": ["esphome", "mqtt"]`, DELETE `"requirements"` (no pillow/lz4 — render is luna's lane), bump `"version": "0.2.0"`.
+- `manifest.json`: `"dependencies": ["esphome", "mqtt"]`, `"requirements": ["pillow>=10", "lz4>=4"]`
+  (REVISED per rune:1 — the render is vendored in-component, see Task 7), bump `"version": "0.2.0"`.
 - `services.yaml`/`strings.json`: entry per service, `watch` selector `[daily, spare, watch3]`; keep [INFERRED] wording on set_alarm/switch_dial.
 
 - [ ] **Step 1:** Implement router.py; extend `test_gtx2cc_logic.py` with a NODE_SUFFIX parity test (`sync_time→set_time` etc. — table copied above) → run → green.
@@ -459,73 +460,74 @@ async def route(hass: HomeAssistant, hub, watch: str, action: str, node_data: di
 
 ---
 
-### Task 7: face-push seam (option A) — replace gridface's render import
+### Task 7: face-push — vendored render + /local/ stage + node url-push (REVISED per rune:1, 2026-07-15 evening)
+
+**Superseded:** the blobd-fetch + chunked-stream design. The chunked D-plane install is the unsolved
+barrier (project memory: don't chase). PROVEN path = node's url-based `push_face` fetching a
+**<8 KB** face from HA `/local/` (bigger faces OOM the C3 on the TLS fetch).
 
 **Files:**
-- Create: `ha-bridge/custom_components/gtx2/facepush.py`
-- Delete: `ha-bridge/custom_components/gtx2/gridface.py` (its chunk/roam logic moves here; chunking itself already lives in `logic.chunk_blob`)
+- Create: `ha-bridge/custom_components/gtx2/render.py` — VENDOR of luna's static renderer.
+  Canonical source (READ-ONLY, do not edit): `ha-bridge/gtx2_bridge/faces.py` in the MAIN working
+  tree `/home/jp/Projects/smartwatch/ha-bridge/gtx2_bridge/faces.py` (her addition is uncommitted
+  there — vendor from that file's current content). Locked signature:
+  `build_grid_static_blob(watts: float, *, max_w: int = 12000, name: str = "GRIDWATTS",
+  preview_size: int = 48) -> bytes`. Vendor the STATIC subset only: `render_grid_static`,
+  `_hard_text`, `_fmt_watts`, the `_GRID_*` consts it uses, and the `image_to_blob` container-pack
+  path with its dialface/dialtranscode/dialfmt dependencies (trace the actual imports — the static
+  face needs NO clock/pointer/arc/array/widget branches). Self-contained: pillow + lz4 + stdlib only.
+- Create: `ha-bridge/custom_components/gtx2/facepush.py`:
 
 ```python
-"""Face-push seam (lane split): fetch the rendered gauge from luna's blobd, stream it chunked.
-OPTION A (default): GET {blobd_base}/gauge.bin?w=<signed_watts>&max=<max_w> -> chunked ESPHome push.
-If the lane answer flips to OPTION B (luna-owned service), replace fetch_gauge_blob + push_face
-with one hass.services.async_call to her service — everything else stays."""
+"""Face push: vendored render -> stage to /config/www -> node url-based push_face (PROVEN path)."""
 from __future__ import annotations
 
 import logging
+from functools import partial
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from . import logic
+from . import router
+from .render import build_grid_static_blob
 
 _LOGGER = logging.getLogger(__name__)
-
-
-async def fetch_gauge_blob(hass: HomeAssistant, base: str, watts: int, max_w: int) -> bytes | None:
-    session = async_get_clientsession(hass)
-    try:
-        resp = await session.get(f"{base}/gauge.bin", params={"w": int(watts), "max": int(max_w)},
-                                 timeout=15)
-        resp.raise_for_status()
-        return await resp.read()
-    except Exception as err:                                   # noqa: BLE001 — report, never raise
-        _LOGGER.warning("gauge render fetch failed: %s", err)
-        return None
+STAGE_PATH = "/config/www/gtx2_gridwatts.bin"
+LOCAL_URL_PATH = "/local/gtx2_gridwatts.bin"
 
 
 async def push_face(hass: HomeAssistant, hub, watch: str, watts: int, dial_id: int,
-                    max_w: int, blobd_base: str, max_restarts: int = 1) -> None:
-    """Roam-safe port of gridface.push_grid_face: pin holder at seq 0, re-check per chunk,
-    restart once from seq 0 on the new holder if the watch roams mid-push."""
-    blob = await fetch_gauge_blob(hass, blobd_base, watts, max_w)
-    if blob is None:
-        hub.set_last_result("push_face: render fetch failed")
+                    max_w: int, www_url_base: str) -> None:
+    blob = await hass.async_add_executor_job(
+        partial(build_grid_static_blob, float(watts), max_w=int(max_w)))
+    if len(blob) > 8192:
+        hub.set_last_result(f"push_face: blob {len(blob)}B exceeds the 8KB node-safe ceiling — not pushed")
         return
-    chunks = logic.chunk_blob(blob)
-    for attempt in range(max_restarts + 1):
-        pinned = hub.data[watch]["holder"]
-        if not pinned:
-            hub.set_last_result("push_face: no online holder")
-            return
-        roamed = False
-        for c in chunks:
-            if hub.data[watch]["holder"] != pinned:
-                _LOGGER.warning("push_face %s roamed mid-push (attempt %d)", watch, attempt + 1)
-                roamed = True
-                break
-            await hass.services.async_call(
-                "esphome", f"{pinned}_{watch}_push_dial_chunk",
-                {"dial_id": int(dial_id), **c}, blocking=True)
-        if not roamed:
-            hub.set_last_result(f"push_face: {len(blob)}B via {pinned}")
-            return
-    hub.set_last_result("push_face: gave up (roaming)")
+    def _stage() -> None:
+        with open(STAGE_PATH, "wb") as fh:
+            fh.write(blob)
+    await hass.async_add_executor_job(_stage)
+    ok = await router.route(hass, hub, watch, "push_face",
+                            {"dial_id": int(dial_id), "url": f"{www_url_base}{LOCAL_URL_PATH}"})
+    if ok:
+        hub.set_last_result(f"push_face: {len(blob)}B staged + pushed to {watch}")
 ```
 
-Config option `blobd_base` (default `http://10.0.6.129:8088` — luna's locked spec host).
+- Delete: `ha-bridge/custom_components/gtx2/gridface.py` (chunk glue superseded; `logic.chunk_blob`
+  + its tests STAY as a reserved utility for the D-plane lane — add a docstring note there).
+- Test: extend `test_gtx2cc_logic.py` with a byte-parity test
+  `render.build_grid_static_blob(w) == gtx2_bridge.faces.build_grid_static_blob(w)` over
+  `w ∈ {0, 14, 900, 1158, 11999, 12800}` — decorated
+  `@pytest.mark.skipif(not hasattr(faces, "build_grid_static_blob"), ...)` (activates once luna's
+  faces.py commit merges; no frozen-clock control needed — the static face bakes no datetime).
+  Plus a size test: every rendered blob `<= 8192` bytes (skipif guarded the same way — it needs the
+  canonical renderer's fonts to be meaningful, and the vendored copy renders standalone: assert on
+  the VENDORED output unconditionally).
+- Config option `www_url_base` (default `https://10.0.8.111:8123` — the VLAN8 leg the nodes reach)
+  replaces `blobd_base`; manifest gets `"requirements": ["pillow>=10", "lz4>=4"]` back (update the
+  Task 6 manifest step accordingly when you get there — deps stay `["esphome", "mqtt"]`).
 
-- [ ] **Step 1:** Implement, delete gridface.py, update `__init__.py` import; grep the repo for `gridface` stragglers.
-- [ ] **Step 2:** Suite green (the chunk tests moved to logic in Task 2 keep covering the slicing); commit `feat(gtx2-cc): face-push seam (blobd fetch + roam-safe chunked stream); drop render import`.
+- [ ] **Step 1:** Vendor render.py; write the parity/size tests; run → green (parity may skip).
+- [ ] **Step 2:** Implement facepush.py; delete gridface.py; grep for `gridface`/`blobd_base` stragglers.
+- [ ] **Step 3:** Suite green; commit `feat(gtx2-cc): vendored static render + /local/ stage + node url push (proven path)`.
 
 ---
 
