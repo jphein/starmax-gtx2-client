@@ -25,8 +25,10 @@ import zlib
 
 # LZ4 block compression seam: prefer python-lz4 (dev/katana — the byte-parity reference), fall back
 # to cramjam on HAOS (the HA container is Alpine/musl; lz4 4.4.5 ships NO musllinux cp314 wheel and
-# its sdist can't build there, while cramjam ships musllinux wheels). Verified 2026-07-15: both
-# produce byte-identical LZ4 block output for store_size=False and cross-decompress cleanly.
+# its sdist can't build there, while cramjam ships musllinux wheels). Equivalence (measured
+# 2026-07-15, tests/test_gtx2cc_render_seam.py): byte-identical on the large BG_0565 block; the tiny
+# 48x48 preview stream can differ by a few bytes (both valid LZ4 — different end-of-block match
+# choices) but DECODES to identical pixels. Cross-decompression verified both directions.
 try:
     import lz4.block as _lz4block
 
