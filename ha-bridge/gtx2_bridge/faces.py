@@ -671,8 +671,13 @@ def build_grid_live_compact_blob(*, digit_h: int = 52, name: str = "GRIDKW",
 _BM_WHITE, _BM_CYAN, _BM_AMBER, _BM_GREEN = "#FFFFFF", "#46C8EB", "#FFB43C", "#50D278"
 _BM_LABEL = (120, 132, 150)
 _BM_COLS = (112, 233, 354)
-_BM_ROWS = (142, 198, 254, 310, 366)
-_BM_CLK_Y = 84
+_BM_ROWS = (134, 190, 246, 302, 358)
+_BM_CLK_Y = 76
+# DECENT, CONSISTENT value size — EVERY field (clock + all bindings) renders at the SAME big-ish size,
+# so JP sees on-glass which FIELD VIEWPORTS CLIP a full-size number vs render it whole (JP's finding:
+# `date` is a small FIXED complication slot that truncates a prominent number — which is why kW can't
+# live there). Tiny values would fit any slot and hide the clipping; consistent big values expose it.
+_BM_VAL_H, _BM_VAL_W = 40, 112
 # grid cells (label, binding, font-name) in row-major order — the font NAME groups colour + digit size
 _BM_CELLS = (
     ("date", "date", "Am"), ("day", "day", "Am"), ("month", "month", "Am"),
@@ -685,7 +690,8 @@ _BM_FONT_COLOR = {"Clk": _BM_WHITE, "Cy": _BM_CYAN, "Am": _BM_AMBER, "Gr": _BM_G
 
 
 def _bm_cell_positions() -> List[Tuple[int, int]]:
-    """(cx, ry) centre of each grid cell, row-major over _BM_COLS x _BM_ROWS."""
+    """(cx, ry) centre of each grid cell, row-major over _BM_COLS x _BM_ROWS (bottom row = 2 cells so
+    the round bezel never clips a cell)."""
     return [(_BM_COLS[i % 3], _BM_ROWS[i // 3]) for i in range(len(_BM_CELLS))]
 
 
@@ -694,30 +700,32 @@ def render_binding_map() -> Image.Image:
     Values are LIVE widgets (see :func:`_binding_map_widgets`), driven at runtime by set_time_custom."""
     img = Image.new("RGB", (W, H), _GRID_BG)
     d = ImageDraw.Draw(img)
-    d.text((_G_CX, 26), "GTX2 BINDING MAP", font=_load_font(16, bold=True), fill=_BM_LABEL, anchor="mm")
-    d.text((_G_CX, 54), "clock hour:min:sec", font=_load_font(13, bold=True), fill=_BM_LABEL, anchor="mm")
-    d.text((191, _BM_CLK_Y), ":", font=_load_font(44, bold=True), fill=_BM_WHITE, anchor="mm")   # clock colons
-    d.text((275, _BM_CLK_Y), ":", font=_load_font(44, bold=True), fill=_BM_WHITE, anchor="mm")
-    lf = _load_font(14, bold=True)
+    d.text((_G_CX, 22), "GTX2 BINDING MAP", font=_load_font(15, bold=True), fill=_BM_LABEL, anchor="mm")
+    d.text((_G_CX, 46), "clock hour:min:sec", font=_load_font(12, bold=True), fill=_BM_LABEL, anchor="mm")
+    d.text((191, _BM_CLK_Y), ":", font=_load_font(40, bold=True), fill=_BM_WHITE, anchor="mm")   # clock colons
+    d.text((275, _BM_CLK_Y), ":", font=_load_font(40, bold=True), fill=_BM_WHITE, anchor="mm")
+    lf = _load_font(13, bold=True)
     for (label, _b, _f), (cx, ry) in zip(_BM_CELLS, _bm_cell_positions()):
-        d.text((cx, ry - 18), label, font=lf, fill=_BM_LABEL, anchor="mm")            # tiny binding tag
+        d.text((cx, ry - 27), label, font=lf, fill=_BM_LABEL, anchor="mm")            # tiny binding tag
     return img
 
 
 def _binding_map_widgets() -> List[dict]:
-    """17 live widgets: HH:MM:SS clock (font Clk, white) + the 14 labelled binding cells (colour-grouped
-    fonts Cy/Am/Gr). All explicit ``widget:"text"`` (week + steplist aren't text-default). Shared fonts
-    keep the glyph count to ~40 (4 folders x 10)."""
+    """17 live widgets, ALL at the same _BM_VAL_H (consistent-size clip test): HH:MM:SS clock (font Clk,
+    white) + the 14 labelled binding cells (colour-grouped fonts Cy/Am/Gr). All explicit
+    ``widget:"text"`` (week + steplist aren't text-default). Shared fonts → ~40 glyphs (4 folders)."""
     def _txt(binding, cx, y, w, h, font, color, nw):
         return {"widget": "text", "type": binding, "x": cx - w // 2, "y": y, "w": w, "h": h,
                 "color": color, "align": "center", "min_numwidth": nw, "font": font}
+    cy = _BM_CLK_Y - _BM_VAL_H // 2
     ws = [
-        _txt("hour", 150, _BM_CLK_Y - 28, 66, 56, "Clk", _BM_WHITE, 2),
-        _txt("min", 233, _BM_CLK_Y - 28, 66, 56, "Clk", _BM_WHITE, 2),
-        _txt("second", 316, _BM_CLK_Y - 28, 66, 56, "Clk", _BM_WHITE, 2),
+        _txt("hour", 150, cy, 64, _BM_VAL_H, "Clk", _BM_WHITE, 2),
+        _txt("min", 233, cy, 64, _BM_VAL_H, "Clk", _BM_WHITE, 2),
+        _txt("second", 316, cy, 64, _BM_VAL_H, "Clk", _BM_WHITE, 2),
     ]
     for (_label, binding, font), (cx, ry) in zip(_BM_CELLS, _bm_cell_positions()):
-        ws.append(_txt(binding, cx, ry - 2, 92, 32, font, _BM_FONT_COLOR[font], 1))
+        ws.append(_txt(binding, cx, ry - _BM_VAL_H // 2 + 6, _BM_VAL_W, _BM_VAL_H,
+                       font, _BM_FONT_COLOR[font], 1))
     return ws
 
 
