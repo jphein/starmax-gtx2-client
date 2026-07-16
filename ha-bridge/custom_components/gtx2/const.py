@@ -102,6 +102,12 @@ WEATHER_ENTITY = "weather.home"
 WWW_URL_BASE_DEFAULT = "https://10.0.8.111:8123"
 GRIDWATTS_SOURCE_DEFAULT = "sensor.total_grid_power"
 
+# Live-kW RTC feature (luna's yaml): when this gate is on, its automation is the SOLE RTC writer for
+# the gridkw target watch (real hour/min + day=round(kW)); the scheduler must NOT sync_time /
+# push_weather / gauge-push that watch, or it clobbers day=kW with the real date. Coordinate the
+# exact entity id with luna's yaml.
+GRIDKW_GATE_DEFAULT = "input_boolean.gtx2_gridkw_live"
+
 # blobd render-on-fetch host — used ONLY by the GATED push_text rendered-text face (#27), a separate
 # (still-unsolved) feature. NOT the push_face gauge path, which uses www_url_base above.
 BLOBD_BASE_DEFAULT = "http://10.0.6.129:8088"

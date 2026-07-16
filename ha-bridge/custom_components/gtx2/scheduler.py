@@ -30,13 +30,18 @@ _UNAVAIL = ("unknown", "unavailable", "none", "")
 
 class Gtx2Scheduler:
     def __init__(self, hass: HomeAssistant, hub, *, weather_entity: str, grid_source: str,
-                 grid_target: str, grid_max_w: int) -> None:
+                 grid_target: str, grid_max_w: int, gridkw_gate: str,
+                 gridkw_target: str | None) -> None:
         self.hass = hass
         self.hub = hub
         self.weather_entity = weather_entity
         self.grid_source = grid_source
         self.grid_target = grid_target
         self.grid_max_w = grid_max_w
+        # Live-kW RTC feature: while `gridkw_gate` is on, luna's automation owns the RTC of
+        # `gridkw_target`; the scheduler must leave that watch's clock/date/face alone.
+        self.gridkw_gate = gridkw_gate
+        self.gridkw_target = gridkw_target
         self._unsubs: list = []
 
     def _is_on(self, eid: str) -> bool:
@@ -58,7 +63,10 @@ class Gtx2Scheduler:
 
     # ---------------------------------------------------------------- /30 time + weather
     async def _sync_tick(self, _now) -> None:
+        gate_on = self._is_on(self.gridkw_gate)
         for w in self.hub.watches:
+            if logic.gridkw_owns_rtc(w, gate_on, self.gridkw_target):
+                continue  # live-kW owns this RTC — sync_time would overwrite day=kW with the real date
             await router.route(self.hass, self.hub, w, "sync_time", node_data={})
         # Weather refresh: gated on weatherface_live; yield to gridwatts (it owns the screen).
         if not self._is_on("switch.gtx2_weatherface_live"):
@@ -70,7 +78,7 @@ class Gtx2Scheduler:
             _LOGGER.debug("scheduler: weather push skipped (%s unavailable)", self.weather_entity)
             return
         for w in self.hub.watches:
-            if self.hub.data[w]["present"]:
+            if self.hub.data[w]["present"] and not logic.gridkw_owns_rtc(w, gate_on, self.gridkw_target):
                 await router.route(self.hass, self.hub, w, "push_weather",
                                    node_data=frame, fb_data=frame)
 
@@ -87,6 +95,8 @@ class Gtx2Scheduler:
     async def _grid_push(self) -> None:
         if not self._is_on("switch.gtx2_gridwatts_face"):
             return
+        if logic.gridkw_owns_rtc(self.grid_target, self._is_on(self.gridkw_gate), self.gridkw_target):
+            return  # live-kW owns the target watch — don't push the chunked gauge over its RTC face
         watts = self._grid_watts()
         if watts is None:
             return

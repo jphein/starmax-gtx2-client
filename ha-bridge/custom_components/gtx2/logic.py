@@ -119,6 +119,18 @@ def gridwatts_should_push(last_w: float, new_w: float, last_push_ts: float, now_
     return abs(new_w - last_w) >= GRIDWATTS_DEADBAND_W and elapsed >= GRIDWATTS_MIN_INTERVAL_S
 
 
+def gridkw_owns_rtc(watch: str, gridkw_enabled: bool, gridkw_target) -> bool:
+    """True when the live-kW writer owns `watch`'s RTC — the scheduler must then NOT sync_time or
+    push_weather to it, and must not push the chunked gauge over it.
+
+    The live-kW face encodes the value into the RTC (real hour/minute + day-of-month = round(kW),
+    second = tenths). A scheduler sync_time (real date) or push_weather would OVERWRITE day=kW with
+    the real day-of-month (JP saw "16" instead of the kW). While gridkw_live is enabled, its
+    automation is the SOLE RTC writer for the target watch — everyone else must leave it alone.
+    """
+    return bool(gridkw_enabled and gridkw_target is not None and watch == gridkw_target)
+
+
 # --- install-confirm gate (chunked-push verification contract, morpheus-transport) -----------
 # The node re-reads (0x16) after a push and emits sensor.gtx2_<node>_<watch>_last_install =
 # "<dial_id>:<status>:<crc16hex>", status = ok|fail. Retry ownership is OURS (the node verifies +

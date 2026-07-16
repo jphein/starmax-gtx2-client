@@ -327,3 +327,16 @@ def test_per_node_lock_serializes_same_node_but_not_across_nodes():
     assert ran == ["B", "C"]                     # different nodes both ran
     assert nlock("A") is nlock("A")              # stable per-node lock
     assert nlock("A") is not nlock("B")          # distinct across nodes
+
+
+# --- live-kW RTC ownership gate (scheduler must not clobber day=kW with the real date) --------
+def test_gridkw_owns_rtc():
+    from custom_components.gtx2 import logic
+    # enabled + matching target -> OWNED: scheduler skips sync_time / push_weather / gauge for it
+    assert logic.gridkw_owns_rtc("daily", True, "daily") is True
+    # feature OFF -> not owned (normal periodic sync resumes)
+    assert logic.gridkw_owns_rtc("daily", False, "daily") is False
+    # different watch -> not owned (only the target watch's RTC is protected)
+    assert logic.gridkw_owns_rtc("spare", True, "daily") is False
+    # no target configured -> not owned
+    assert logic.gridkw_owns_rtc("daily", True, None) is False

@@ -11,8 +11,8 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlow, OptionsFlow
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .const import (DEFAULT_MAX_W, DEFAULT_WATCHES, DOMAIN, GRIDWATTS_SOURCE_DEFAULT, NODE_ROOMS,
-                    WATCHES, WWW_URL_BASE_DEFAULT)
+from .const import (DEFAULT_MAX_W, DEFAULT_WATCHES, DOMAIN, GRIDKW_GATE_DEFAULT,
+                    GRIDWATTS_SOURCE_DEFAULT, NODE_ROOMS, WATCHES, WWW_URL_BASE_DEFAULT)
 
 
 class Gtx2ConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -88,6 +88,8 @@ class Gtx2OptionsFlow(OptionsFlow):
                 "max_w": int(user_input.get("max_w", DEFAULT_MAX_W)),
                 "target": user_input.get("target", "daily"),
                 "www_url_base": user_input.get("www_url_base", WWW_URL_BASE_DEFAULT),
+                "gridkw_gate": user_input.get("gridkw_gate", GRIDKW_GATE_DEFAULT),
+                "gridkw_target": user_input.get("gridkw_target", user_input.get("target", "daily")),
             }
             return self.async_create_entry(title="", data=self._opts)
         schema = vol.Schema({
@@ -98,6 +100,11 @@ class Gtx2OptionsFlow(OptionsFlow):
             vol.Optional("target", default=gw.get("target", "daily")):
                 selector.SelectSelector(selector.SelectSelectorConfig(options=list(WATCHES))),
             vol.Optional("www_url_base", default=gw.get("www_url_base", WWW_URL_BASE_DEFAULT)): str,
+            # Live-kW RTC feature: while `gridkw_gate` is on, the scheduler leaves `gridkw_target`'s
+            # clock/date/face to luna's automation (sole RTC writer). Defaults to the gauge target.
+            vol.Optional("gridkw_gate", default=gw.get("gridkw_gate", GRIDKW_GATE_DEFAULT)): str,
+            vol.Optional("gridkw_target", default=gw.get("gridkw_target", gw.get("target", "daily"))):
+                selector.SelectSelector(selector.SelectSelectorConfig(options=list(WATCHES))),
         })
         return self.async_show_form(step_id="gridwatts", data_schema=schema)
 

@@ -20,9 +20,9 @@ from homeassistant.util import dt as dt_util
 
 from . import logic, router
 from .const import (BLOBD_BASE_DEFAULT, DEFAULT_DIAL_ID, DEFAULT_MAX_W, DEFAULT_WATCHES, DOMAIN,
-                    GRIDWATTS_SOURCE_DEFAULT, MQTT_AVAILABILITY_TOPIC, MQTT_CMD_TOPIC,
-                    MQTT_REGISTRY_TOPIC, MQTT_RESULT_TOPIC, NODE_ROOMS, PUSH_TEXT_DIAL_ID,
-                    WEATHER_ENTITY, WWW_URL_BASE_DEFAULT)
+                    GRIDKW_GATE_DEFAULT, GRIDWATTS_SOURCE_DEFAULT, MQTT_AVAILABILITY_TOPIC,
+                    MQTT_CMD_TOPIC, MQTT_REGISTRY_TOPIC, MQTT_RESULT_TOPIC, NODE_ROOMS,
+                    PUSH_TEXT_DIAL_ID, WEATHER_ENTITY, WWW_URL_BASE_DEFAULT)
 from .coordinator import Gtx2Hub
 from .frontend import async_register_frontend
 from .media import MediaController
@@ -95,7 +95,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass, hub, weather_entity=WEATHER_ENTITY,
         grid_source=_gw(entry, "source_entity", GRIDWATTS_SOURCE_DEFAULT),
         grid_target=grid_target,
-        grid_max_w=int(_gw(entry, "max_w", DEFAULT_MAX_W)))
+        grid_max_w=int(_gw(entry, "max_w", DEFAULT_MAX_W)),
+        gridkw_gate=_gw(entry, "gridkw_gate", GRIDKW_GATE_DEFAULT),
+        gridkw_target=_gw(entry, "gridkw_target", grid_target))
     await hub._scheduler.async_start()
 
     hub._media = MediaController(hass, hub, entry)
