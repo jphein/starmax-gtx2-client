@@ -235,7 +235,7 @@ views:
       - type: entities
         show_header_toggle: false
         entities:
-          - { entity: automation.gtx2_presence_lights_union, name: Follow-me lights, icon: mdi:lightbulb-auto }
+          - { entity: automation.gtx2_presence_union_follow_me_room_lights_either_watch, name: Follow-me lights, icon: mdi:lightbulb-auto }
       - type: markdown
         content: >
           ## 🛡️ Safe surface only
