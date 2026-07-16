@@ -23,7 +23,21 @@ import os
 import struct
 import zlib
 
-import lz4.block
+# LZ4 block compression seam: prefer python-lz4 (dev/katana — the byte-parity reference), fall back
+# to cramjam on HAOS (the HA container is Alpine/musl; lz4 4.4.5 ships NO musllinux cp314 wheel and
+# its sdist can't build there, while cramjam ships musllinux wheels). Verified 2026-07-15: both
+# produce byte-identical LZ4 block output for store_size=False and cross-decompress cleanly.
+try:
+    import lz4.block as _lz4block
+
+    def _lz4_compress(raw: bytes) -> bytes:
+        return _lz4block.compress(raw, store_size=False)
+except ImportError:                                    # HAOS: manifest installs cramjam instead
+    import cramjam as _cramjam
+
+    def _lz4_compress(raw: bytes) -> bytes:
+        return bytes(_cramjam.lz4.compress_block(raw, store_size=False))
+
 from PIL import Image, ImageDraw, ImageFont
 
 # --------------------------------------------------------------------------- geometry / assets
@@ -191,7 +205,7 @@ def _encode_image(name: str, source_bytes: bytes) -> bytes:
         raw = im.convert("RGBA").tobytes()  # R,G,B,A row-major
     else:
         raw = _rgb565_le(im)
-    block = lz4.block.compress(raw, store_size=False)
+    block = _lz4_compress(raw)
     return bytes([atype]) + _pack_field(w, h) + block
 
 
