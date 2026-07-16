@@ -272,3 +272,24 @@ def test_grid_live_encode_maps_watts_to_set_time(watts, day):
     assert e["day"] == day
     assert e["second"] == 0                                   # tenths field freed → always 0
     assert (e["hour"], e["minute"]) == (21, 33)               # real clock preserved
+
+
+# ---------------------------------------------------------------- diagnostic binding-map face (#28)
+def test_binding_map_blob_exercises_every_binding():
+    """The diagnostic face (task #28) carries EVERY probed binding as a labelled live text widget, so
+    a HW push + distinct set_time values reveals which widget = which field. Shares colour-fonts (4
+    folders, not 17) + is a valid capped container."""
+    import json
+    blob = faces.build_binding_map_blob()
+    parsed = dialfmt.parse_blob(blob, verify_crc=True)
+    bound = {it["type"] for it in json.loads(parsed.get("dial.json"))["item"] if it["widget"] == "text"}
+    expected = {"hour", "min", "second", "date", "day", "month", "week", "hourhi", "hourlo",
+                "minhi", "minlo", "step", "heart", "distance", "calorie", "battery", "steplist"}
+    assert expected <= bound, f"missing bindings: {expected - bound}"     # all 17 exercised
+    fonts = {e["name"] for e in json.loads(parsed.get("file.json"))["item"]}
+    assert fonts == {"Clk", "Cy", "Am", "Gr"}, fonts                      # shared colour-fonts, not 17
+    for asset_name in parsed.asset_names:                                 # HW match cap on every asset
+        if asset_name.endswith((".bmp", ".png")):
+            a = parsed.get(asset_name); a = a.encode() if isinstance(a, str) else a
+            assert _max_lz4_match(a[4:]) <= faces.GRID_STATIC_MAX_MATCH, f"{asset_name}: match > cap"
+    assert len(blob) <= 45_000, f"{len(blob)} B is unexpectedly large for the debug face"

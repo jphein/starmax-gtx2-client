@@ -655,3 +655,78 @@ def build_grid_live_compact_blob(*, digit_h: int = 52, name: str = "GRIDKW",
                                     _grid_live_compact_widgets(digit_h),
                                     name=_safe_name(name), dial_type=1, preview_size=preview_size)
     return _cap_blob_assets(blob, max_match)
+
+
+# =============================================================================
+# DIAGNOSTIC binding-map face  (task #28 — map every display binding on HW)
+# =============================================================================
+# A ONE-shot debug face that exercises EVERY dialface DATA_BINDING at once, each with a tiny baked
+# LABEL, so JP reads on-glass which widget renders which field (definitive binding map). Values arrive
+# at runtime via set_time_custom (v1: hour/min/sec/date distinct-known; month/week/weekday real). Ships
+# to the SPARE. Legibility > beauty. Fonts are shared by COLOUR GROUP (white clock + cyan/amber/green
+# small) so 17 value-widgets need only 4 glyph folders (~40 glyphs), not 17. Hypothesis under test:
+# hourhi/lo + minhi/lo are clock-tied digit-renders (track the clock) while date/day/month/week are
+# independent channels — the colour grouping (cyan = should track clock; amber = should not) makes it
+# readable at a glance.
+_BM_WHITE, _BM_CYAN, _BM_AMBER, _BM_GREEN = "#FFFFFF", "#46C8EB", "#FFB43C", "#50D278"
+_BM_LABEL = (120, 132, 150)
+_BM_COLS = (112, 233, 354)
+_BM_ROWS = (142, 198, 254, 310, 366)
+_BM_CLK_Y = 84
+# grid cells (label, binding, font-name) in row-major order — the font NAME groups colour + digit size
+_BM_CELLS = (
+    ("date", "date", "Am"), ("day", "day", "Am"), ("month", "month", "Am"),
+    ("week", "week", "Am"), ("hourhi", "hourhi", "Cy"), ("hourlo", "hourlo", "Cy"),
+    ("minhi", "minhi", "Cy"), ("minlo", "minlo", "Cy"), ("step", "step", "Gr"),
+    ("heart", "heart", "Gr"), ("distance", "distance", "Gr"), ("calorie", "calorie", "Gr"),
+    ("battery", "battery", "Gr"), ("steplist", "steplist", "Gr"),
+)
+_BM_FONT_COLOR = {"Clk": _BM_WHITE, "Cy": _BM_CYAN, "Am": _BM_AMBER, "Gr": _BM_GREEN}
+
+
+def _bm_cell_positions() -> List[Tuple[int, int]]:
+    """(cx, ry) centre of each grid cell, row-major over _BM_COLS x _BM_ROWS."""
+    return [(_BM_COLS[i % 3], _BM_ROWS[i // 3]) for i in range(len(_BM_CELLS))]
+
+
+def render_binding_map() -> Image.Image:
+    """Background for the diagnostic binding-map face: title + baked binding LABELS + clock colons.
+    Values are LIVE widgets (see :func:`_binding_map_widgets`), driven at runtime by set_time_custom."""
+    img = Image.new("RGB", (W, H), _GRID_BG)
+    d = ImageDraw.Draw(img)
+    d.text((_G_CX, 26), "GTX2 BINDING MAP", font=_load_font(16, bold=True), fill=_BM_LABEL, anchor="mm")
+    d.text((_G_CX, 54), "clock hour:min:sec", font=_load_font(13, bold=True), fill=_BM_LABEL, anchor="mm")
+    d.text((191, _BM_CLK_Y), ":", font=_load_font(44, bold=True), fill=_BM_WHITE, anchor="mm")   # clock colons
+    d.text((275, _BM_CLK_Y), ":", font=_load_font(44, bold=True), fill=_BM_WHITE, anchor="mm")
+    lf = _load_font(14, bold=True)
+    for (label, _b, _f), (cx, ry) in zip(_BM_CELLS, _bm_cell_positions()):
+        d.text((cx, ry - 18), label, font=lf, fill=_BM_LABEL, anchor="mm")            # tiny binding tag
+    return img
+
+
+def _binding_map_widgets() -> List[dict]:
+    """17 live widgets: HH:MM:SS clock (font Clk, white) + the 14 labelled binding cells (colour-grouped
+    fonts Cy/Am/Gr). All explicit ``widget:"text"`` (week + steplist aren't text-default). Shared fonts
+    keep the glyph count to ~40 (4 folders x 10)."""
+    def _txt(binding, cx, y, w, h, font, color, nw):
+        return {"widget": "text", "type": binding, "x": cx - w // 2, "y": y, "w": w, "h": h,
+                "color": color, "align": "center", "min_numwidth": nw, "font": font}
+    ws = [
+        _txt("hour", 150, _BM_CLK_Y - 28, 66, 56, "Clk", _BM_WHITE, 2),
+        _txt("min", 233, _BM_CLK_Y - 28, 66, 56, "Clk", _BM_WHITE, 2),
+        _txt("second", 316, _BM_CLK_Y - 28, 66, 56, "Clk", _BM_WHITE, 2),
+    ]
+    for (_label, binding, font), (cx, ry) in zip(_BM_CELLS, _bm_cell_positions()):
+        ws.append(_txt(binding, cx, ry - 2, 92, 32, font, _BM_FONT_COLOR[font], 1))
+    return ws
+
+
+def build_binding_map_blob(*, name: str = "BINDMAP", preview_size: int = 32,
+                           max_match: int = GRID_STATIC_MAX_MATCH) -> bytes:
+    """Build the diagnostic binding-map container (task #28): every DATA_BINDING as a labelled live
+    widget, so a HW push + distinct set_time_custom values reveal which widget = which field. cap-512 +
+    shared colour-fonts. Ships to the SPARE for the on-glass binding map."""
+    from starmax_client import dialface
+    blob = dialface.build_dial_face(render_binding_map(), _binding_map_widgets(),
+                                    name=_safe_name(name), dial_type=1, preview_size=preview_size)
+    return _cap_blob_assets(blob, max_match)
