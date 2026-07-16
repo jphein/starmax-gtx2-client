@@ -645,6 +645,101 @@ def build_grid_live_blob(*, name: str = "GRIDKW", preview_size: int = 48,
     return _cap_blob_assets(blob, max_match)
 
 
+# --- DECIMAL live-kW face  ("X.X kW" — JP decision 2026-07-16 "go 1.1 kW") -------------------------
+# The integer face above shows whole kW on `day`. This variant adds ONE tenths digit on `month`, the
+# SECOND raw value carrier proven clean on-glass by the digit test (2026-07-16: month=8 → "8"; `week`
+# is NOT usable — the firmware derives weekday from the date). Layout: [int kW]·baked "."·[tenths]·"kW".
+# The tenths reuse the existing red `Kw` hero font (same colour/size, ZERO new assets → still ~33 KB).
+#   ⚠️ RTC `month` can't be 0, so tenths=0 (an exact "X.0 kW") is the one open case — encode_grid_live_
+#   decimal pushes month=tenths and the .0 rendering is being confirmed on-glass; if month=0 clamps
+#   instead of rendering "0", the fallback is an offset/array tenths (see build note). day still floors
+#   at 1 kW (RTC day != 0), so sub-1 kW draw reads "1.x".
+_GKL_DP_X = 205                                         # baked red decimal-point centre x
+_GKL_INT_BOX = dict(x=84, w=116)                        # integer-kW cell — RIGHT-aligned, hugs the ".", fits 2 digits (0-12)
+_GKL_TEN_BOX = dict(x=214, w=58)                        # tenths cell — LEFT-aligned, one digit
+_GKL_DUNIT_X = 300                                      # "kW" unit centre x (clear right of the tenths)
+
+
+def render_grid_live_decimal() -> Image.Image:
+    """BACKGROUND for the DECIMAL live-kW face (value-/time-independent, built once): "GRID" header,
+    clock colon, baked RED "." and "kW". The digits (HH:MM + integer kW + tenths) are LIVE widgets the
+    firmware draws on top; the value arrives via set_time_multi (day=int kW, month=tenths)."""
+    img = Image.new("RGB", (W, H), _GRID_BG)
+    d = ImageDraw.Draw(img)
+    d.text((_G_CX, 74), "GRID", font=_load_font(26, bold=True), fill=_GKL_HDR, anchor="mm")   # header
+    d.text((_G_CX, _GKL_CLK_Y + _GKL_CLK_H // 2 - 4), ":", font=_load_font(84, bold=True),
+           fill=_GRID_WHITE, anchor="mm")                                              # clock colon
+    d.text((_GKL_DP_X, _GKL_KW_Y + _GKL_KW_H // 2 + 22), ".", font=_load_font(60, bold=True),
+           fill="#FF3B30", anchor="mm")                                                # red decimal point
+    d.text((_GKL_DUNIT_X, _GKL_KW_Y + _GKL_KW_H // 2), "kW", font=_load_font(42, bold=True),
+           fill=_GRID_LABEL, anchor="mm")                                              # unit
+    hg = _GKL_HR_GLYPH                                                                  # baked heart icon (HR complication)
+    hx, hy = hg["cx"], hg["cy"]
+    d.ellipse([hx - 15, hy - 10, hx + 1, hy + 4], fill=hg["color"])
+    d.ellipse([hx - 1, hy - 10, hx + 15, hy + 4], fill=hg["color"])
+    d.polygon([(hx - 14, hy - 1), (hx + 14, hy - 1), (hx, hy + 14)], fill=hg["color"])
+    return img
+
+
+def _grid_live_decimal_widgets() -> List[dict]:
+    """Live widgets for the DECIMAL kW face: HH+MM real clock (Clk, white) + integer kW (``day``, red
+    ``Kw`` font, RIGHT-aligned so it hugs the baked ".") + tenths (``month``, same ``Kw`` font,
+    LEFT-aligned) + small HR BPM (``heart``, ``Hr``) + battery %% ring (``arc``/battery, green) + kW
+    gauge-ring (``arc``/day, red). day+month are the two proven raw carriers; reusing ``Kw`` for both
+    keeps the asset count (and byte size) identical to the integer face."""
+    white, kw = "#FFFFFF", "#FF3B30"
+    b, k = _GKL_BATT_RING, _GKL_KW_RING
+    ib, tb = _GKL_INT_BOX, _GKL_TEN_BOX
+    return [
+        {"widget": "text", "type": "hour", "x": _GKL_HR_X, "y": _GKL_CLK_Y, "w": _GKL_CLK_DW,
+         "h": _GKL_CLK_H, "color": white, "align": "center", "min_numwidth": 2, "font": "Clk"},
+        {"widget": "text", "type": "min", "x": _GKL_MIN_X, "y": _GKL_CLK_Y, "w": _GKL_CLK_DW,
+         "h": _GKL_CLK_H, "color": white, "align": "center", "min_numwidth": 2, "font": "Clk"},
+        # integer kW — right-aligned against the "." ; tenths — left-aligned after it. Both red `Kw`.
+        {"widget": "text", "type": "day", "x": ib["x"], "y": _GKL_KW_Y, "w": ib["w"], "h": _GKL_KW_H,
+         "color": kw, "align": "right", "min_numwidth": 1, "font": "Kw"},
+        {"widget": "text", "type": "month", "x": tb["x"], "y": _GKL_KW_Y, "w": tb["w"], "h": _GKL_KW_H,
+         "color": kw, "align": "left", "min_numwidth": 1, "font": "Kw"},
+        # HR complication (small white `Hr`), battery + kW arcs — identical to the integer face.
+        {"widget": "text", "type": "heart", "x": _GKL_HR_NUM_X - _GKL_HR_CELL_W // 2, "y": _GKL_HR_Y,
+         "w": _GKL_HR_CELL_W, "h": _GKL_HR_H, "color": white, "align": "center",
+         "min_numwidth": 1, "font": "Hr"},
+        {"widget": "arc", "type": "battery", "x": b["x"], "y": b["y"], "w": b["w"], "h": b["h"],
+         "start_angle": b["start"], "end_angle": b["end"], "color": b["color"], "arc_width": b["width"]},
+        {"widget": "arc", "type": "day", "x": k["x"], "y": k["y"], "w": k["w"], "h": k["h"],
+         "start_angle": k["start"], "end_angle": k["end"], "color": k["color"], "arc_width": k["width"]},
+    ]
+
+
+def encode_grid_live_decimal(watts: float, *, now=None) -> dict:
+    """Map watts to the set_time_multi fields the DECIMAL face reads: real ``hour``/``minute`` + ``day``
+    = integer kW + ``month`` = tenths kW. Rounds to 0.1 kW HALF-UP via deci-kW ``int(kw*10 + 0.5)``
+    (same explicit half-up contract as :func:`encode_grid_live`), then splits: ``day = max(1, dkw//10)``
+    (floored — RTC day != 0), ``tenths = dkw % 10``. ``week`` is passed through as the real weekday
+    (it's firmware-derived from the date anyway — not a carrier). NOTE the ``month`` == 0 (exact X.0 kW)
+    open case — see the module build note."""
+    import datetime
+    now = now or datetime.datetime.now()
+    dkw = int(abs(watts) / 1000.0 * 10 + 0.5)           # deci-kW, half-up (1149 W -> 11)
+    day = max(1, dkw // 10)
+    tenths = dkw % 10
+    return {"hour": now.hour, "minute": now.minute, "second": 0, "day": day, "month": tenths,
+            "week": now.weekday()}
+
+
+def build_grid_live_decimal_blob(*, name: str = "GRIDKWD", preview_size: int = 48,
+                                 max_match: int = GRID_STATIC_MAX_MATCH) -> bytes:
+    """Build the DECIMAL live-kW container ("X.X kW"): :func:`render_grid_live_decimal` background +
+    :func:`_grid_live_decimal_widgets` (clock + day int-kW + month tenths + HR + battery/kW arcs), then
+    the LZ4 match cap on every asset. Same 3 glyph fonts as the integer face (Clk/Kw/Hr) — Kw is shared
+    by the integer digit and the tenths, so ~33 KB / 24 assets, unchanged. Value updates via
+    set_time_multi (:func:`encode_grid_live_decimal`); ships Track B (chunked, over the /local/ ceiling)."""
+    from starmax_client import dialface
+    blob = dialface.build_dial_face(render_grid_live_decimal(), _grid_live_decimal_widgets(),
+                                    name=_safe_name(name), dial_type=1, preview_size=preview_size)
+    return _cap_blob_assets(blob, max_match)
+
+
 # --- COMPACT live-kW face  (single shared font — the guaranteed-installable "safe lander") ---------
 # build_grid_live_blob above is ~33 KB / 24 assets (a WHITE 108px clock font + a separate RED 64px kW
 # font) and was REJECTED on install (task #25 — leading theory: FREE-FLASH exhaustion; the watch
