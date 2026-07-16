@@ -123,3 +123,15 @@ def test_service_refs_are_registered(path):
     assert refs, f"{os.path.basename(path)} references no gtx2.* services — the rebinding is missing"
     unknown = [s for s in refs if s not in CONTRACT_SERVICES]
     assert not unknown, f"{os.path.basename(path)} calls gtx2.* services not in ALL_SERVICES: {unknown}"
+
+
+def test_compat_shim_routes_release_link():
+    """BREAK-1: ha-packages/gtx2_compat.yaml must keep `script.gtx2_spare_release_link` alive (the
+    out-of-scope CFW package gtx2_spare_flash.yaml calls it), routed to gtx2.release_link {watch:
+    spare}. Guards against the shim's target silently drifting away from a registered service."""
+    doc = yaml.safe_load(_read(_repo("ha-packages", "gtx2_compat.yaml")))
+    shim = doc["script"]["gtx2_spare_release_link"]
+    step = shim["sequence"][0]
+    assert step["action"] == "gtx2.release_link", step
+    assert step["data"] == {"watch": "spare"}, step
+    assert step["action"].split(".", 1)[1] in CONTRACT_SERVICES  # target is a registered gtx2.* service

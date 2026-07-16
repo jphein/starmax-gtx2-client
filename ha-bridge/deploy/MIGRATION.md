@@ -95,11 +95,21 @@ ssh jp@10.0.6.108 "sudo mkdir -p /homeassistant/packages/retired && for p in \
     fi; done"
 # sweep any stale VM .bak files into retired/ (survey §4 #11 housekeeping)
 ssh jp@10.0.6.108 "sudo find /homeassistant/packages -maxdepth 1 -name 'gtx2_*.bak*' -exec mv {} /homeassistant/packages/retired/ \;"
-# deploy the lights-union package
-cat ha-bridge/ha-packages/gtx2_lights.yaml | ssh jp@10.0.6.108 "sudo tee /homeassistant/packages/gtx2_lights.yaml > /dev/null"
+# deploy the lights-union package AND the compat shim (BREAK-1 — see note below)
+cat ha-bridge/ha-packages/gtx2_lights.yaml  | ssh jp@10.0.6.108 "sudo tee /homeassistant/packages/gtx2_lights.yaml  > /dev/null"
+cat ha-bridge/ha-packages/gtx2_compat.yaml  | ssh jp@10.0.6.108 "sudo tee /homeassistant/packages/gtx2_compat.yaml  > /dev/null"
 curl -fsS -X POST https://ha.jphe.in:8123/api/config/core/check_config -H "Authorization: Bearer $TOKEN"
 curl -fsS -X POST https://ha.jphe.in:8123/api/services/homeassistant/restart -H "Authorization: Bearer $TOKEN"
 ```
+
+> **BREAK-1 — why `gtx2_compat.yaml` ships here (somnia consumer sweep):** the OUT-OF-SCOPE CFW
+> package `gtx2_spare_flash.yaml` (deployed 18:39, survives retirement) calls
+> `script.gtx2_spare_release_link` (its line 47) — a wrapper that `gtx2_command_routing.yaml`
+> provided and that we just retired. Dropping it would break the CFW flash burst-release. We don't
+> edit their file (lane discipline); instead `gtx2_compat.yaml` re-provides that exact `entity_id` as
+> a one-line shim routed to `gtx2.release_link {watch: spare}`. Step 6's contract gate verifies the
+> shim is live (`✗ SHIM MISSING` if you forget this line). Retire the shim when the CFW lane moves to
+> `gtx2.release_link` directly (tracked w/ rune:1).
 
 **Staged packages** (`gtx2_gridwatts_face`, `gtx2_weatherface_live`) never deployed → nothing to move.
 `gtx2_media_state` stays staged/disabled (blocked opcode) — leave it.
@@ -300,8 +310,10 @@ Fast path — restore the packages tarball, restore the old dashboards, remove t
 ```bash
 D=$(date +%F)   # or the date the backup was taken
 # 1. restore packages (this also brings back the retired originals; remove the new lights pkg first
-#    so it doesn't collide with gtx2_presence's own lights automation)
-ssh jp@10.0.6.108 "sudo rm -f /homeassistant/packages/gtx2_lights.yaml"
+#    so it doesn't collide with gtx2_presence's own lights automation, and the compat shim since its
+#    gtx2.release_link target disappears with the config entry — the restored command_routing wrapper
+#    takes over)
+ssh jp@10.0.6.108 "sudo rm -f /homeassistant/packages/gtx2_lights.yaml /homeassistant/packages/gtx2_compat.yaml"
 ssh jp@10.0.6.108 "sudo tar xzf /root/packages-backup-$D.tgz -C /"
 # 2. restore the old dashboard + the storage card resource (/local/ entry)
 ssh jp@10.0.6.108 "sudo cp -a /root/gtx2-dashboard.$D.bak /homeassistant/gtx2-dashboard.yaml" 2>/dev/null || true
@@ -331,9 +343,9 @@ restore is ever incomplete.
 
 1. Backup tarball exists + non-empty (Step 1).
 2. `check_config` OK after the component copy; **NO config entry created yet** (Step 2).
-3. 8 packages retired + `gtx2_lights.yaml` deployed; `check_config` OK (Step 3).
+3. 8 packages retired + `gtx2_lights.yaml` **and `gtx2_compat.yaml`** deployed; `check_config` OK (Step 3).
 4. Orphaned CARRIED registry ids deleted — no `gtx2_*` aggregate shows "restored / not provided" (Step 4).
 5. Config entry created; watches have MACs (Step 5).
-6. **`contract_diff.py` exits 0** — all **53 entities + 18 services** live, **zero `_2` collisions** (Step 6).
+6. **`contract_diff.py` exits 0** — all **53 entities + 18 services** live, **zero `_2` collisions**, **compat shim present** (Step 6).
 7. Stale `/local/` card storage resource deleted; new card auto-loads (Step 7b).
 8. All Step-8 smoke checks pass on the physical watch.

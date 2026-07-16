@@ -74,6 +74,14 @@ OUT_OF_SCOPE_HELPERS = (
     "button.gtx2_office_safe_mode",
 )
 
+# Retired command_routing wrapper scripts we deliberately KEEP alive via a compat shim
+# (ha-packages/gtx2_compat.yaml) because an OUT-OF-SCOPE package still calls them. These are NOT
+# leftovers — the post-deploy gate EXPECTS them alive. Retire the shim when the caller migrates to
+# the gtx2.* service directly. BREAK-1: gtx2_spare_flash.yaml (CFW lane) → script.gtx2_spare_release_link.
+SHIMMED_REFS = (
+    "script.gtx2_spare_release_link",
+)
+
 # Pre-migration entity snapshot (188 live *gtx2* ids) committed beside this tool so the "what
 # retires" diff is reproducible from the repo. Override with --baseline PATH.
 DEFAULT_BASELINE = os.path.join(HERE, "pre-migration-baseline.txt")
@@ -225,11 +233,13 @@ def run_baseline_diff(path, watches, metrics, require_watch3) -> int:
     required, optional = build_entities(watches, metrics, require_watch3)
     contract = required | optional
     oos = set(OUT_OF_SCOPE_HELPERS)
+    shim = set(SHIMMED_REFS)
 
     carried = sorted(baseline & contract)
     added = sorted(contract - baseline)
     protected = sorted(baseline & oos)
-    remainder = baseline - contract - oos
+    shimmed = sorted(baseline & shim)
+    remainder = baseline - contract - oos - shim
     retires = sorted(e for e in remainder if e.split(".", 1)[0] in RETIRING_DOMAINS)
     persists = sorted(remainder - set(retires))
 
@@ -252,6 +262,10 @@ def run_baseline_diff(path, watches, metrics, require_watch3) -> int:
     print(f"\nPROTECTED — {len(protected)} out-of-scope CFW/flash helper(s) (MUST stay live):")
     for e in protected:
         print(f"  ! {e}")
+    print(f"\nSHIMMED — {len(shimmed)} retired wrapper(s) KEPT alive via ha-packages/gtx2_compat.yaml "
+          f"(an out-of-scope package still calls them — NOT a leftover):")
+    for e in shimmed:
+        print(f"  ~ {e}")
 
     leaked = sorted(contract & oos)
     if leaked:
@@ -260,11 +274,12 @@ def run_baseline_diff(path, watches, metrics, require_watch3) -> int:
             print(f"  ✗ {e}")
         return 1
 
-    total = len(carried) + len(protected) + len(retires) + len(persists)
+    total = len(carried) + len(protected) + len(shimmed) + len(retires) + len(persists)
     print(f"\nSummary: {len(carried)} carried · {len(added)} new (not counted in baseline) · "
-          f"{len(retires)} retire · {len(persists)} persist · {len(protected)} protected")
-    print(f"Reconcile: {len(carried)} + {len(protected)} + {len(retires)} + {len(persists)} "
-          f"= {total} vs {len(baseline)} baseline "
+          f"{len(retires)} retire · {len(persists)} persist · {len(protected)} protected · "
+          f"{len(shimmed)} shimmed")
+    print(f"Reconcile: {len(carried)} + {len(protected)} + {len(shimmed)} + {len(retires)} + "
+          f"{len(persists)} = {total} vs {len(baseline)} baseline "
           f"{'✓' if total == len(baseline) else '✗ MISMATCH'}")
     return 0
 
@@ -331,6 +346,7 @@ def main(argv=None) -> int:
     missing_optional = sorted(optional - have_entities)
     missing_services = sorted(f"{DOMAIN}.{s}" for s in services if s not in have_services)
     collisions = find_collisions(have_entities, required | optional)
+    missing_shims = sorted(s for s in SHIMMED_REFS if s not in have_entities)
 
     print(f"GTX2 contract-diff against {args.base} (source: {source})")
     print(f"  required entities: {len(required)}  optional: {len(optional)}  "
@@ -360,6 +376,12 @@ def main(argv=None) -> int:
         ok = False
         print(f"\nMISSING — {len(missing_services)} service(s):")
         for s in missing_services:
+            print(f"  ✗ {s}")
+    if missing_shims:
+        ok = False
+        print(f"\n✗ SHIM MISSING — {len(missing_shims)} compat shim(s) not live (an out-of-scope "
+              f"package still calls these; deploy ha-packages/gtx2_compat.yaml — MIGRATION.md Step 3):")
+        for s in missing_shims:
             print(f"  ✗ {s}")
 
     if ok:
