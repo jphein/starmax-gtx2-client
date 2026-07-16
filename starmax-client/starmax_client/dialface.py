@@ -276,7 +276,8 @@ def build_dial_face(background: ImageLike,
                     dial_type: int = 1,
                     dial_version: int = 4,
                     canvas: int = CANVAS,
-                    preview_size: int = 256) -> bytes:
+                    preview_size: int = 256,
+                    describe_name: Optional[str] = None) -> bytes:
     """Build a native dial container from a custom ``background`` + live ``widgets``.
 
     Returns the container bytes to stream with :func:`starmax_client.commands.dials.push_dial`
@@ -414,11 +415,15 @@ def build_dial_face(background: ImageLike,
 
     manifest = {
         "frame_version": 1, "dial_version": int(dial_version), "name": name,
+    }
+    if describe_name:  # vendor dials carry it right after `name` (dial-picker label, e.g. "Vibrant Metal")
+        manifest["describe_name"] = describe_name
+    manifest.update({
         "preview": "preview_0565.bmp", "dial_type": int(dial_type),
         "resolution_ratio": f"{canvas}x{canvas}", "platform": "ats3085s", "size": 256,
         "enable_pic_compress": 0, "app_preview": "app_preview.png",
         "item": item_list, "fade_item": fade_list,
-    }
+    })
     file_json = {"item": [{"name": n, "format": fmt} for n, fmt in font_folders.items()],
                  "fade_item": []}
 
