@@ -411,6 +411,21 @@ def parse_dial_list_reply(payload: bytes) -> Dict[str, object]:
             top[field] = val  # last-wins for scalar header fields
     max_dials = top.get(18) if isinstance(top.get(18), int) else None  # f18 all_plate_support_max
     count = len(entries)
+    # [FW] per-category plate counts (protocol_watch_dial_plate_inquire_reply field descriptors,
+    # delete-opcode-RE.md). We surface them RAW under their firmware field names WITHOUT interpreting
+    # which one caps "custom faces" — the install barrier may be the GLOBAL max (f18) OR a per-type
+    # cap here. `measure, don't assume`: read these live to see which ceiling a watch actually hits.
+    _iv = lambda f: top.get(f) if isinstance(top.get(f), int) else None  # noqa: E731
+    counts = {
+        "cloud_plate_num": _iv(4),
+        "user_cloud_plate_num": _iv(5),
+        "photo_plate_num": _iv(6),
+        "user_photo_plate_num": _iv(7),
+        "wallpaper_plate_num": _iv(8),
+        "user_wallpaper_plate_num": _iv(9),
+        "plate_photo_pic_support_num": _iv(17),
+        "all_plate_support_max": max_dials,
+    }
     return {
         "count": count,
         "filenames": [e["filename"] for e in entries if e["filename"]],
@@ -418,10 +433,12 @@ def parse_dial_list_reply(payload: bytes) -> Dict[str, object]:
         "active_dial": _ascii(top.get(14)),                     # f14 = current face (§3.10)
         "storage_total": top.get(11) if isinstance(top.get(11), int) else None,
         "storage_used": top.get(12) if isinstance(top.get(12), int) else None,
-        # [FW] f18 = all_plate_support_max — the MAX faces the watch stores (delete-opcode-RE.md).
-        # `slots_free` lets the coordinator answer "is the dial list full?" (the install-barrier test).
+        # [FW] f18 = all_plate_support_max — the GLOBAL max plates the watch stores. `slots_free`
+        # answers "is the list full?" against the GLOBAL cap; a per-category cap (see `counts`) can
+        # bite first, so both are surfaced for the install-barrier test.
         "max_dials": max_dials,
         "slots_free": (max_dials - count) if isinstance(max_dials, int) else None,
+        "counts": counts,
     }
 
 
@@ -626,6 +643,12 @@ def _print_dial_list(info: Dict[str, object]) -> None:
     st, su = info.get("storage_total"), info.get("storage_used")
     if isinstance(st, int) and isinstance(su, int):
         print(f"storage (bytes) : {su} / {st}")
+    # Per-category counts (RAW firmware field names) — the install barrier may be one of THESE, not
+    # the global max. Print any that are populated so the operator can see which ceiling is hit.
+    cts = info.get("counts") or {}
+    shown = {k: v for k, v in cts.items() if isinstance(v, int)}
+    if shown:
+        print("per-category    : " + "  ".join(f"{k}={v}" for k, v in shown.items()))
     for e in info.get("entries", []) or []:
         print(f"  - {e.get('filename')}  ({e.get('size')} B)")
 

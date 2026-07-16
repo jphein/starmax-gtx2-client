@@ -134,6 +134,13 @@ def test_parse_dial_list_reply_exposes_capacity():
     assert reply["max_dials"] == 12
     assert reply["count"] == 7
     assert reply["slots_free"] == 5
+    # per-category counts (RAW firmware field names) — surfaced so the install barrier can be read
+    # as GLOBAL (max_dials) vs a per-type cap. Fixture header: f4=12,f5=7,f6=1,f8=1,f17=3,f18=12.
+    c = reply["counts"]
+    assert c["cloud_plate_num"] == 12 and c["user_cloud_plate_num"] == 7
+    assert c["photo_plate_num"] == 1 and c["wallpaper_plate_num"] == 1
+    assert c["plate_photo_pic_support_num"] == 3 and c["all_plate_support_max"] == 12
+    assert c["user_photo_plate_num"] is None  # absent in this capture
 
 
 def test_build_dial_delete_structure():
