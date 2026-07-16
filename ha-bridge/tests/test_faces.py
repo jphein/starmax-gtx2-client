@@ -184,9 +184,9 @@ def test_cap_lz4_matches_is_lossless_and_bounded():
 
 # ---------------------------------------------------------------- LIVE-kW grid face (set_time driven)
 def test_grid_live_blob_valid_capped_and_has_live_widgets():
-    """The live-kW container is valid + capped + carries the four live widgets (real HH:MM clock plus
-    the integer/tenths kW digits smuggled through the date/second RTC fields). It ships via Track B,
-    so — unlike the static face — it CAN carry glyph fonts; we only assert it stays in a sane range."""
+    """The live-kW container is valid + capped + carries the THREE live widgets: real HH:MM clock
+    (Clk) + the integer-kW hero on the `date` RTC field (Kw). No tenths/`second` widget (JP integer
+    design). Ships via Track B, so — unlike the static face — it CAN carry glyph fonts."""
     import json
     blob = faces.build_grid_live_blob()
     parsed = dialfmt.parse_blob(blob, verify_crc=True)         # == the watch's header CRC-32 check
@@ -194,10 +194,11 @@ def test_grid_live_blob_valid_capped_and_has_live_widgets():
     dj = json.loads(parsed.get("dial.json"))
     bound = {(it["widget"], it["type"]) for it in dj["item"]}
     assert ("icon", "background") in bound
-    for t in ("hour", "min", "date", "second"):               # HH:MM clock + int-kW(date) + tenths(second)
+    for t in ("hour", "min", "date"):                         # HH:MM clock + integer-kW hero (date)
         assert ("text", t) in bound, f"missing live widget {t}"
+    assert ("text", "second") not in bound                    # tenths widget dropped (integer kW)
     fonts = {e["name"] for e in json.loads(parsed.get("file.json"))["item"]}
-    assert fonts == {"Clk", "Kw"}, fonts                      # clock digits + kW digits, two folders
+    assert fonts == {"Clk", "Kw"}, fonts                      # clock digits (white) + kW digits (red)
     # every image asset (bg + the 20 glyph PNGs) must honour the HW match cap
     for asset_name in parsed.asset_names:
         if asset_name.endswith((".bmp", ".png")):
@@ -248,20 +249,25 @@ def test_grid_live_compact_blob_single_font_capped_and_small():
     assert len(blob) < len(faces.build_grid_live_blob())             # strictly smaller than the full face
 
 
-@pytest.mark.parametrize("watts,day,tenth", [
-    (450, 1, 0),        # <1 kW floors to "1.0" (RTC day can't be 0) — JP-accepted
-    (0, 1, 0),          # zero also floors
-    (1838, 1, 8),       # 1.8 kW (the mock JP approved)
-    (1950, 2, 0),       # rounding carry: 1.95 -> "2.0", never "1.10"
-    (6000, 6, 0),
-    (11800, 11, 8),
-    (-3200, 3, 2),      # magnitude-only: sign ignored -> 3.2 kW
+@pytest.mark.parametrize("watts,day", [
+    (300, 1),           # <500 W: round(0.3)=0 → floored to 1 (RTC day can't be 0)
+    (500, 1),           # round(0.5)=0 (banker's) → floored to 1
+    (0, 1),             # zero → floored to 1
+    (600, 1),           # round(0.6)=1
+    (1146, 1),          # the on-glass value: round(1.146)=1 → "1 kW" (matches JP's spare readout)
+    (1500, 2),          # banker's: round(1.5)=2
+    (1838, 2),          # round(1.838)=2 (integer — no more tenths)
+    (2500, 2),          # banker's: round(2.5)=2
+    (6000, 6),
+    (11800, 12),        # round(11.8)=12 (2-digit hero)
+    (-3200, 3),         # magnitude-only: sign ignored → round(3.2)=3
 ])
-def test_grid_live_encode_maps_watts_to_set_time(watts, day, tenth):
-    """encode_grid_live is the CANONICAL watts->set_time spec the HA automation's Jinja mirrors:
-    day = integer kW, second = tenths kW, hour/minute = the real clock."""
+def test_grid_live_encode_maps_watts_to_set_time(watts, day):
+    """encode_grid_live is the CANONICAL watts->set_time spec the HA automation + spire's feed_kw.py
+    both mirror: day = max(1, round(kW)) INTEGER, second = 0 (unused), hour/minute = the real clock."""
     import datetime
     now = datetime.datetime(2026, 7, 16, 21, 33)
     e = faces.encode_grid_live(watts, now=now)
-    assert (e["day"], e["second"]) == (day, tenth)
+    assert e["day"] == day
+    assert e["second"] == 0                                   # tenths field freed → always 0
     assert (e["hour"], e["minute"]) == (21, 33)               # real clock preserved
