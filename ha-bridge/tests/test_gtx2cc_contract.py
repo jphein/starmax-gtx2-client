@@ -66,6 +66,22 @@ def _watch_entities(w: str) -> set[str]:
 CONTRACT_ENTITIES = _hub_entities().union(*(_watch_entities(w) for w in WATCHES))
 CONTRACT_SERVICES = set(ALL_SERVICES)
 
+# Refs that LOOK retired but are intentionally kept — they belong to lanes OUT OF SCOPE for this
+# migration and SURVIVE package retirement, so the dashboards may reference them. Mirrors
+# contract_diff.py's OUT_OF_SCOPE_HELPERS plus the two CFW-flash-handoff scripts (their package
+# gtx2_spare_flash.yaml is not retired). Keep in sync if either grows.
+PROTECTED_REFS = frozenset({
+    # CFW/flash helpers (contract_diff.OUT_OF_SCOPE_HELPERS)
+    "input_boolean.gtx2_spare_flash_window",
+    "input_number.gtx2_spare_flash_interval",
+    "input_number.gtx2_spare_flash_window_secs",
+    "button.gtx2_bedroom_safe_mode",
+    "button.gtx2_office_safe_mode",
+    # CFW flash-handoff card scripts (gtx2_spare_flash.yaml — survives retirement)
+    "script.gtx2_spare_free_for_flash",
+    "script.gtx2_spare_free_for_flash_stop",
+})
+
 # Retired package surface — must not appear ANYWHERE (bindings, Jinja, or comments).
 RETIRED_RE = re.compile(
     r"\b(?:script|input_text|input_boolean|input_number|input_select|input_datetime)\.gtx2_[a-z0-9_]+")
@@ -90,7 +106,7 @@ def test_dashboard_parses(path):
 
 @pytest.mark.parametrize("path", SCAN_FILES, ids=_ids(SCAN_FILES))
 def test_no_retired_helper_or_script_refs(path):
-    hits = sorted(set(RETIRED_RE.findall(_read(path))))
+    hits = sorted(set(RETIRED_RE.findall(_read(path))) - PROTECTED_REFS)
     assert not hits, f"{os.path.basename(path)} still references retired scripts/helpers: {hits}"
 
 
