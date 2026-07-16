@@ -20,9 +20,11 @@ from homeassistant.util import dt as dt_util
 
 from . import logic, router
 from .const import (BLOBD_BASE_DEFAULT, DEFAULT_DIAL_ID, DEFAULT_MAX_W, DEFAULT_WATCHES, DOMAIN,
-                    MQTT_AVAILABILITY_TOPIC, MQTT_CMD_TOPIC, MQTT_REGISTRY_TOPIC, MQTT_RESULT_TOPIC,
-                    NODE_ROOMS, PUSH_TEXT_DIAL_ID, WEATHER_ENTITY, WWW_URL_BASE_DEFAULT)
+                    GRIDWATTS_SOURCE_DEFAULT, MQTT_AVAILABILITY_TOPIC, MQTT_CMD_TOPIC,
+                    MQTT_REGISTRY_TOPIC, MQTT_RESULT_TOPIC, NODE_ROOMS, PUSH_TEXT_DIAL_ID,
+                    WEATHER_ENTITY, WWW_URL_BASE_DEFAULT)
 from .coordinator import Gtx2Hub
+from .scheduler import Gtx2Scheduler
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -80,6 +82,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _register_services(hass, entry, hub)
     await _subscribe_mqtt(hass, hub)
+
+    watches = list(hub.watches)
+    grid_target = _gw(entry, "target", "daily" if "daily" in watches else (watches[0] if watches else "daily"))
+    hub._scheduler = Gtx2Scheduler(
+        hass, hub, weather_entity=WEATHER_ENTITY,
+        grid_source=_gw(entry, "source_entity", GRIDWATTS_SOURCE_DEFAULT),
+        grid_target=grid_target,
+        grid_max_w=int(_gw(entry, "max_w", DEFAULT_MAX_W)),
+        www_url_base=_gw(entry, "www_url_base", WWW_URL_BASE_DEFAULT))
+    await hub._scheduler.async_start()
     return True
 
 
@@ -275,6 +287,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not unloaded:
         return False
     hub: Gtx2Hub = hass.data[DOMAIN].pop(entry.entry_id)
+    sched = getattr(hub, "_scheduler", None)
+    if sched is not None:
+        await sched.async_stop()
     for unsub in getattr(hub, "_mqtt_unsubs", []):
         unsub()
     await hub.async_stop()

@@ -57,7 +57,9 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
         ents.append(Gtx2ScreenBreakSwitch(hub, w, "screen_break", f"GTX2 {wname} Screen Break",
                                           icon="mdi:television-off"))
     ents.append(Gtx2Switch(hub, None, "gridwatts_face", "GTX2 Gridwatts Face", icon="mdi:gauge"))
+    # weatherface_live defaults ON (gtx2_weatherface_live.yaml initial: "on") — a background
+    # keep-current gate. RestoreEntity overrides this after the first run.
     ents.append(Gtx2Switch(hub, None, "weatherface_live", "GTX2 Weatherface Live",
-                           icon="mdi:weather-partly-cloudy"))
+                           icon="mdi:weather-partly-cloudy", default=True))
     ents.append(Gtx2Switch(hub, None, "alarm_enabled", "GTX2 Alarm Enabled", icon="mdi:alarm-check"))
     async_add_entities(ents)
