@@ -507,11 +507,20 @@ views:
                 name: Daily
               - entity: binary_sensor.gtx2_spare_present
                 name: Spare
+          # follow-me kill switch: toggling the automation off stops lights reacting to presence
+          # (presence sensors keep tracking). Native automation enable/disable — persists restarts.
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: automation.gtx2_presence_lights_union
+                name: Follow-me lights
+                icon: mdi:lightbulb-auto
           - type: markdown
             content: >
               Room presence is per-watch; **follow-me lights** turn a room's
               `gtx2_lights`-labelled entities on if **either** watch is in it, off
-              when neither is (union automation).
+              when neither is (union automation). Flip **Follow-me lights** off to
+              stop lights reacting — presence tracking itself keeps running.
 
       - type: grid
         cards:

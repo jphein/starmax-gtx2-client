@@ -231,6 +231,11 @@ views:
           - { entity: sensor.gtx2_spare_room, name: Spare room }
           - { entity: binary_sensor.gtx2_daily_present, name: Daily }
           - { entity: binary_sensor.gtx2_spare_present, name: Spare }
+      # follow-me kill switch (native automation toggle; presence tracking keeps running)
+      - type: entities
+        show_header_toggle: false
+        entities:
+          - { entity: automation.gtx2_presence_lights_union, name: Follow-me lights, icon: mdi:lightbulb-auto }
       - type: markdown
         content: >
           ## 🛡️ Safe surface only
