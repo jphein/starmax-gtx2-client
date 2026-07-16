@@ -470,12 +470,18 @@ void GTX2Client::set_time_now() {
 #endif
 }
 
-// Live-value clock: hour+minute stay the REAL time (so the watch still tells time); `day` + `second`
-// carry an external value (grid kW: day=integer kW 1-12, second=tenths 0-9) → a face with date+second
-// digit widgets renders "X.X kW" and the watch redraws it — no image re-push. year/month/weekday stay
-// real; the epoch is computed FROM the synthetic fields so the RTC and the on-screen widgets agree on
-// exactly what we set (else an RTC seeded from real-epoch would overwrite day/second on the next tick).
-void GTX2Client::set_time_custom(int hour, int minute, int second, int day) {
+// Live-value clock: hour+minute stay the REAL time (so the watch still tells time); `day` — and,
+// optionally, `month` + `week` — carry an external value's digits (grid watts/kW) → a multi-digit face
+// renders it and the watch redraws it, no image re-push. month/week default to the REAL calendar
+// (month<1 / week<0 sentinels → backward-compat with the 4-arg integer-kW driver); pass explicit
+// month>=1 (1-12) / week>=0 (weekday, Mon=0) to hijack them as extra carriers. The epoch is computed
+// FROM the synthetic calendar fields (year + the month/day we actually send) so the RTC and the widgets
+// agree — else an RTC seeded from the real epoch would overwrite the carriers on the next tick.
+// ⚠️ EMPIRICAL: whether the watch renders a PUSHED month/week as our bare digit (vs formatting/clipping
+// like `date`) — and whether it honours the explicit weekday vs re-deriving it from the epoch date — is
+// under HW test (re-push the diagnostic face, feed distinct day/month/week, read on glass) before any
+// multi-digit face commits to these carriers.
+void GTX2Client::set_time_custom(int hour, int minute, int second, int day, int month, int week) {
 #ifdef USE_TIME
   if (this->time_ == nullptr) {
     ESP_LOGW(TAG, "[%s] set-time-custom: no time source configured", this->node_());
@@ -486,19 +492,20 @@ void GTX2Client::set_time_custom(int hour, int minute, int second, int day) {
     ESP_LOGW(TAG, "[%s] set-time-custom: time not yet valid", this->node_());
     return;
   }
-  int weekday_mon0 = (t.day_of_week + 5) % 7;
+  int use_month = (month >= 1) ? month : t.month;                    // synthetic month carrier, or real
+  int use_weekday = (week >= 0) ? week : ((t.day_of_week + 5) % 7);   // synthetic weekday carrier (Mon=0), or real
   // tz offset from the real, valid sample (same derivation as set_time_now):
   int64_t real_local_as_utc = days_from_civil(t.year, t.month, t.day_of_month) * 86400LL +
                               t.hour * 3600 + t.minute * 60 + t.second;
   int offset_min = static_cast<int>((real_local_as_utc - static_cast<int64_t>(t.timestamp)) / 60);
-  // epoch consistent with the SYNTHETIC fields (real y/m, synthetic day/hour/min/sec):
-  int64_t synth_local_as_utc = days_from_civil(t.year, t.month, day) * 86400LL +
+  // epoch consistent with the SYNTHETIC calendar fields (real year, sent month/day + hour/min/sec):
+  int64_t synth_local_as_utc = days_from_civil(t.year, use_month, day) * 86400LL +
                                hour * 3600 + minute * 60 + second;
   uint64_t epoch = static_cast<uint64_t>(synth_local_as_utc - static_cast<int64_t>(offset_min) * 60);
-  this->send_frame_(gtx2_proto::build_set_time(t.year, t.month, day, hour, minute, second, weekday_mon0,
+  this->send_frame_(gtx2_proto::build_set_time(t.year, use_month, day, hour, minute, second, use_weekday,
                                          epoch, gtx2_proto::tz_field(offset_min), this->next_seq_()));
-  ESP_LOGI(TAG, "[%s] set-time-custom: %02d:%02d day=%d sec=%d (live-value encode)", this->node_(),
-           hour, minute, day, second);
+  ESP_LOGI(TAG, "[%s] set-time-custom: %02d:%02d day=%d month=%d week=%d sec=%d (live-value encode)",
+           this->node_(), hour, minute, day, use_month, use_weekday, second);
 #else
   ESP_LOGW(TAG, "[%s] set-time-custom: build without `time:` — unavailable", this->node_());
 #endif

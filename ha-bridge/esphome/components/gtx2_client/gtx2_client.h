@@ -76,9 +76,12 @@ class GTX2Client : public Component,
   // --- SAFE commands (call from YAML lambdas: id(gtx2)->find(true); …) ---
   void find(bool on);                             // 0x18 buzz/find
   void set_time_now();                            // 0x02 sync clock from the time source
-  // 0x02 with a LIVE-VALUE encode: hour+minute = real clock, day = integer kW, second = tenths kW.
-  // Drives a date+second digit-widget face to show "X.X kW" live via a tiny command (no image re-push).
-  void set_time_custom(int hour, int minute, int second, int day);
+  // 0x02 with a LIVE-VALUE encode: hour+minute = real clock; day + (optionally) month + week carry an
+  // external value's digits (grid watts/kW) so a multi-digit face renders it live via a tiny command
+  // (no image re-push). month/week default to the REAL calendar (backward-compat with 4-arg callers);
+  // pass month>=1 / week>=0 to hijack them as extra digit carriers. (Empirical: whether the watch
+  // renders a PUSHED month/week digit cleanly — vs format/clip like `date` — is under HW test.)
+  void set_time_custom(int hour, int minute, int second, int day, int month = -1, int week = -1);
   void request_health();                          // 0x0e read (activity/HR/SpO2)
   void request_state();                           // 0x05 + 0x16 (firmware / active face)
   void switch_dial(uint32_t dial_id);             // 0x16 [inferred] switch active face
