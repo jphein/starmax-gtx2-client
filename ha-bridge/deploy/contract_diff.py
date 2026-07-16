@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""GTX2 integration contract-diff — deploy gate #4.
+
+Compares the `gtx2` integration's expected entity/service contract against a LIVE Home Assistant
+instance (`/api/states` + `/api/services`). Prints every MISSING entity/service and exits non-zero
+if any required one is absent. Run it AFTER creating the config entry and BEFORE swapping the
+dashboards (migration plan / spec §Deploy plan step 4) — the dashboards bind to these ids, so a
+gap here means a broken dashboard.
+
+Contract source of truth: the integration's own const tables, imported when present
+(`WATCHES`, `METRICS`, `ALL_SERVICES`). Until `custom_components/gtx2/const.py` exports them, the
+approved 2026-07-15 migration plan (Tasks 4/5/6/11) is used as a verbatim fallback so this gate
+runs standalone — including from a workstation (katana) with no `homeassistant` installed. const.py
+is loaded by FILE PATH (not `import custom_components.gtx2.const`) precisely so the package
+`__init__`, which imports homeassistant, is never executed here.
+
+Usage:
+  HA_TOKEN=$(bw get password ha-llat) python contract_diff.py            # live gate
+                                      python contract_diff.py --offline-selftest
+  HA_TOKEN=... python contract_diff.py --base https://ha.jphe.in:8123 --require-watch3
+
+TLS is always verified (the homelab HA has a valid cert — mirrors the DEPLOY.md curl calls, which
+carry no `-k`). If you ever hit a cert error, fix the trust store / cert, don't bypass it.
+
+Exit codes: 0 = every required entity + service present · 1 = something required is missing ·
+2 = usage / network / auth error.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import ssl
+import sys
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HA_BRIDGE = os.path.dirname(HERE)
+CONST_PATH = os.path.join(HA_BRIDGE, "custom_components", "gtx2", "const.py")
+
+DEFAULT_BASE = "https://ha.jphe.in:8123"
+DOMAIN = "gtx2"
+
+# --- Plan fallback (approved 2026-07-15 migration plan, Tasks 4/5/6/11) --------------------------
+# Used verbatim ONLY until const.py exports the real tables, then this script imports THOSE. Keep
+# in lockstep with the plan if the contract ever changes.
+FALLBACK_WATCHES = ("daily", "spare", "watch3")
+FALLBACK_METRICS = ("heart_rate", "spo2", "steps", "distance", "calories",
+                    "link_rssi", "firmware", "active_face")
+FALLBACK_SERVICES = (
+    # routed services (plan Task 6) — 14
+    "buzz", "stop_buzz", "sync_time", "read_health", "read_state", "release_link",
+    "activate", "set_alarm", "switch_dial", "push_weather", "push_text_label",
+    "push_text", "push_notification", "push_face",
+    # media / find-phone dispatch services (plan Task 9 + 11) — 4
+    "media_play_pause", "media_next", "media_prev", "find_my_phone",
+)
+
+# daily + spare are always configured. watch3 is optional: an empty MAC disables it, so its
+# entities are intentionally absent and the dashboard section auto-hides. Missing watch3 entities
+# are therefore reported as INFO and do NOT fail the gate — unless --require-watch3 is passed.
+ALWAYS_ON_WATCHES = ("daily", "spare")
+
+# NOTE ON COUNT: this is the ~53-entity contract the *integration provides* and the dashboards
+# *bind to* (per-watch aggregates + hub controls). It deliberately does NOT include the per-node
+# ESPHome source entities the coordinator consumes (binary_sensor.gtx2_<node>_<watch>_connected,
+# sensor.gtx2_<node>_<watch>_<metric>) — those are inputs, not the contract the dashboard reads.
+
+
+def load_const():
+    """Load const.py by file path, bypassing the homeassistant-importing package __init__."""
+    if not os.path.exists(CONST_PATH):
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("_gtx2_const", CONST_PATH)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+        return mod
+    except Exception as err:  # noqa: BLE001 — the gate must never crash on an import hiccup
+        print(f"[warn] could not load const.py ({err}); using plan-fallback contract",
+              file=sys.stderr)
+        return None
+
+
+def resolve_contract():
+    """Return (watches, metrics, services, source_label) — real const tables if available, else plan."""
+    const = load_const()
+    if const is not None:
+        watches = tuple(getattr(const, "WATCHES", None) or FALLBACK_WATCHES)
+        metrics = tuple(getattr(const, "METRICS", None) or FALLBACK_METRICS)
+        services = tuple(getattr(const, "ALL_SERVICES", None) or FALLBACK_SERVICES)
+        used_real = any(getattr(const, n, None) for n in ("METRICS", "ALL_SERVICES"))
+        return watches, metrics, services, ("const.py" if used_real else "const.py (partial→plan)")
+    return FALLBACK_WATCHES, FALLBACK_METRICS, FALLBACK_SERVICES, "plan-fallback"
+
+
+def hub_entities() -> set[str]:
+    return {
+        "sensor.gtx2_detected_watches",
+        "sensor.gtx2_last_result",
+        "binary_sensor.gtx2_any_present",
+        "binary_sensor.gtx2_bridge_online",
+        "switch.gtx2_gridwatts_face",
+        "switch.gtx2_weatherface_live",
+        "switch.gtx2_alarm_enabled",
+        "text.gtx2_notify_title",
+        "text.gtx2_notify_body",
+        "text.gtx2_push_text",
+        "select.gtx2_push_target",
+        "select.gtx2_dial",
+        "number.gtx2_alarm_index",
+        "time.gtx2_alarm_time",
+    }
+
+
+def watch_entities(watch: str, metrics) -> set[str]:
+    ents = {
+        f"sensor.gtx2_{watch}_room",
+        f"sensor.gtx2_{watch}_holder",
+        f"binary_sensor.gtx2_{watch}_connected",
+        f"binary_sensor.gtx2_{watch}_present",
+        f"switch.gtx2_{watch}_screen_break",
+    }
+    ents |= {f"sensor.gtx2_{watch}_{m}" for m in metrics}
+    return ents
+
+
+def build_entities(watches, metrics, require_watch3: bool):
+    """Return (required, optional) entity sets. watch3 is optional unless require_watch3."""
+    required = hub_entities()
+    optional: set[str] = set()
+    for w in watches:
+        ents = watch_entities(w, metrics)
+        if w in ALWAYS_ON_WATCHES or require_watch3:
+            required |= ents
+        else:
+            optional |= ents
+    return required, optional
+
+
+# --- Live HA queries -----------------------------------------------------------------------------
+
+def _get_json(base: str, path: str, token: str):
+    url = base.rstrip("/") + path
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(req, timeout=20) as resp:  # TLS always verified
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def live_entities(base, token) -> set[str]:
+    return {e["entity_id"] for e in _get_json(base, "/api/states", token)}
+
+
+def live_services(base, token) -> set[str]:
+    for block in _get_json(base, "/api/services", token):
+        if block.get("domain") == DOMAIN:
+            return set(block.get("services", {}))
+    return set()
+
+
+# --- Reporting -----------------------------------------------------------------------------------
+
+def print_contract(watches, metrics, services, source):
+    print(f"GTX2 contract (source: {source})\n")
+    hub = sorted(hub_entities())
+    print(f"Hub entities ({len(hub)}):")
+    for e in hub:
+        print(f"  {e}")
+    total = len(hub)
+    for w in watches:
+        ents = sorted(watch_entities(w, metrics))
+        tag = "" if w in ALWAYS_ON_WATCHES else "  [optional: empty MAC disables]"
+        print(f"\nWatch '{w}' entities ({len(ents)}){tag}:")
+        for e in ents:
+            print(f"  {e}")
+        total += len(ents)
+    print(f"\nServices ({len(services)}):")
+    for s in sorted(services):
+        print(f"  {DOMAIN}.{s}")
+    print(f"\nTOTAL: {total} entities, {len(services)} services "
+          f"({len(watches)} watches × {len(metrics)} metrics + hub controls)")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="GTX2 integration contract-diff (deploy gate #4)")
+    ap.add_argument("--base", default=DEFAULT_BASE, help=f"HA base URL (default {DEFAULT_BASE})")
+    ap.add_argument("--token", default=os.environ.get("HA_TOKEN"),
+                    help="HA long-lived token (default: $HA_TOKEN)")
+    ap.add_argument("--require-watch3", action="store_true",
+                    help="treat watch3 entities as required (fail if missing)")
+    ap.add_argument("--offline-selftest", action="store_true",
+                    help="print the contract set and exit (no network)")
+    args = ap.parse_args(argv)
+
+    watches, metrics, services, source = resolve_contract()
+    required, optional = build_entities(watches, metrics, args.require_watch3)
+
+    if args.offline_selftest:
+        print_contract(watches, metrics, services, source)
+        return 0
+
+    if not args.token:
+        print("error: no token — set $HA_TOKEN or pass --token "
+              "(e.g. HA_TOKEN=$(bw get password ha-llat))", file=sys.stderr)
+        return 2
+
+    try:
+        have_entities = live_entities(args.base, args.token)
+        have_services = live_services(args.base, args.token)
+    except urllib.error.HTTPError as err:
+        print(f"error: HTTP {err.code} from {args.base} "
+              f"({'auth?' if err.code in (401, 403) else 'server'})", file=sys.stderr)
+        return 2
+    except (urllib.error.URLError, ssl.SSLError, TimeoutError) as err:
+        print(f"error: cannot reach {args.base}: {err} "
+              f"(check the URL, network, and that the HA cert is valid)", file=sys.stderr)
+        return 2
+
+    missing_required = sorted(required - have_entities)
+    missing_optional = sorted(optional - have_entities)
+    missing_services = sorted(f"{DOMAIN}.{s}" for s in services if s not in have_services)
+
+    print(f"GTX2 contract-diff against {args.base} (source: {source})")
+    print(f"  required entities: {len(required)}  optional: {len(optional)}  "
+          f"services: {len(services)}")
+
+    if missing_optional:
+        print(f"\nINFO — {len(missing_optional)} optional entity(ies) absent "
+              f"(watch3 likely disabled — OK):")
+        for e in missing_optional:
+            print(f"  · {e}")
+
+    ok = True
+    if missing_required:
+        ok = False
+        print(f"\nMISSING — {len(missing_required)} required entity(ies):")
+        for e in missing_required:
+            print(f"  ✗ {e}")
+    if missing_services:
+        ok = False
+        print(f"\nMISSING — {len(missing_services)} service(s):")
+        for s in missing_services:
+            print(f"  ✗ {s}")
+
+    if ok:
+        print("\n✓ contract satisfied — every required entity and service is live. "
+              "Safe to swap dashboards.")
+        return 0
+    print("\n✗ contract NOT satisfied — do NOT swap dashboards until the above exist.")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
