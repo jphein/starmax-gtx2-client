@@ -509,7 +509,11 @@ _GKL_HR_X, _GKL_MIN_X = 81, 249                         # left x of hour / min p
 _GKL_KW_Y, _GKL_KW_H, _GKL_KW_CELL_W = 296, 88, 118     # kW HERO row: top-y, height, 2-digit cell width
 #   CELL_W widened 104->118: a 2-digit value renders glyph_w=int(88*0.6)=52 => 104, which exactly
 #   filled the old 104 cell (edge-clip risk); 118 gives padding so nothing clips.
-_GKL_BATT_RING = dict(x=8, y=8, w=450, h=450, start=225, end=135, color="#3FA35C", width=8)  # battery %% edge-arc
+_GKL_BATT_RING = dict(x=8, y=8, w=450, h=450, start=225, end=135, color="#3FA35C", width=8)  # battery %% edge-arc (green, outer)
+_GKL_KW_RING = dict(x=26, y=26, w=414, h=414, start=225, end=135, color="#FF3B30", width=8)   # kW gauge (red), concentric just INSIDE the battery ring.
+#   Bound to `day` (the int-kW carrier) — matches the red kW hero number. ⚠️ Fill is firmware-scaled by the
+#   binding's natural range (day → day/31), so 0-12 kW fills ~0-39% of the sweep (grows with load, won't top
+#   out). If JP wants full-scale-at-max we'd need a different scaling; on-glass call.
 _GKL_INT_X = 185                                        # centre x of the integer-kW digit cell (shifted left for unit clearance)
 _GKL_UNIT_X = 290                                       # centre x of the baked "kW" unit — spaced clear of a 2-digit number (was 272, too close)
 # HR complication (JP add 2026-07-16): SMALL live BPM + baked heart icon, tucked in the ring's lower
@@ -548,10 +552,11 @@ def render_grid_live() -> Image.Image:
 
 
 def _grid_live_widgets() -> List[dict]:
-    """FIVE LIVE native widgets: HH + MM real clock (font ``Clk``, white) + the INTEGER-kW hero (bound
+    """SIX LIVE native widgets: HH + MM real clock (font ``Clk``, white) + the INTEGER-kW hero (bound
     to the ``day`` field, font ``Kw``, import-red, 2-digit cell) + a small HR BPM readout (bound to
     ``heart``, on its own small white ``Hr`` glyph font) + a battery %% edge-ring (``arc`` bound to
-    ``battery``). No tenths widget — the value is whole kW (see :func:`encode_grid_live`); the RTC
+    ``battery``, green, outer) + a kW gauge-ring (``arc`` bound to ``day``, red, concentric inside the
+    battery ring). No tenths widget — the value is whole kW (see :func:`encode_grid_live`); the RTC
     fields are read via set_time_custom, and heart/battery are the watch's own sensors (live, no push).
     ⚠️ HR needs its OWN font, NOT the reused ``Clk``: the firmware renders each font's glyphs at their
     native generated size (it does NOT scale to the cell), so reusing the hero-sized ``Clk`` rendered
@@ -562,6 +567,7 @@ def _grid_live_widgets() -> List[dict]:
                 "color": color, "align": "center", "min_numwidth": nw, "font": font}
     white, kw = "#FFFFFF", "#FF3B30"
     b = _GKL_BATT_RING
+    k = _GKL_KW_RING
     return [
         _txt("hour", _GKL_HR_X + _GKL_CLK_DW // 2, _GKL_CLK_Y, _GKL_CLK_DW, _GKL_CLK_H,
              font="Clk", color=white, nw=2),
@@ -580,6 +586,11 @@ def _grid_live_widgets() -> List[dict]:
         # populates LIVE, no push/feed). Full-canvas inset, top arc w/ bottom gap, clear of clock + kW.
         {"widget": "arc", "type": "battery", "x": b["x"], "y": b["y"], "w": b["w"], "h": b["h"],
          "start_angle": b["start"], "end_angle": b["end"], "color": b["color"], "arc_width": b["width"]},
+        # kW gauge-ring: red `arc` bound to `day` (the int-kW carrier), concentric just inside the battery
+        # ring. Fills with load (firmware scales day/31 → see _GKL_KW_RING note). No extra feed — rides the
+        # same day=kW that drives the hero number.
+        {"widget": "arc", "type": "day", "x": k["x"], "y": k["y"], "w": k["w"], "h": k["h"],
+         "start_angle": k["start"], "end_angle": k["end"], "color": k["color"], "arc_width": k["width"]},
     ]
 
 
