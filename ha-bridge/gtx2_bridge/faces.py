@@ -516,8 +516,11 @@ _GKL_UNIT_X = 290                                       # centre x of the baked 
 # gap BELOW the kW hero so it never competes with it. The number reuses the WHITE `Clk` glyph font
 # (zero new assets — see build_dial_face's per-name font dedup) at a small cell; the heart is a red
 # bg-baked icon. kW stays the sole big-red hero.
-_GKL_HR_Y, _GKL_HR_H, _GKL_HR_CELL_W = 400, 40, 66      # HR row: top-y, cell height (small), BPM cell width
-_GKL_HR_NUM_X = 254                                     # centre x of the live BPM number cell (right of the heart)
+_GKL_HR_Y, _GKL_HR_H, _GKL_HR_CELL_W = 400, 40, 110     # HR row: top-y, cell height (small), BPM cell width.
+#   CELL_W 66->110 (JP on-glass 2026-07-16): Clk scales to the h=40 cell (~24px/digit), so a 3-digit
+#   BPM (e.g. 128 => 72px) overran the old 66 cell and clipped both sides once centred. 110 fits 3
+#   digits + margin; centre-aligned, so the extra width is just viewport, digits still sit at NUM_X.
+_GKL_HR_NUM_X = 258                                     # centre x of the live BPM number cell (right of the heart)
 _GKL_HR_GLYPH = dict(cx=196, cy=419, color="#FF3B30")   # baked heart icon (small, red) left of the BPM
 
 
