@@ -194,9 +194,10 @@ def test_grid_live_blob_valid_capped_and_has_live_widgets():
     dj = json.loads(parsed.get("dial.json"))
     bound = {(it["widget"], it["type"]) for it in dj["item"]}
     assert ("icon", "background") in bound
-    for t in ("hour", "min", "date"):                         # HH:MM clock + integer-kW hero (date)
+    for t in ("hour", "min", "day"):                          # HH:MM clock + integer-kW hero on `day`
         assert ("text", t) in bound, f"missing live widget {t}"
     assert ("text", "second") not in bound                    # tenths widget dropped (integer kW)
+    assert ("text", "date") not in bound                      # NOT `date` (compound field garbles numbers)
     fonts = {e["name"] for e in json.loads(parsed.get("file.json"))["item"]}
     assert fonts == {"Clk", "Kw"}, fonts                      # clock digits (white) + kW digits (red)
     # every image asset (bg + the 20 glyph PNGs) must honour the HW match cap

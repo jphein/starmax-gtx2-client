@@ -537,9 +537,10 @@ def _grid_live_widgets() -> List[dict]:
              font="Clk", color=white, nw=2),
         _txt("min", _GKL_MIN_X + _GKL_CLK_DW // 2, _GKL_CLK_Y, _GKL_CLK_DW, _GKL_CLK_H,
              font="Clk", color=white, nw=2),
-        _txt("date", _GKL_INT_X, _GKL_KW_Y, _GKL_KW_CELL_W, _GKL_KW_H,
-             font="Kw", color=kw, nw=1),    # integer kW hero (0-12, up to 2 digits)
-    ]
+        _txt("day", _GKL_INT_X, _GKL_KW_Y, _GKL_KW_CELL_W, _GKL_KW_H,
+             font="Kw", color=kw, nw=1),    # integer kW hero on `day` (day-of-month 1-31; kW 0-12 fits).
+    ]                                       # NOT `date` — that's the compound field (unit_count=11) that
+    #                                         garbled the number to a phantom ~70 (lucid's table 2026-07-16).
 
 
 def _cap_blob_assets(blob: bytes, cap: int) -> bytes:
@@ -678,10 +679,14 @@ _BM_CLK_Y = 76
 # `date` is a small FIXED complication slot that truncates a prominent number — which is why kW can't
 # live there). Tiny values would fit any slot and hide the clipping; consistent big values expose it.
 _BM_VAL_H, _BM_VAL_W = 40, 112
-# grid cells (label, binding, font-name) in row-major order — the font NAME groups colour + digit size
+# grid cells (label, binding, font-name) in row-major order — the font NAME groups colour + digit size.
+# LABELS carry the real firmware semantics (lucid's authoritative table 2026-07-16) so JP reads the map
+# right: `day`=day-of-month 1-31 (a plain number — the integer-kW HOME); `date`=formatted/compound field
+# (unit_count=11, GARBLES a bare digit-font number → the "~70" phantom); `week`=weekday(array);
+# `month`=month(array). The binding (2nd tuple field) is still the raw widget `type`.
 _BM_CELLS = (
-    ("date", "date", "Am"), ("day", "day", "Am"), ("month", "month", "Am"),
-    ("week", "week", "Am"), ("hourhi", "hourhi", "Cy"), ("hourlo", "hourlo", "Cy"),
+    ("date(fmt)", "date", "Am"), ("day 1-31", "day", "Am"), ("month(arr)", "month", "Am"),
+    ("week=wkdy", "week", "Am"), ("hourhi", "hourhi", "Cy"), ("hourlo", "hourlo", "Cy"),
     ("minhi", "minhi", "Cy"), ("minlo", "minlo", "Cy"), ("step", "step", "Gr"),
     ("heart", "heart", "Gr"), ("distance", "distance", "Gr"), ("calorie", "calorie", "Gr"),
     ("battery", "battery", "Gr"), ("steplist", "steplist", "Gr"),
