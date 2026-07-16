@@ -202,7 +202,76 @@ def _bmp_bytes(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def image_to_blob(img: Image.Image, *, name: str = "NOTIFY", preview_size: int = PREVIEW) -> bytes:
+# LZ4-block match-length cap — HW-CRITICAL for near-solid faces.
+# HW-PROVEN on the spare 2026-07-15: the GTX2's minimal LZ4 decoder GARBLES (renders black/corrupt)
+# any image asset whose LZ4 has a match longer than ~this. A near-solid face (e.g. the grid gauge on
+# a black bg) compresses to matches up to ~178 KB; the captured vendor dial's longest match is 858 B,
+# so the watch is never tested past ~1 KB. cap=2048 renders CLEAN on hardware; 512 is a belt-and-
+# suspenders floor (under the vendor's proven 858). cap_lz4_matches splits long matches into short
+# ones, byte-identical on decode — and is COMPRESSOR-AGNOSTIC (operates on the finished block) so the
+# HA custom_component applies the same cap after its cramjam compressor.
+GRID_STATIC_MAX_MATCH = 2048
+
+
+def cap_lz4_matches(block: bytes, cap: int) -> bytes:
+    """Re-encode an LZ4 *block* so no match exceeds ``cap`` bytes (splitting long matches into several
+    short ones). Decodes byte-identically; works on any standard LZ4 block regardless of the
+    compressor that produced it (lz4.block, cramjam, …). See :data:`GRID_STATIC_MAX_MATCH`."""
+    def _ext(x: int) -> bytes:
+        out = bytearray()
+        while x >= 255:
+            out.append(255); x -= 255
+        out.append(x)
+        return bytes(out)
+
+    out = bytearray()
+    i, n = 0, len(block)
+    while i < n:
+        tok = block[i]; i += 1
+        ll = tok >> 4
+        if ll == 15:
+            while True:
+                b = block[i]; i += 1; ll += b
+                if b != 255:
+                    break
+        lits = block[i:i + ll]; i += ll
+        if i >= n:                                        # final sequence: literals only, no match
+            out.append((15 if ll >= 15 else ll) << 4)
+            if ll >= 15:
+                out += _ext(ll - 15)
+            out += lits
+            break
+        off = block[i] | (block[i + 1] << 8); i += 2
+        ml = tok & 0xf
+        if ml == 15:
+            while True:
+                b = block[i]; i += 1; ml += b
+                if b != 255:
+                    break
+        mlen = ml + 4
+        chunks, m = [], mlen                              # split into <=cap chunks, each >=4, same offset
+        while m > cap:
+            chunks.append(cap); m -= cap
+        if 0 < m < 4 and chunks:
+            chunks[-1] -= (4 - m); m = 4
+        if m:
+            chunks.append(m)
+        for k, cl in enumerate(chunks):
+            lk = len(lits) if k == 0 else 0
+            mk = cl - 4
+            out.append(((15 if lk >= 15 else lk) << 4) | (15 if mk >= 15 else mk))
+            if lk >= 15:
+                out += _ext(lk - 15)
+            if k == 0:
+                out += lits
+            out += off.to_bytes(2, "little")
+            if mk >= 15:
+                out += _ext(mk - 15)
+    return bytes(out)
+
+
+def image_to_blob(img: Image.Image, *, name: str = "NOTIFY", preview_size: int = PREVIEW,
+                  max_match: Optional[int] = None) -> bytes:
     """Pack a rendered 466x466 image into the native dial container (RGB565 + LZ4 background).
 
     Assets: ``dial.json`` + ``file.json`` (verbatim) + ``BG_0565.bmp`` + ``preview_0565.bmp``
@@ -211,18 +280,25 @@ def image_to_blob(img: Image.Image, *, name: str = "NOTIFY", preview_size: int =
 
     ``preview_size`` is the dial-picker thumbnail edge (default 256). Shrinking it is a real byte
     lever for the /local/ HTTPS path: a 256px preview costs ~2 KB LZ4, a 48px one ~0.4 KB.
+
+    ``max_match`` (default None): if set, cap every image asset's LZ4 match length to it via
+    :func:`cap_lz4_matches` — REQUIRED for near-solid faces or the watch renders black/garbled
+    (see :data:`GRID_STATIC_MAX_MATCH`). None = no cap (fine for high-entropy notification art).
     """
     if img.size != (W, H):
         img = img.resize((W, H))
     name = _safe_name(name)
-    bg_bytes = _bmp_bytes(img)
-    preview_bytes = _bmp_bytes(img.resize((preview_size, preview_size)))
+
+    def _enc(asset_name: str, bmp: bytes) -> bytes:
+        a = dialtranscode.encode_image(asset_name, bmp)   # type(1) + dims(3) + lz4 block
+        return a if max_match is None else a[:4] + cap_lz4_matches(a[4:], max_match)
+
     assets = [
         ("dial.json", json.dumps(_manifest(name), separators=(",", ":")).encode("utf-8")),
         ("file.json", json.dumps({"item": [], "fade_item": []},
                                  separators=(",", ":")).encode("utf-8")),
-        ("BG_0565.bmp", dialtranscode.encode_image("BG_0565.bmp", bg_bytes)),
-        ("preview_0565.bmp", dialtranscode.encode_image("preview_0565.bmp", preview_bytes)),
+        ("BG_0565.bmp", _enc("BG_0565.bmp", _bmp_bytes(img))),
+        ("preview_0565.bmp", _enc("preview_0565.bmp", _bmp_bytes(img.resize((preview_size, preview_size))))),
     ]
     blob = dialfmt.build_blob(name, assets)
     dialfmt.parse_blob(blob)   # fail fast: never hand a malformed container to the radio
@@ -397,10 +473,15 @@ def render_grid_static(watts: float, *, max_w: int = DEFAULT_MAX_W) -> Image.Ima
 
 
 def build_grid_static_blob(watts: float, *, max_w: int = DEFAULT_MAX_W,
-                           name: str = "GRIDWATTS", preview_size: int = 48) -> bytes:
+                           name: str = "GRIDWATTS", preview_size: int = 40) -> bytes:
     """Render the flat < 8 KB static grid-watts face + pack it as a native dial container.
 
     This is what the /local/ path serves (staged to HA www, fetched by the holding node via
     script.gtx2_<watch>_push_face). Static bg-only container (no live widgets) — re-push to update.
+
+    The LZ4 match length is capped to GRID_STATIC_MAX_MATCH (HW-proven: uncapped, the near-solid
+    face's ~178 KB matches render black/garbled on the watch's minimal decoder). preview_size 40
+    keeps every value < 8 KB with margin after the cap's overhead.
     """
-    return image_to_blob(render_grid_static(watts, max_w=max_w), name=name, preview_size=preview_size)
+    return image_to_blob(render_grid_static(watts, max_w=max_w), name=name,
+                         preview_size=preview_size, max_match=GRID_STATIC_MAX_MATCH)

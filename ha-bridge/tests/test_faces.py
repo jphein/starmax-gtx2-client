@@ -121,3 +121,60 @@ def test_grid_static_blob_is_deterministic():
     """Watts-only (no clock/time/random) → pure watts-in/bytes-out, so the VM-local component can
     cache/executor it safely and re-push only on value change."""
     assert faces.build_grid_static_blob(1158) == faces.build_grid_static_blob(1158)
+
+
+def _max_lz4_match(lz4_block: bytes) -> int:
+    """Longest match length in a raw LZ4 block (for the HW match-cap invariant)."""
+    i, n, mm = 0, len(lz4_block), 0
+    while i < n:
+        tok = lz4_block[i]; i += 1
+        ll = tok >> 4
+        if ll == 15:
+            while lz4_block[i] == 255:
+                ll += 255; i += 1
+            ll += lz4_block[i]; i += 1
+        i += ll
+        if i >= n:
+            break
+        i += 2
+        ml = tok & 0xf
+        if ml == 15:
+            while lz4_block[i] == 255:
+                ml += 255; i += 1
+            ml += lz4_block[i]; i += 1
+        mm = max(mm, ml + 4)
+    return mm
+
+
+@pytest.mark.parametrize("watts", [0, 934, 1838, 6000, 11800, 15000])
+def test_grid_static_blob_caps_lz4_match_length(watts):
+    """HW-CRITICAL: the watch's minimal LZ4 decoder garbles matches longer than
+    GRID_STATIC_MAX_MATCH — a near-solid face makes ~178 KB matches uncapped. Every image asset's
+    LZ4 must stay <= the cap (proven clean on hardware at cap=2048, 2026-07-15)."""
+    parsed = dialfmt.parse_blob(faces.build_grid_static_blob(watts))
+    for asset_name in ("BG_0565.bmp", "preview_0565.bmp"):
+        a = parsed.get(asset_name)
+        a = a.encode() if isinstance(a, str) else a
+        assert _max_lz4_match(a[4:]) <= faces.GRID_STATIC_MAX_MATCH, \
+            f"{watts} W {asset_name}: match > cap → will render garbled on the watch"
+
+
+def test_grid_static_blob_pixels_survive_the_cap():
+    """The match-cap re-encode must be LOSSLESS: the capped BG asset decodes to the exact rendered
+    pixels (cap only changes the compression structure, never the image)."""
+    parsed = dialfmt.parse_blob(faces.build_grid_static_blob(1838))
+    a = parsed.get("BG_0565.bmp"); a = a.encode() if isinstance(a, str) else a
+    atype, w, h, raw = dialtranscode.decode_image(a)
+    src = dialtranscode.decode_image(
+        dialtranscode.encode_image("BG_0565.bmp", faces._bmp_bytes(faces.render_grid_static(1838))))
+    assert (atype, w, h, raw) == src        # capped == uncapped after decode → pixel-identical
+
+
+def test_cap_lz4_matches_is_lossless_and_bounded():
+    """cap_lz4_matches on an arbitrary LZ4 block: decodes byte-identically + honours the cap."""
+    import lz4.block
+    raw = (bytes([5, 7, 10]) * 60000)                        # a long near-flat run
+    block = lz4.block.compress(raw, store_size=False)
+    capped = faces.cap_lz4_matches(block, 512)
+    assert lz4.block.decompress(capped, uncompressed_size=len(raw)) == raw
+    assert _max_lz4_match(capped) <= 512
