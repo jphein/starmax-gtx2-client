@@ -69,6 +69,24 @@ def test_gridwatts_deadband():
     assert logic.gridwatts_should_push(1000, 1000, 0, 121)             # heartbeat
 
 
+def test_node_suffix_parity():
+    from custom_components.gtx2.const import NODE_SUFFIX
+    # Engine parity with gtx2_command_routing.yaml — sync_time drives the node's set_time service.
+    assert NODE_SUFFIX["sync_time"] == "set_time"
+    for a in ("buzz", "stop_buzz", "read_health", "read_state", "release_link",
+              "push_weather", "activate", "set_alarm", "switch_dial", "push_face"):
+        assert NODE_SUFFIX[a] == a
+
+
+def test_all_services_is_stable_set():
+    from custom_components.gtx2.const import ALL_SERVICES
+    assert len(ALL_SERVICES) == len(set(ALL_SERVICES)) == 18
+    for s in ("buzz", "push_weather", "set_alarm", "switch_dial", "push_text",
+              "push_text_label", "push_notification", "push_face",
+              "media_play_pause", "media_next", "media_prev", "find_my_phone"):
+        assert s in ALL_SERVICES
+
+
 def test_fallback_payloads_match_bridge_contract():
     assert logic.fallback_payload("buzz", "AA:BB", {}) == \
         {"command": "find", "mac": "AA:BB", "params": {"duration": 5}}

@@ -1,52 +1,220 @@
-push_face:
-  name: Push face
-  description: >-
-    Render the grid-watts gauge at the given watts and push it to a watch as a chunked
-    API-direct dial face (dial 25041). Resolves the holding node from sensor.gtx2_<watch>_holder
-    and streams the ~35 KB face in ~6 KB chunks over the ESPHome API (no blobd / no firewall).
+# gtx2.* services — routed holder-first, MQTT host-bridge fallback second (engine parity with the
+# retired gtx2_command_routing.yaml). Media dispatch services (media_play_pause/next/prev,
+# find_my_phone) are registered by media.py (Task 9) and documented there.
+# NB: the watch selector is inlined per service (a YAML anchor would leave a phantom top-level key
+# that HA reads as an unregistered service).
+
+buzz:
+  name: Buzz
+  description: Ring/buzz a watch to find it. Host-bridge fallback when no node holds the link.
   fields:
     watch:
       name: Watch
-      description: Which watch to push to.
       required: true
       example: daily
-      selector:
-        select:
-          options:
-            - daily
-            - spare
-            - watch3
-    watts:
-      name: Watts
-      description: Signed grid power (>=0 import, <0 export) baked into the gauge.
+      selector: { select: { options: [daily, spare, watch3] } }
+    duration:
+      name: Duration
+      description: Buzz seconds (host-bridge path only).
+      required: false
+      example: 5
+      selector: { number: { min: 1, max: 60, step: 1, unit_of_measurement: s, mode: box } }
+
+stop_buzz:
+  name: Stop buzz
+  description: Stop an active buzz. NODE-ONLY — no host-bridge fallback (warns + no-op if no holder).
+  fields:
+    watch:
+      name: Watch
       required: true
-      example: 1158
-      selector:
-        number:
-          min: -20000
-          max: 20000
-          step: 1
-          unit_of_measurement: W
-          mode: box
+      example: daily
+      selector: { select: { options: [daily, spare, watch3] } }
+
+sync_time:
+  name: Sync time
+  description: Sync the watch clock to now (node set_time; host-bridge set-time fallback).
+  fields:
+    watch:
+      name: Watch
+      required: true
+      example: daily
+      selector: { select: { options: [daily, spare, watch3] } }
+
+read_health:
+  name: Read health
+  description: Pull health/history record summary (node read_health; host-bridge sync-health fallback).
+  fields:
+    watch:
+      name: Watch
+      required: true
+      example: daily
+      selector: { select: { options: [daily, spare, watch3] } }
+
+read_state:
+  name: Read state
+  description: Read watch state. NODE-ONLY (warns + no-op if no holder).
+  fields:
+    watch:
+      name: Watch
+      required: true
+      example: daily
+      selector: { select: { options: [daily, spare, watch3] } }
+
+release_link:
+  name: Release link
+  description: Drop the node's BLE link to the watch. NODE-ONLY (warns + no-op if no holder).
+  fields:
+    watch:
+      name: Watch
+      required: true
+      example: daily
+      selector: { select: { options: [daily, spare, watch3] } }
+
+activate:
+  name: Activate
+  description: Companion handshake (bind + enable). Host-bridge fallback available.
+  fields:
+    watch:
+      name: Watch
+      required: true
+      example: daily
+      selector: { select: { options: [daily, spare, watch3] } }
+
+push_weather:
+  name: Push weather
+  description: >-
+    Fetch weather.home (°F) + daily forecast, convert to °C, map the condition (#25 table) and push
+    ONE frame to the watch. Skips entirely when weather.home is unavailable (never 0/0/0/0).
+  fields:
+    watch:
+      name: Watch
+      required: true
+      example: daily
+      selector: { select: { options: [daily, spare, watch3] } }
+
+set_alarm:
+  name: Set alarm
+  description: >-
+    [INFERRED opcode] Set an alarm slot. watch/index/hour/minute/enabled all optional — when omitted
+    they default from select.gtx2_push_target + number.gtx2_alarm_index + time.gtx2_alarm_time +
+    switch.gtx2_alarm_enabled (the Push-view button binds with no args). NODE-ONLY.
+  fields:
+    watch:
+      name: Watch
+      required: false
+      example: daily
+      selector: { select: { options: [daily, spare, watch3] } }
+    index:
+      name: Slot
+      required: false
+      example: 0
+      selector: { number: { min: 0, max: 2, step: 1, mode: box } }
+    hour:
+      name: Hour
+      required: false
+      example: 7
+      selector: { number: { min: 0, max: 23, step: 1, mode: box } }
+    minute:
+      name: Minute
+      required: false
+      example: 30
+      selector: { number: { min: 0, max: 59, step: 1, mode: box } }
+    enabled:
+      name: Enabled
+      required: false
+      example: true
+      selector: { boolean: }
+
+switch_dial:
+  name: Switch dial
+  description: >-
+    [INFERRED opcode] Switch to an installed watch face. watch/dial_id optional — when omitted they
+    default from select.gtx2_push_target + select.gtx2_dial (label "Name (ID)"). NODE-ONLY.
+  fields:
+    watch:
+      name: Watch
+      required: false
+      example: daily
+      selector: { select: { options: [daily, spare, watch3] } }
     dial_id:
       name: Dial ID
-      description: Custom dial id to install the face as (default 25041 = grid-watts gauge).
+      required: false
+      example: 25023
+      selector: { number: { min: 1, max: 65535, mode: box } }
+
+push_text:
+  name: Push text (rendered face)
+  description: >-
+    GATED — render text to a dial face via blobd (10.0.6.129:8088) and push it. watch/text optional
+    (default from select.gtx2_push_target + text.gtx2_push_text). NODE-ONLY; no-ops until blobd live.
+  fields:
+    watch:
+      name: Watch
+      required: false
+      example: daily
+      selector: { select: { options: [daily, spare, watch3] } }
+    text:
+      name: Text
+      required: false
+      example: "meeting in 5"
+      selector: { text: }
+
+push_text_label:
+  name: Push text (glanceable / city line)
+  description: >-
+    Ride the weather city field with short text + live temperature (condition = clear). watch/text
+    optional (default from select.gtx2_push_target + text.gtx2_push_text). NODE-ONLY.
+  fields:
+    watch:
+      name: Watch
+      required: false
+      example: daily
+      selector: { select: { options: [daily, spare, watch3] } }
+    text:
+      name: Text
+      required: false
+      example: "hi jp"
+      selector: { text: }
+
+push_notification:
+  name: Push notification
+  description: >-
+    Render a notification watch-face on the katana host-bridge and push it. HOST-BRIDGE ONLY.
+    title/body default from text.gtx2_notify_title / text.gtx2_notify_body; footer defaults to now HH:MM.
+  fields:
+    watch:
+      name: Watch
+      required: true
+      example: daily
+      selector: { select: { options: [daily, spare, watch3] } }
+    title: { name: Title, required: false, example: "Front Door", selector: { text: } }
+    body: { name: Body, required: false, example: "Motion detected", selector: { text: } }
+    footer: { name: Footer, required: false, example: "14:32", selector: { text: } }
+
+push_face:
+  name: Push face (grid-watts gauge)
+  description: >-
+    Fetch the rendered gauge from blobd and stream it to the holder as a chunked dial face
+    (dial 25041). Reports delivery, not display.
+  fields:
+    watch:
+      name: Watch
+      required: true
+      example: daily
+      selector: { select: { options: [daily, spare, watch3] } }
+    watts:
+      name: Watts
+      description: Signed grid power (>=0 import, <0 export).
+      required: true
+      example: 1158
+      selector: { number: { min: -20000, max: 20000, step: 1, unit_of_measurement: W, mode: box } }
+    dial_id:
+      name: Dial ID
       required: false
       example: 25041
-      selector:
-        number:
-          min: 1
-          max: 65535
-          mode: box
+      selector: { number: { min: 1, max: 65535, mode: box } }
     max_w:
       name: Full-scale watts
-      description: Arc full-scale for the gauge (default 12000 = JP's 0-12 kW scale).
       required: false
       example: 12000
-      selector:
-        number:
-          min: 1000
-          max: 50000
-          step: 500
-          unit_of_measurement: W
-          mode: box
+      selector: { number: { min: 1000, max: 50000, step: 500, unit_of_measurement: W, mode: box } }

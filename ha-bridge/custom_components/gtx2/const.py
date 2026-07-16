@@ -69,6 +69,33 @@ GRIDWATTS_DEADBAND_W = 100
 GRIDWATTS_MIN_INTERVAL_S = 90
 GRIDWATTS_HEARTBEAT_S = 120
 
+# action -> node ESPHome service suffix. Engine parity with gtx2_command_routing.yaml:
+# the `sync_time` action drives the node's `set_time` service; everything else is 1:1.
+NODE_SUFFIX = {
+    "buzz": "buzz", "stop_buzz": "stop_buzz", "sync_time": "set_time",
+    "read_health": "read_health", "read_state": "read_state",
+    "release_link": "release_link", "push_weather": "push_weather",
+    "activate": "activate", "set_alarm": "set_alarm",
+    "switch_dial": "switch_dial", "push_face": "push_face",
+}
+
+# Weather source (°F; converted to °C on the wire). Hardcoded per gtx2_periodic_sync.yaml.
+WEATHER_ENTITY = "weather.home"
+
+# Face-push seam (Task 7): luna's locked blobd host. Configurable via options (Task 10).
+BLOBD_BASE_DEFAULT = "http://10.0.6.129:8088"
+GRIDWATTS_SOURCE_DEFAULT = "sensor.total_grid_power"
+
+# push_text rides the blobd render-on-fetch face at this dial id (gtx2_command_routing.yaml).
+PUSH_TEXT_DIAL_ID = 25040
+
+# Default watch roster before the options flow (Task 10) fills real MACs. NO real MAC ever here.
+DEFAULT_WATCHES: dict[str, dict] = {
+    "daily": {"name": "Daily", "mac": ""},
+    "spare": {"name": "Spare", "mac": ""},
+    "watch3": {"name": "Watch3", "mac": ""},
+}
+
 # ---------------------------------------------------------------------------
 # Registered gtx2.* service names — the single source of truth. The dashboard
 # lane's contract test imports ALL_SERVICES to assert every dashboard-bound
