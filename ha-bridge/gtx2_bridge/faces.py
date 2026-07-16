@@ -506,7 +506,10 @@ _GKL_CLK_Y, _GKL_CLK_H, _GKL_CLK_DW = 118, 108, 136     # clock digit cell (hour
 #   DW widened 96->136: a 2-digit pair renders at glyph_w=int(h*0.6)=64 => 128 px, which CLIPPED the old
 #   96 px cell bbox (JP on-glass). 136 fits 128 + padding.
 _GKL_HR_X, _GKL_MIN_X = 81, 249                         # left x of hour / min pair — repositioned for DW=136 around the centre colon
-_GKL_KW_Y, _GKL_KW_H, _GKL_KW_CELL_W = 296, 88, 104     # kW HERO row: top-y, height (big), 2-digit cell width
+_GKL_KW_Y, _GKL_KW_H, _GKL_KW_CELL_W = 296, 88, 118     # kW HERO row: top-y, height, 2-digit cell width
+#   CELL_W widened 104->118: a 2-digit value renders glyph_w=int(88*0.6)=52 => 104, which exactly
+#   filled the old 104 cell (edge-clip risk); 118 gives padding so nothing clips.
+_GKL_BATT_RING = dict(x=8, y=8, w=450, h=450, start=225, end=135, color="#3FA35C", width=8)  # battery %% edge-arc
 _GKL_INT_X = 185                                        # centre x of the integer-kW digit cell (shifted left for unit clearance)
 _GKL_UNIT_X = 290                                       # centre x of the baked "kW" unit — spaced clear of a 2-digit number (was 272, too close)
 
@@ -527,13 +530,15 @@ def render_grid_live() -> Image.Image:
 
 
 def _grid_live_widgets() -> List[dict]:
-    """The THREE LIVE native text widgets: HH + MM real clock (font ``Clk``, white) + the INTEGER-kW
-    hero (bound to the ``date`` field, font ``Kw``, import-red, 2-digit cell). No tenths widget — the
-    value is whole kW (see :func:`encode_grid_live`); the RTC fields are read via set_time_custom."""
+    """FOUR LIVE native widgets: HH + MM real clock (font ``Clk``, white) + the INTEGER-kW hero (bound
+    to the ``day`` field, font ``Kw``, import-red, 2-digit cell) + a battery %% edge-ring (``arc`` bound
+    to ``battery``). No tenths widget — the value is whole kW (see :func:`encode_grid_live`); the RTC
+    fields are read via set_time_custom, and battery is the watch's own sensor (live, no push)."""
     def _txt(binding, cx, y, w, h, *, font, color, nw=1):
         return {"widget": "text", "type": binding, "x": cx - w // 2, "y": y, "w": w, "h": h,
                 "color": color, "align": "center", "min_numwidth": nw, "font": font}
     white, kw = "#FFFFFF", "#FF3B30"
+    b = _GKL_BATT_RING
     return [
         _txt("hour", _GKL_HR_X + _GKL_CLK_DW // 2, _GKL_CLK_Y, _GKL_CLK_DW, _GKL_CLK_H,
              font="Clk", color=white, nw=2),
@@ -541,8 +546,12 @@ def _grid_live_widgets() -> List[dict]:
              font="Clk", color=white, nw=2),
         _txt("day", _GKL_INT_X, _GKL_KW_Y, _GKL_KW_CELL_W, _GKL_KW_H,
              font="Kw", color=kw, nw=1),    # integer kW hero on `day` (day-of-month 1-31; kW 0-12 fits).
-    ]                                       # NOT `date` — that's the compound field (unit_count=11) that
-    #                                         garbled the number to a phantom ~70 (lucid's table 2026-07-16).
+        #                                     NOT `date` — the compound field that garbled to ~70.
+        # battery %% edge-ring: native `arc` bound to `battery` (the watch's own charge sensor →
+        # populates LIVE, no push/feed). Full-canvas inset, top arc w/ bottom gap, clear of clock + kW.
+        {"widget": "arc", "type": "battery", "x": b["x"], "y": b["y"], "w": b["w"], "h": b["h"],
+         "start_angle": b["start"], "end_angle": b["end"], "color": b["color"], "arc_width": b["width"]},
+    ]
 
 
 def _cap_blob_assets(blob: bytes, cap: int) -> bytes:
