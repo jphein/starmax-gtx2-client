@@ -437,9 +437,11 @@ views:
       - type: grid
         cards:
           - type: heading
-            heading: Trends — both watches (24 h)
+            heading: Trends — the fleet (24 h)
             heading_style: subtitle
             icon: mdi:chart-line
+          # all three watches graphed; watch3's line is absent/flat until it's configured
+          # (history-graph tolerates a missing entity gracefully — no card error).
           - type: history-graph
             title: Heart rate
             hours_to_show: 24
@@ -448,6 +450,8 @@ views:
                 name: Daily HR
               - entity: sensor.gtx2_spare_heart_rate
                 name: Spare HR
+              - entity: sensor.gtx2_watch3_heart_rate
+                name: Watch 3 HR
           - type: history-graph
             title: Steps
             hours_to_show: 24
@@ -456,11 +460,13 @@ views:
                 name: Daily
               - entity: sensor.gtx2_spare_steps
                 name: Spare
+              - entity: sensor.gtx2_watch3_steps
+                name: Watch 3
           - type: markdown
             content: >
-              Both planes populate once the dedicated `gtx2-daily` / `gtx2-spare`
-              nodes are flashed (each holds its watch's link + polls). Read
-              *unavailable* until then — nothing errors.
+              Each plane populates once its watch's holding node reports; **watch 3**
+              appears when it's configured in the integration. Read *unavailable*
+              until then — nothing errors.
 
   # ╔═══════════════════════════════════════════════════════════════════════╗
   # ║  VIEW 3 · STATUS & MAINTENANCE                                         ║
@@ -503,10 +509,14 @@ views:
                 name: Daily room
               - entity: sensor.gtx2_spare_room
                 name: Spare room
+              - entity: sensor.gtx2_watch3_room
+                name: Watch 3 room
               - entity: binary_sensor.gtx2_daily_present
                 name: Daily
               - entity: binary_sensor.gtx2_spare_present
                 name: Spare
+              - entity: binary_sensor.gtx2_watch3_present
+                name: Watch 3
           # follow-me kill switch: toggling the automation off stops lights reacting to presence
           # (presence sensors keep tracking). Native automation enable/disable — persists restarts.
           - type: entities

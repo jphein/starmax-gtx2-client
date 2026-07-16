@@ -33,7 +33,7 @@ views:
           Bridge {% if is_state('binary_sensor.gtx2_bridge_online','on') %}**up**{% else %}**down**{% endif %} ·
           daily {% if is_state('binary_sensor.gtx2_daily_connected','on') %}**linked**{% else %}—{% endif %} ·
           spare {% if is_state('binary_sensor.gtx2_spare_connected','on') %}**linked**{% else %}—{% endif %} ·
-          **{{ states('sensor.gtx2_detected_watches') | int(0) }}** in range · {{ states('sensor.gtx2_last_result') }}
+          {% if states('binary_sensor.gtx2_watch3_connected') not in ['unknown', 'unavailable'] %}watch3 {% if is_state('binary_sensor.gtx2_watch3_connected','on') %}**linked**{% else %}—{% endif %} · {% endif %}**{{ states('sensor.gtx2_detected_watches') | int(0) }}** in range · {{ states('sensor.gtx2_last_result') }}
 
       - type: glance
         title: Daily watch
@@ -101,6 +101,13 @@ views:
         cards:
           - { type: button, name: Notify daily, icon: mdi:message-badge, tap_action: { action: perform-action, perform_action: gtx2.push_notification, data: { watch: daily } } }
           - { type: button, name: Notify spare, icon: mdi:message-badge-outline, tap_action: { action: perform-action, perform_action: gtx2.push_notification, data: { watch: spare } } }
+          # Notify watch3 — gated; appears once watch3 is configured in the integration
+          - type: button
+            name: Notify watch3
+            icon: mdi:message-badge
+            visibility:
+              - { condition: state, entity: binary_sensor.gtx2_watch3_connected, state_not: unavailable }
+            tap_action: { action: perform-action, perform_action: gtx2.push_notification, data: { watch: watch3 } }
 
       - type: markdown
         content: >
@@ -188,12 +195,51 @@ views:
             needle: true
             severity: { red: 85, yellow: 90, green: 95 }
 
+      # Watch 3 — gated; appears once watch3 is configured in the integration
+      - type: markdown
+        content: "## 🏃 Watch 3"
+        visibility:
+          - { condition: state, entity: binary_sensor.gtx2_watch3_connected, state_not: unavailable }
+      - type: horizontal-stack
+        visibility:
+          - { condition: state, entity: binary_sensor.gtx2_watch3_connected, state_not: unavailable }
+        cards:
+          - type: gauge
+            entity: sensor.gtx2_watch3_steps
+            name: Steps
+            min: 0
+            max: 8000
+            needle: true
+            severity: { red: 0, yellow: 3000, green: 6000 }
+          - type: gauge
+            entity: sensor.gtx2_watch3_calories
+            name: Calories
+            unit: kcal
+            min: 0
+            max: 600
+            needle: true
+            severity: { red: 0, yellow: 250, green: 450 }
+      - type: horizontal-stack
+        visibility:
+          - { condition: state, entity: binary_sensor.gtx2_watch3_connected, state_not: unavailable }
+        cards:
+          - { type: tile, entity: sensor.gtx2_watch3_heart_rate, name: Heart rate, icon: mdi:heart-pulse, color: pink }
+          - type: gauge
+            entity: sensor.gtx2_watch3_spo2
+            name: SpO₂
+            unit: "%"
+            min: 85
+            max: 100
+            needle: true
+            severity: { red: 85, yellow: 90, green: 95 }
+
       - type: history-graph
-        title: Heart rate — both watches (24 h)
+        title: Heart rate — the fleet (24 h)
         hours_to_show: 24
         entities:
           - { entity: sensor.gtx2_daily_heart_rate, name: Daily }
           - { entity: sensor.gtx2_spare_heart_rate, name: Spare }
+          - { entity: sensor.gtx2_watch3_heart_rate, name: Watch 3 }
       - type: entities
         title: Devices
         show_header_toggle: false
@@ -203,6 +249,8 @@ views:
           - { entity: sensor.gtx2_daily_link_rssi, name: Daily link RSSI }
           - { entity: sensor.gtx2_spare_firmware, name: Spare firmware build }
           - { entity: sensor.gtx2_spare_link_rssi, name: Spare link RSSI }
+          - { entity: sensor.gtx2_watch3_firmware, name: Watch 3 firmware build }
+          - { entity: sensor.gtx2_watch3_link_rssi, name: Watch 3 link RSSI }
       - type: markdown
         content: >
           Both planes populate when the dedicated `gtx2-daily` / `gtx2-spare`
@@ -229,8 +277,10 @@ views:
         entities:
           - { entity: sensor.gtx2_daily_room, name: Daily room }
           - { entity: sensor.gtx2_spare_room, name: Spare room }
+          - { entity: sensor.gtx2_watch3_room, name: Watch 3 room }
           - { entity: binary_sensor.gtx2_daily_present, name: Daily }
           - { entity: binary_sensor.gtx2_spare_present, name: Spare }
+          - { entity: binary_sensor.gtx2_watch3_present, name: Watch 3 }
       # follow-me kill switch (native automation toggle; presence tracking keeps running)
       - type: entities
         show_header_toggle: false
