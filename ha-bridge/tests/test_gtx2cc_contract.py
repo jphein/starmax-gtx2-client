@@ -21,7 +21,7 @@ import pytest
 
 yaml = pytest.importorskip("yaml")
 
-from custom_components.gtx2.const import ALL_SERVICES, METRICS, WATCHES
+from custom_components.gtx2.const import ALL_SERVICES, METRICS, NODE_ENTITY_IDS, WATCHES
 
 _TESTS_DIR = os.path.dirname(__file__)
 
@@ -63,8 +63,14 @@ def _watch_entities(w: str) -> set[str]:
     return ents
 
 
-CONTRACT_ENTITIES = _hub_entities().union(*(_watch_entities(w) for w in WATCHES))
+CONTRACT_ENTITIES = _hub_entities().union(*(_watch_entities(w) for w in WATCHES), set(NODE_ENTITY_IDS))
 CONTRACT_SERVICES = set(ALL_SERVICES)
+
+# Per-node online entities are an OPEN, options-driven set (a node added in the integration options
+# creates binary_sensor.gtx2_node_<short>_online with no dashboard edit — the primary uses an
+# auto-entities wildcard). So any `binary_sensor.gtx2_node_*` ref is contract-valid, not just the 5
+# defaults; this prefix also absorbs the wildcard's partial-token match.
+NODE_PREFIX = "binary_sensor.gtx2_node_"
 
 # Refs that LOOK retired but are intentionally kept — they belong to lanes OUT OF SCOPE for this
 # migration and SURVIVE package retirement, so the dashboards may reference them. Mirrors
@@ -113,7 +119,7 @@ def test_no_retired_helper_or_script_refs(path):
 @pytest.mark.parametrize("path", SCAN_FILES, ids=_ids(SCAN_FILES))
 def test_entity_refs_are_in_contract(path):
     refs = sorted(set(ENTITY_RE.findall(_read(path))))
-    unknown = [e for e in refs if e not in CONTRACT_ENTITIES]
+    unknown = [e for e in refs if e not in CONTRACT_ENTITIES and not e.startswith(NODE_PREFIX)]
     assert not unknown, f"{os.path.basename(path)} binds gtx2_* entities not in contract: {unknown}"
 
 
@@ -123,6 +129,22 @@ def test_service_refs_are_registered(path):
     assert refs, f"{os.path.basename(path)} references no gtx2.* services — the rebinding is missing"
     unknown = [s for s in refs if s not in CONTRACT_SERVICES]
     assert not unknown, f"{os.path.basename(path)} calls gtx2.* services not in ALL_SERVICES: {unknown}"
+
+
+def test_primary_has_node_autoentities():
+    """Primary Status view auto-adds nodes via an auto-entities wildcard — new nodes appear with no
+    dashboard edit. Guards the zero-edit behavior from silently regressing to a static list."""
+    txt = _read(_repo("dashboard", "gtx2-dashboard.yaml"))
+    assert "custom:auto-entities" in txt
+    assert "binary_sensor.gtx2_node_*_online" in txt
+
+
+def test_core_lists_default_node_entities():
+    """-core (zero-custom-JS) has no auto-entities, so its static Nodes card must list exactly the
+    integration's default node entities (const.NODE_ENTITY_IDS) — kept in sync as defaults change."""
+    txt = _read(_repo("dashboard", "gtx2-dashboard-core.yaml"))
+    for nid in NODE_ENTITY_IDS:
+        assert nid in txt, f"-core Nodes card missing default node entity {nid}"
 
 
 def test_compat_shim_routes_release_link():

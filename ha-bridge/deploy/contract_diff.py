@@ -58,6 +58,15 @@ FALLBACK_SERVICES = (
     # media / find-phone dispatch services (plan Task 9 + 11) — 4
     "media_play_pause", "media_next", "media_prev", "find_my_phone",
 )
+# Per-node online entities (options-driven, OPEN set) — the 5 defaults. NEW in the migration (no
+# pre-migration equivalent). Optional at the gate: only configured/live nodes appear (recon: 2 live).
+FALLBACK_NODE_ENTITY_IDS = (
+    "binary_sensor.gtx2_node_bedroom_online",
+    "binary_sensor.gtx2_node_kitchen_online",
+    "binary_sensor.gtx2_node_office_online",
+    "binary_sensor.gtx2_node_luna_online",
+    "binary_sensor.gtx2_node_shed_online",
+)
 
 # daily + spare are always configured. watch3 is optional: an empty MAC disables it, so its
 # entities are intentionally absent and the dashboard section auto-hides. Missing watch3 entities
@@ -109,15 +118,16 @@ def load_const():
 
 
 def resolve_contract():
-    """Return (watches, metrics, services, source_label) — real const tables if available, else plan."""
+    """Return (watches, metrics, services, node_entities, source) — real const tables if available."""
     const = load_const()
     if const is not None:
         watches = tuple(getattr(const, "WATCHES", None) or FALLBACK_WATCHES)
         metrics = tuple(getattr(const, "METRICS", None) or FALLBACK_METRICS)
         services = tuple(getattr(const, "ALL_SERVICES", None) or FALLBACK_SERVICES)
-        used_real = any(getattr(const, n, None) for n in ("METRICS", "ALL_SERVICES"))
-        return watches, metrics, services, ("const.py" if used_real else "const.py (partial→plan)")
-    return FALLBACK_WATCHES, FALLBACK_METRICS, FALLBACK_SERVICES, "plan-fallback"
+        nodes = tuple(getattr(const, "NODE_ENTITY_IDS", None) or FALLBACK_NODE_ENTITY_IDS)
+        used_real = any(getattr(const, n, None) for n in ("METRICS", "ALL_SERVICES", "NODE_ENTITY_IDS"))
+        return watches, metrics, services, nodes, ("const.py" if used_real else "const.py (partial→plan)")
+    return FALLBACK_WATCHES, FALLBACK_METRICS, FALLBACK_SERVICES, FALLBACK_NODE_ENTITY_IDS, "plan-fallback"
 
 
 def hub_entities() -> set[str]:
@@ -186,7 +196,7 @@ def live_services(base, token) -> set[str]:
 
 # --- Reporting -----------------------------------------------------------------------------------
 
-def print_contract(watches, metrics, services, source):
+def print_contract(watches, metrics, services, node_entities, source):
     print(f"GTX2 contract (source: {source})\n")
     hub = sorted(hub_entities())
     print(f"Hub entities ({len(hub)}):")
@@ -200,11 +210,15 @@ def print_contract(watches, metrics, services, source):
         for e in ents:
             print(f"  {e}")
         total += len(ents)
+    nodes = sorted(node_entities)
+    print(f"\nNode entities ({len(nodes)})  [NEW · options-driven open set · present-if-configured]:")
+    for e in nodes:
+        print(f"  {e}")
     print(f"\nServices ({len(services)}):")
     for s in sorted(services):
         print(f"  {DOMAIN}.{s}")
-    print(f"\nTOTAL: {total} entities, {len(services)} services "
-          f"({len(watches)} watches × {len(metrics)} metrics + hub controls)")
+    print(f"\nTOTAL: {total} watch+hub entities + {len(nodes)} node entities, {len(services)} services "
+          f"({len(watches)} watches × {len(metrics)} metrics + hub controls + per-node online)")
 
 
 def parse_baseline(path: str) -> set[str]:
@@ -227,11 +241,11 @@ RETIRING_DOMAINS = {"script", "input_text", "input_boolean", "input_number",
                     "input_select", "input_datetime", "automation"}
 
 
-def run_baseline_diff(path, watches, metrics, require_watch3) -> int:
+def run_baseline_diff(path, watches, metrics, node_entities, require_watch3) -> int:
     """Offline: classify a live snapshot into carried / new / retires / persists / protected."""
     baseline = parse_baseline(path)
     required, optional = build_entities(watches, metrics, require_watch3)
-    contract = required | optional
+    contract = required | optional | set(node_entities)  # node entities are NEW (not in baseline)
     oos = set(OUT_OF_SCOPE_HELPERS)
     shim = set(SHIMMED_REFS)
 
@@ -315,15 +329,15 @@ def main(argv=None) -> int:
                          f"retires (default: {os.path.basename(DEFAULT_BASELINE)} beside this tool)")
     args = ap.parse_args(argv)
 
-    watches, metrics, services, source = resolve_contract()
+    watches, metrics, services, node_entities, source = resolve_contract()
     required, optional = build_entities(watches, metrics, args.require_watch3)
 
     if args.offline_selftest:
-        print_contract(watches, metrics, services, source)
+        print_contract(watches, metrics, services, node_entities, source)
         return 0
 
     if args.baseline is not None:
-        return run_baseline_diff(args.baseline, watches, metrics, args.require_watch3)
+        return run_baseline_diff(args.baseline, watches, metrics, node_entities, args.require_watch3)
 
     if not args.token:
         print("error: no token — set $HA_TOKEN or pass --token "
@@ -347,6 +361,11 @@ def main(argv=None) -> int:
     missing_services = sorted(f"{DOMAIN}.{s}" for s in services if s not in have_services)
     collisions = find_collisions(have_entities, required | optional)
     missing_shims = sorted(s for s in SHIMMED_REFS if s not in have_entities)
+    # node entities are options-driven (open set): only configured/live nodes appear. Missing ones
+    # are INFO, never a gate failure — but surface which of the defaults are absent.
+    missing_nodes = sorted(n for n in node_entities if n not in have_entities)
+    live_nodes = sorted(n for n in have_entities
+                        if n.startswith("binary_sensor.gtx2_node_") and n.endswith("_online"))
 
     print(f"GTX2 contract-diff against {args.base} (source: {source})")
     print(f"  required entities: {len(required)}  optional: {len(optional)}  "
@@ -357,6 +376,14 @@ def main(argv=None) -> int:
               f"(watch3 likely disabled — OK):")
         for e in missing_optional:
             print(f"  · {e}")
+
+    print(f"\nINFO — nodes: {len(live_nodes)} live · {len(missing_nodes)} of the "
+          f"{len(node_entities)} defaults absent (options-driven; only configured nodes appear — "
+          f"never a gate failure):")
+    for n in live_nodes:
+        print(f"  ✓ {n}")
+    for n in missing_nodes:
+        print(f"  · {n} (absent)")
 
     ok = True
     if collisions:

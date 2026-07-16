@@ -270,6 +270,18 @@ views:
           - { entity: binary_sensor.gtx2_bridge_online, name: Bridge (katana) }
           - { entity: sensor.gtx2_detected_watches, name: Watches in BLE range }
           - { entity: sensor.gtx2_last_result, name: Last command result }
+      # Nodes — static list of the 5 default BLE proxies (zero-custom-JS build). The auto-adding
+      # version (new nodes appear with no edits) is on the primary dashboard's Nodes section.
+      - type: entities
+        title: Nodes
+        show_header_toggle: false
+        state_color: true
+        entities:
+          - { entity: binary_sensor.gtx2_node_bedroom_online, name: Bedroom }
+          - { entity: binary_sensor.gtx2_node_kitchen_online, name: Kitchen }
+          - { entity: binary_sensor.gtx2_node_office_online, name: Office / Laundry }
+          - { entity: binary_sensor.gtx2_node_luna_online, name: Luna's Room }
+          - { entity: binary_sensor.gtx2_node_shed_online, name: Shed }
       - type: glance
         title: Presence
         columns: 2

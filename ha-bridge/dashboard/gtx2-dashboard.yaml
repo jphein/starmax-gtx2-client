@@ -495,6 +495,41 @@ views:
               - entity: sensor.gtx2_last_result
                 name: Last command result
 
+      # ── Nodes (auto-adds any node the integration creates — ZERO dashboard edits) ──
+      #    auto-entities matches every binary_sensor.gtx2_node_*_online the hub exposes,
+      #    so a node added in the integration options appears here with no YAML change.
+      - type: grid
+        cards:
+          - type: heading
+            heading: Nodes
+            heading_style: subtitle
+            icon: mdi:access-point-network
+          - type: custom:auto-entities
+            card:
+              type: grid
+              columns: 2
+              square: false
+            card_param: cards
+            filter:
+              include:
+                - entity_id: "binary_sensor.gtx2_node_*_online"
+                  options:
+                    type: custom:mushroom-template-card
+                    entity: this.entity_id
+                    icon: mdi:access-point
+                    icon_color: "{{ 'green' if is_state('this.entity_id', 'on') else 'disabled' }}"
+                    primary: "{{ state_attr('this.entity_id', 'friendly_name') or 'this.entity_id' }}"
+                    secondary: "{{ state_attr('this.entity_id', 'room') or '—' }} · holds {{ state_attr('this.entity_id', 'holding') or 'none' }}"
+                    tap_action:
+                      action: more-info
+            sort:
+              method: friendly_name
+          - type: markdown
+            content: >
+              Every BLE-proxy node the integration knows about (from its options)
+              appears here automatically — online state, room, and which watch it's
+              currently **holding**. New nodes show up with *no dashboard edits*.
+
       - type: grid
         cards:
           - type: heading
