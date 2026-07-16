@@ -76,6 +76,9 @@ class GTX2Client : public Component,
   // --- SAFE commands (call from YAML lambdas: id(gtx2)->find(true); …) ---
   void find(bool on);                             // 0x18 buzz/find
   void set_time_now();                            // 0x02 sync clock from the time source
+  // 0x02 with a LIVE-VALUE encode: hour+minute = real clock, day = integer kW, second = tenths kW.
+  // Drives a date+second digit-widget face to show "X.X kW" live via a tiny command (no image re-push).
+  void set_time_custom(int hour, int minute, int second, int day);
   void request_health();                          // 0x0e read (activity/HR/SpO2)
   void request_state();                           // 0x05 + 0x16 (firmware / active face)
   void switch_dial(uint32_t dial_id);             // 0x16 [inferred] switch active face
@@ -84,6 +87,11 @@ class GTX2Client : public Component,
   // deletes a built-in/market face by its filename from the 0x16 list. See delete-opcode-RE.md.
   void delete_dial(uint32_t dial_id);
   void delete_dial_by_name(const std::string &dial_name);
+  // [FW] ACTIVATE/SET an installed face as the displayed one over 0x16 (operate {f1=SET(1), f2=dial_name}).
+  // Symmetric sibling of delete_dial (DELETE HW-proven). Install shows "well done" but never auto-switches
+  // the face; this is the candidate explicit remote activate. Test on spare before trusting.
+  void activate_dial(uint32_t dial_id);
+  void activate_dial_by_name(const std::string &dial_name);
   // [PROBE] Same nested DialInfo payload as switch_dial, but under a caller-chosen C1 opcode + flag —
   // sweep candidates (0xED / 0x6D / 0x16+flag=1) to find the REAL activate opcode (0x16-set +
   // D4-auto are both no-op on this watch). Temporary RE aid; drop once the opcode is captured.

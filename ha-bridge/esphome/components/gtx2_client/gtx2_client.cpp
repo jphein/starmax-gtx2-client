@@ -332,6 +332,22 @@ void GTX2Client::delete_dial_by_name(const std::string &dial_name) {
   this->send_frame_(gtx2_proto::build_dial_list_request(this->next_seq_()));
 }
 
+void GTX2Client::activate_dial(uint32_t dial_id) {
+  // Custom faces live on the watch as custom_id_<id>.bin (the wire name push installs).
+  this->activate_dial_by_name("custom_id_" + std::to_string(dial_id) + ".bin");
+}
+
+void GTX2Client::activate_dial_by_name(const std::string &dial_name) {
+  // [FW] SET the named face as the ACTIVE/displayed one over 0x16 (operate {f1=SET(1), f2=dial_name}) —
+  // the byte-symmetric sibling of delete_dial_by_name (DELETE(2) is HW-proven). The watch's own
+  // auto-activate-on-install is a no-op (install shows the "well done" success screen but never switches
+  // the face or lists it in the carousel), so this explicit SET is the candidate remote "show this face".
+  // Re-reads the 0x16 list after. [FW]-derived, not yet live-captured — test on the spare first.
+  ESP_LOGI(TAG, "[%s] activate dial -> %s [FW SET opcode]", this->node_(), dial_name.c_str());
+  this->send_frame_(gtx2_proto::build_dial_activate(dial_name, this->next_seq_()));
+  this->send_frame_(gtx2_proto::build_dial_list_request(this->next_seq_()));
+}
+
 void GTX2Client::probe_switch(uint32_t dial_id, uint32_t opcode, uint32_t flag) {
   // [PROBE] Build the SAME nested DialInfo payload build_dial_switch uses, but send it under a
   // caller-chosen C1 opcode + flag. The 0x16-set and D4-auto-activate paths are both no-ops on this
@@ -393,6 +409,40 @@ void GTX2Client::set_time_now() {
   ESP_LOGI(TAG, "[%s] set-time synced", this->node_());
 #else
   ESP_LOGW(TAG, "[%s] set-time: build without `time:` — unavailable", this->node_());
+#endif
+}
+
+// Live-value clock: hour+minute stay the REAL time (so the watch still tells time); `day` + `second`
+// carry an external value (grid kW: day=integer kW 1-12, second=tenths 0-9) → a face with date+second
+// digit widgets renders "X.X kW" and the watch redraws it — no image re-push. year/month/weekday stay
+// real; the epoch is computed FROM the synthetic fields so the RTC and the on-screen widgets agree on
+// exactly what we set (else an RTC seeded from real-epoch would overwrite day/second on the next tick).
+void GTX2Client::set_time_custom(int hour, int minute, int second, int day) {
+#ifdef USE_TIME
+  if (this->time_ == nullptr) {
+    ESP_LOGW(TAG, "[%s] set-time-custom: no time source configured", this->node_());
+    return;
+  }
+  ESPTime t = this->time_->now();
+  if (!t.is_valid()) {
+    ESP_LOGW(TAG, "[%s] set-time-custom: time not yet valid", this->node_());
+    return;
+  }
+  int weekday_mon0 = (t.day_of_week + 5) % 7;
+  // tz offset from the real, valid sample (same derivation as set_time_now):
+  int64_t real_local_as_utc = days_from_civil(t.year, t.month, t.day_of_month) * 86400LL +
+                              t.hour * 3600 + t.minute * 60 + t.second;
+  int offset_min = static_cast<int>((real_local_as_utc - static_cast<int64_t>(t.timestamp)) / 60);
+  // epoch consistent with the SYNTHETIC fields (real y/m, synthetic day/hour/min/sec):
+  int64_t synth_local_as_utc = days_from_civil(t.year, t.month, day) * 86400LL +
+                               hour * 3600 + minute * 60 + second;
+  uint64_t epoch = static_cast<uint64_t>(synth_local_as_utc - static_cast<int64_t>(offset_min) * 60);
+  this->send_frame_(gtx2_proto::build_set_time(t.year, t.month, day, hour, minute, second, weekday_mon0,
+                                         epoch, gtx2_proto::tz_field(offset_min), this->next_seq_()));
+  ESP_LOGI(TAG, "[%s] set-time-custom: %02d:%02d day=%d sec=%d (live-value encode)", this->node_(),
+           hour, minute, day, second);
+#else
+  ESP_LOGW(TAG, "[%s] set-time-custom: build without `time:` — unavailable", this->node_());
 #endif
 }
 

@@ -246,6 +246,19 @@ Bytes build_dial_delete(const std::string &dial_name, uint8_t seq) {
   return build_command(OP_DIAL_LIST, w.data(), 0, seq);
 }
 
+// [FW] ACTIVATE (SET as current/displayed) an installed face by filename — the SAME
+// protocol_watch_dial_plate_operate handler as delete, with operate=SET(1) instead of DELETE(2):
+// { f1=1, f2=dial_name }. DELETE(2)+filename-string is HW-proven, so SET(1)+filename-string is the
+// byte-symmetric, most-likely-correct "show this face" op. NOTE this is DISTINCT from the broken
+// build_dial_switch (which sends f1=2=DELETE + a nested-DialInfo message in f2, a no-op) and from
+// probe_switch's opcode sweep — neither ever tried operate=SET(1) with the filename string.
+// [FW]-derived, not yet live-captured: test on the sacrificial spare before trusting.
+Bytes build_dial_activate(const std::string &dial_name, uint8_t seq) {
+  PbWriter w;
+  w.varint(1, 1).str(2, dial_name);  // {operate=SET(1), dial_name}
+  return build_command(OP_DIAL_LIST, w.data(), 0, seq);
+}
+
 // =============================================================================
 // Frame parse + reassembly.
 // =============================================================================

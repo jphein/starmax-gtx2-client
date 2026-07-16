@@ -175,6 +175,10 @@ Bytes build_dial_switch(uint32_t dial_id, uint32_t color, uint32_t align, uint8_
 // [FW] DELETE an installed face by its on-watch filename over 0x16 (byte-ref: starmax_client
 // files.build_dial_delete; scratch/lucid-facedelete/delete-opcode-RE.md).
 Bytes build_dial_delete(const std::string &dial_name, uint8_t seq);
+// [FW] ACTIVATE/SET an installed face as current by filename over 0x16 (operate {f1=SET(1), f2=dial_name}) —
+// the symmetric sibling of build_dial_delete (DELETE(2) is HW-proven). Candidate remote-activate; the
+// watch's auto-activate-on-install + build_dial_switch are both no-ops on this firmware.
+Bytes build_dial_activate(const std::string &dial_name, uint8_t seq);
 
 // =============================================================================
 // Frame parse + reassembly (framing.py).
