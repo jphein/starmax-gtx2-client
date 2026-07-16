@@ -86,6 +86,74 @@ views:
                 icon_color: >-
                   {% if 'ok' in states('sensor.gtx2_last_result') %}green{% elif 'ERR' in states('sensor.gtx2_last_result') %}red{% else %}grey{% endif %}
 
+      # ── LIVE GRID-kW → daily face (the daily's hero feature) ─────────────────
+      #   The daily renders live household draw as kW (red gauge-ring + number) by
+      #   rewriting the watch clock's `day` field via set_time_custom — no image
+      #   re-push. Staleness is HA-side ONLY: the just-proven field map (2026-07-16
+      #   digit test) shows the only holdable value fields are day/month (both used
+      #   by the readout); `week` is derived from the date and can't carry a value,
+      #   so there is no on-watch "last refreshed" carrier. This card is the answer.
+      - type: grid
+        cards:
+          - type: heading
+            heading: Live grid power → daily
+            heading_style: subtitle
+            icon: mdi:transmission-tower
+          - type: horizontal-stack
+            cards:
+              # current draw — big, colored by load band
+              - type: custom:mushroom-template-card
+                primary: >-
+                  {{ '%.1f' | format(states('sensor.total_grid_power') | float(0) / 1000) }} kW
+                secondary: "{{ states('sensor.total_grid_power') | int(0) }} W now"
+                icon: mdi:flash
+                icon_color: >-
+                  {% set w = states('sensor.total_grid_power') | float(0) %}
+                  {{ 'red' if w >= 6000 else ('orange' if w >= 3000 else 'green') }}
+                layout: vertical
+                tap_action: { action: more-info, entity: sensor.total_grid_power }
+              # last SUCCESSFUL refresh — the staleness tile (JP's ask)
+              - type: custom:mushroom-template-card
+                primary: >-
+                  {% set ts = state_attr('input_datetime.gtx2_gridkw_last_push','timestamp') %}
+                  {% if not is_state('input_boolean.gtx2_gridkw_live','on') %}Paused
+                  {% elif is_state('binary_sensor.gtx2_daily_connected','off') %}Link down
+                  {% elif ts is none %}—
+                  {% else %}{% set a = now().timestamp() - ts %}{% if a < 60 %}{{ a | int }}s ago{% elif a < 3600 %}{{ (a / 60) | int }}m ago{% else %}{{ (a / 3600) | round(1) }}h ago{% endif %}{% endif %}
+                secondary: >-
+                  {% if not is_state('input_boolean.gtx2_gridkw_live','on') %}feed off — face frozen
+                  {% elif is_state('binary_sensor.gtx2_daily_connected','off') %}daily not linked
+                  {% else %}last kW refresh{% endif %}
+                icon: mdi:clock-check-outline
+                icon_color: >-
+                  {% set ts = state_attr('input_datetime.gtx2_gridkw_last_push','timestamp') %}
+                  {% if not is_state('input_boolean.gtx2_gridkw_live','on') %}disabled
+                  {% elif is_state('binary_sensor.gtx2_daily_connected','off') %}red
+                  {% elif ts is none %}disabled
+                  {% else %}{% set a = now().timestamp() - ts %}{{ 'green' if a < 360 else ('orange' if a < 600 else 'red') }}{% endif %}
+                layout: vertical
+                tap_action: { action: more-info, entity: input_datetime.gtx2_gridkw_last_push }
+          # drive/pause the feed
+          - type: custom:mushroom-template-card
+            entity: input_boolean.gtx2_gridkw_live
+            primary: Drive kW onto daily face
+            secondary: >-
+              {{ 'ON — feeding live (≥100 W move + every 5 min)' if is_state('input_boolean.gtx2_gridkw_live','on')
+                 else 'OFF — face frozen at last value' }}
+            icon: mdi:watch-import
+            icon_color: "{{ 'green' if is_state('input_boolean.gtx2_gridkw_live','on') else 'disabled' }}"
+            fill_container: true
+            tap_action: { action: toggle }
+          - type: markdown
+            content: >
+              **Live kW** shows as **"X.X kW"** on the daily — the integer rides the
+              watch clock's `day` field, the tenths ride `month`, no image re-push. The
+              driver rewrites both on any **≥100 W** change (5 s debounce) and at least
+              every **5 min**. **Last refresh** greens → **ambers past 6 min** → **reds
+              past 10 min** (feed stalled or link dropped). Staleness lives *here* — the
+              watch has no free field for it (`day` + `month` carry the readout; `week`
+              is firmware-derived from the date, digit-test-confirmed 2026-07-16).
+
       # ── DAILY — live rings + full actions ──
       - type: grid
         cards:
