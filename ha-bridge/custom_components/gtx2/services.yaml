@@ -194,8 +194,8 @@ push_notification:
 push_face:
   name: Push face (grid-watts gauge)
   description: >-
-    Fetch the rendered gauge from blobd and stream it to the holder as a chunked dial face
-    (dial 25041). Reports delivery, not display.
+    Render the grid-watts gauge in-component (<8 KB static), stage it to HA /local/ and push it to
+    the holder as a url-based dial face (dial 25041). Reports delivery, not display.
   fields:
     watch:
       name: Watch
@@ -218,3 +218,17 @@ push_face:
       required: false
       example: 12000
       selector: { number: { min: 1000, max: 50000, step: 500, unit_of_measurement: W, mode: box } }
+
+# --- media dispatch (media.py, Task 9) — no-arg; the dashboard media/find rows bind these ------
+media_play_pause:
+  name: Media play/pause
+  description: Play/pause the configured media_player (options → media).
+media_next:
+  name: Media next
+  description: Next track on the configured media_player.
+media_prev:
+  name: Media previous
+  description: Previous track on the configured media_player.
+find_my_phone:
+  name: Find my phone
+  description: Ring the configured phone (notify) + speak a TTS prompt on the configured speaker.

@@ -24,7 +24,9 @@ from .const import (BLOBD_BASE_DEFAULT, DEFAULT_DIAL_ID, DEFAULT_MAX_W, DEFAULT_
                     MQTT_REGISTRY_TOPIC, MQTT_RESULT_TOPIC, NODE_ROOMS, PUSH_TEXT_DIAL_ID,
                     WEATHER_ENTITY, WWW_URL_BASE_DEFAULT)
 from .coordinator import Gtx2Hub
+from .media import MediaController
 from .scheduler import Gtx2Scheduler
+from .screen_break import ScreenBreakController
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -92,7 +94,36 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         grid_max_w=int(_gw(entry, "max_w", DEFAULT_MAX_W)),
         www_url_base=_gw(entry, "www_url_base", WWW_URL_BASE_DEFAULT))
     await hub._scheduler.async_start()
+
+    hub._media = MediaController(hass, hub, entry)
+    await hub._media.async_start()
+    hub.screen_break = ScreenBreakController(
+        hass, hub, www_url_base=_gw(entry, "www_url_base", WWW_URL_BASE_DEFAULT))
+    _register_media_services(hass, hub)
     return True
+
+
+def _register_media_services(hass: HomeAssistant, hub: Gtx2Hub) -> None:
+    """The 4 no-arg media dispatch services the dashboard media/find rows bind."""
+    empty = vol.Schema({})
+
+    async def _play_pause(_call: ServiceCall) -> None:
+        await hub._media.play_pause()
+
+    async def _next(_call: ServiceCall) -> None:
+        await hub._media.next_track()
+
+    async def _prev(_call: ServiceCall) -> None:
+        await hub._media.prev_track()
+
+    async def _find(_call: ServiceCall) -> None:
+        await hub._media.find_my_phone()
+
+    reg = hass.services.async_register
+    reg(DOMAIN, "media_play_pause", _play_pause, schema=empty)
+    reg(DOMAIN, "media_next", _next, schema=empty)
+    reg(DOMAIN, "media_prev", _prev, schema=empty)
+    reg(DOMAIN, "find_my_phone", _find, schema=empty)
 
 
 def _register_services(hass: HomeAssistant, entry: ConfigEntry, hub: Gtx2Hub) -> None:
@@ -290,6 +321,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     sched = getattr(hub, "_scheduler", None)
     if sched is not None:
         await sched.async_stop()
+    media = getattr(hub, "_media", None)
+    if media is not None:
+        await media.async_stop()
+    sb = getattr(hub, "screen_break", None)
+    if sb is not None:
+        await sb.async_stop()
     for unsub in getattr(hub, "_mqtt_unsubs", []):
         unsub()
     await hub.async_stop()
