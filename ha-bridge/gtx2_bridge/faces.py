@@ -512,6 +512,13 @@ _GKL_KW_Y, _GKL_KW_H, _GKL_KW_CELL_W = 296, 88, 118     # kW HERO row: top-y, he
 _GKL_BATT_RING = dict(x=8, y=8, w=450, h=450, start=225, end=135, color="#3FA35C", width=8)  # battery %% edge-arc
 _GKL_INT_X = 185                                        # centre x of the integer-kW digit cell (shifted left for unit clearance)
 _GKL_UNIT_X = 290                                       # centre x of the baked "kW" unit — spaced clear of a 2-digit number (was 272, too close)
+# HR complication (JP add 2026-07-16): SMALL live BPM + baked heart icon, tucked in the ring's lower
+# gap BELOW the kW hero so it never competes with it. The number reuses the WHITE `Clk` glyph font
+# (zero new assets — see build_dial_face's per-name font dedup) at a small cell; the heart is a red
+# bg-baked icon. kW stays the sole big-red hero.
+_GKL_HR_Y, _GKL_HR_H, _GKL_HR_CELL_W = 400, 40, 66      # HR row: top-y, cell height (small), BPM cell width
+_GKL_HR_NUM_X = 254                                     # centre x of the live BPM number cell (right of the heart)
+_GKL_HR_GLYPH = dict(cx=196, cy=419, color="#FF3B30")   # baked heart icon (small, red) left of the BPM
 
 
 def render_grid_live() -> Image.Image:
@@ -526,14 +533,23 @@ def render_grid_live() -> Image.Image:
            fill=_GRID_WHITE, anchor="mm")                                              # clock colon
     d.text((_GKL_UNIT_X, _GKL_KW_Y + _GKL_KW_H // 2), "kW", font=_load_font(42, bold=True),
            fill=_GRID_LABEL, anchor="mm")                                              # unit (no decimal)
+    hg = _GKL_HR_GLYPH                                                                  # baked heart icon (HR complication)
+    hx, hy = hg["cx"], hg["cy"]                                                         # two top lobes + a bottom point
+    d.ellipse([hx - 15, hy - 10, hx + 1, hy + 4], fill=hg["color"])                     #   left lobe
+    d.ellipse([hx - 1, hy - 10, hx + 15, hy + 4], fill=hg["color"])                     #   right lobe
+    d.polygon([(hx - 14, hy - 1), (hx + 14, hy - 1), (hx, hy + 14)], fill=hg["color"])  #   bottom point
     return img
 
 
 def _grid_live_widgets() -> List[dict]:
-    """FOUR LIVE native widgets: HH + MM real clock (font ``Clk``, white) + the INTEGER-kW hero (bound
-    to the ``day`` field, font ``Kw``, import-red, 2-digit cell) + a battery %% edge-ring (``arc`` bound
-    to ``battery``). No tenths widget — the value is whole kW (see :func:`encode_grid_live`); the RTC
-    fields are read via set_time_custom, and battery is the watch's own sensor (live, no push)."""
+    """FIVE LIVE native widgets: HH + MM real clock (font ``Clk``, white) + the INTEGER-kW hero (bound
+    to the ``day`` field, font ``Kw``, import-red, 2-digit cell) + a small HR BPM readout (bound to
+    ``heart``, reusing the white ``Clk`` font at a small cell → no new glyph assets) + a battery %%
+    edge-ring (``arc`` bound to ``battery``). No tenths widget — the value is whole kW (see
+    :func:`encode_grid_live`); the RTC fields are read via set_time_custom, and heart/battery are the
+    watch's own sensors (live, no push). ⚠️ The HR widget MUST follow the clock widgets so ``Clk`` is
+    already generated at the clock height (108) — build_dial_face keys glyph fonts by NAME, first-use
+    wins, then the firmware scales per cell; ordering it after guarantees the big clock, not a 40px one."""
     def _txt(binding, cx, y, w, h, *, font, color, nw=1):
         return {"widget": "text", "type": binding, "x": cx - w // 2, "y": y, "w": w, "h": h,
                 "color": color, "align": "center", "min_numwidth": nw, "font": font}
@@ -547,6 +563,11 @@ def _grid_live_widgets() -> List[dict]:
         _txt("day", _GKL_INT_X, _GKL_KW_Y, _GKL_KW_CELL_W, _GKL_KW_H,
              font="Kw", color=kw, nw=1),    # integer kW hero on `day` (day-of-month 1-31; kW 0-12 fits).
         #                                     NOT `date` — the compound field that garbled to ~70.
+        # HR complication: live BPM on the native `heart` sensor (read-only, no feed), reusing the white
+        # `Clk` font at a SMALL cell (fw scales it down) so it adds zero assets + stays visually quiet
+        # next to the baked red heart icon; small enough the big red kW stays the hero.
+        _txt("heart", _GKL_HR_NUM_X, _GKL_HR_Y, _GKL_HR_CELL_W, _GKL_HR_H,
+             font="Clk", color=white, nw=1),
         # battery %% edge-ring: native `arc` bound to `battery` (the watch's own charge sensor →
         # populates LIVE, no push/feed). Full-canvas inset, top arc w/ bottom gap, clear of clock + kW.
         {"widget": "arc", "type": "battery", "x": b["x"], "y": b["y"], "w": b["w"], "h": b["h"],
@@ -591,9 +612,10 @@ def encode_grid_live(watts: float, *, now=None) -> dict:
 
 def build_grid_live_blob(*, name: str = "GRIDKW", preview_size: int = 48,
                          max_match: int = GRID_STATIC_MAX_MATCH) -> bytes:
-    """Build the LIVE-kW face container: the :func:`render_grid_live` background + the three live text
-    widgets (HH + MM clock + the integer-kW hero), then the LZ4 match cap applied to every image asset
-    (bg + the 20 glyph PNGs: the shared Clk + Kw digit fonts).
+    """Build the LIVE-kW face container: the :func:`render_grid_live` background + the four live text
+    widgets (HH + MM clock + the integer-kW hero + the small HR BPM) + the battery arc, then the LZ4
+    match cap applied to every image asset (bg + the 20 glyph PNGs: the shared Clk + Kw digit fonts —
+    HR reuses Clk, so no extra font).
 
     Built ONCE — the displayed value then updates via ``set_time_custom`` (see :func:`encode_grid_live`),
     not by re-pushing this ~33 KB blob. Ships via the chunked D-plane (Track B); over the /local/ ceiling.
