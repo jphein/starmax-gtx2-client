@@ -409,13 +409,36 @@ def parse_dial_list_reply(payload: bytes) -> Dict[str, object]:
             })
         else:
             top[field] = val  # last-wins for scalar header fields
+    max_dials = top.get(18) if isinstance(top.get(18), int) else None  # f18 all_plate_support_max
+    count = len(entries)
+    # [FW] per-category plate counts (protocol_watch_dial_plate_inquire_reply field descriptors,
+    # delete-opcode-RE.md). We surface them RAW under their firmware field names WITHOUT interpreting
+    # which one caps "custom faces" — the install barrier may be the GLOBAL max (f18) OR a per-type
+    # cap here. `measure, don't assume`: read these live to see which ceiling a watch actually hits.
+    _iv = lambda f: top.get(f) if isinstance(top.get(f), int) else None  # noqa: E731
+    counts = {
+        "cloud_plate_num": _iv(4),
+        "user_cloud_plate_num": _iv(5),
+        "photo_plate_num": _iv(6),
+        "user_photo_plate_num": _iv(7),
+        "wallpaper_plate_num": _iv(8),
+        "user_wallpaper_plate_num": _iv(9),
+        "plate_photo_pic_support_num": _iv(17),
+        "all_plate_support_max": max_dials,
+    }
     return {
-        "count": len(entries),
+        "count": count,
         "filenames": [e["filename"] for e in entries if e["filename"]],
         "entries": entries,
         "active_dial": _ascii(top.get(14)),                     # f14 = current face (§3.10)
         "storage_total": top.get(11) if isinstance(top.get(11), int) else None,
         "storage_used": top.get(12) if isinstance(top.get(12), int) else None,
+        # [FW] f18 = all_plate_support_max — the GLOBAL max plates the watch stores. `slots_free`
+        # answers "is the list full?" against the GLOBAL cap; a per-category cap (see `counts`) can
+        # bite first, so both are surfaced for the install-barrier test.
+        "max_dials": max_dials,
+        "slots_free": (max_dials - count) if isinstance(max_dials, int) else None,
+        "counts": counts,
     }
 
 
@@ -438,6 +461,48 @@ def build_dial_switch(dial_id: int, *, color: int = 0, align: int = 0, seq: int 
             .varint(3, color).varint(4, align).to_bytes())
     payload = ProtobufWriter().varint(1, 2).message(2, info).to_bytes()
     return framing.build_command(OP_DIAL_SET, payload, flag=0, seq=seq)
+
+
+# =============================================================================
+# CONTROL PLANE — dial DELETE (firmware `protocol_watch_dial_plate_operate`)  [FW]
+# =============================================================================
+# The GTX2 dial control plane is ONE protobuf message on opcode 0x16 whose field 1 selects the
+# operation. Byte-exact from the watch's own firmware (protobuf-c enum/field tables; see
+# scratch/lucid-facedelete/delete-opcode-RE.md):
+#
+#   protocol_watch_dial_plate_operate {
+#     1: operate    (enum DialOperateType)   0=INQUIRE  1=SET  2=DELETE
+#     2: dial_name  (repeated bytes)          on-watch filename(s), e.g. "custom_id_25022.bin"
+#   }
+#
+# INQUIRE(0) is [CAP] (the list request is literally 0x16 payload "08 00"); SET/DELETE and the
+# dial_name field are [FW] (the vendor app never sends a delete, so it was never captured — but
+# this is the device's own code). The watch deletes BY FILENAME: firmware logs
+# `plate_management_delete_name:file_name=%s`. Prefer --dry-run; the CLI/node confirm by
+# re-reading the 0x16 list and asserting the filename is gone.
+DIAL_OP_INQUIRE = 0   # [CAP]
+DIAL_OP_SET = 1       # [FW]
+DIAL_OP_DELETE = 2    # [FW]
+
+
+def build_dial_delete(dial_name: str, *, seq: int = 0) -> bytes:
+    """[FW] Delete an installed watch face by its on-watch filename (``custom_id_<id>.bin``).
+
+    Emits the ``0x16`` operate frame ``{f1=DELETE(2), f2=dial_name}``. ``dial_name`` is the exact
+    on-watch filename as it appears in the ``0x16`` list reply (``parse_dial_list_reply`` →
+    ``filenames``) — for a custom face that is ``custom_id_<id>.bin`` (see
+    :func:`starmax_client.commands.dials.dial_wire_filename`); built-in/market faces carry their
+    own names (e.g. ``YHZN_1021@LC.bin``).
+
+    DESTRUCTIVE + [FW]-derived (not yet live-captured): preview with ``--dry-run`` and confirm on
+    hardware by re-reading the list. Delete of a currently-active face is left to the watch's
+    fallback (firmware backs up a default watchface).
+    """
+    if not dial_name:
+        raise ValueError("dial_name must be a non-empty on-watch filename")
+    payload = (ProtobufWriter().varint(1, DIAL_OP_DELETE)
+               .bytes(2, dial_name.encode("ascii")).to_bytes())
+    return framing.build_command(OP_DIAL_LIST, payload, flag=0, seq=seq)
 
 
 def parse_dial_info(payload: bytes) -> Dict[str, object]:
@@ -560,6 +625,34 @@ def _hexdump_plan(frames: List[bytes]) -> None:
     print(f"  D4 : {frames[-1].hex()}   (crc16/xmodem of the file)")
 
 
+def _print_dial_list(info: Dict[str, object]) -> None:
+    """Pretty-print the parsed 0x16 inventory: count/capacity, active face, storage, filenames.
+
+    This is the authoritative full-list read (the transport reassembles the entire multi-fragment
+    reply — the esphome node log truncates it, which has misled manual decodes). `[FULL]` fires
+    when the slot count is at `all_plate_support_max` — the install-barrier signal.
+    """
+    count = info.get("count")
+    md = info.get("max_dials")
+    sf = info.get("slots_free")
+    cap = f"{count}/{md}" if isinstance(md, int) else str(count)
+    tail = f" ({sf} free)" if isinstance(sf, int) else ""
+    full = "  [FULL]" if (isinstance(sf, int) and sf <= 0) else ""
+    print(f"installed dials : {cap}{tail}{full}")
+    print(f"active face     : {info.get('active_dial')}")
+    st, su = info.get("storage_total"), info.get("storage_used")
+    if isinstance(st, int) and isinstance(su, int):
+        print(f"storage (bytes) : {su} / {st}")
+    # Per-category counts (RAW firmware field names) — the install barrier may be one of THESE, not
+    # the global max. Print any that are populated so the operator can see which ceiling is hit.
+    cts = info.get("counts") or {}
+    shown = {k: v for k, v in cts.items() if isinstance(v, int)}
+    if shown:
+        print("per-category    : " + "  ".join(f"{k}={v}" for k, v in shown.items()))
+    for e in info.get("entries", []) or []:
+        print(f"  - {e.get('filename')}  ({e.get('size')} B)")
+
+
 def register(subparsers, client=None) -> None:
     """Add this group's subcommands. Every one supports ``--dry-run`` (print hex, no send).
 
@@ -588,6 +681,29 @@ def register(subparsers, client=None) -> None:
             print(frame.hex())
             return 0
         await client.send_raw(frame)
+        return 0
+
+    async def _dial_list(args) -> int:
+        """``dial-list`` — live READ: request 0x16, reassemble the full reply, print the inventory
+        (count/capacity/active/storage/filenames). --dry-run prints the request frame hex only.
+
+        This is the decisive capacity read: the whole multi-fragment 0x16 reply is reassembled by
+        the transport (the esphome node's diag log truncates it), so count vs `all_plate_support_max`
+        (`max_dials`/`slots_free`) is authoritative here — is the dial list FULL?
+        """
+        frame = build_dial_list_request()
+        conn = getattr(args, "_client", None)
+        if getattr(args, "dry_run", False) or conn is None:
+            print(frame.hex())
+            if conn is None and not getattr(args, "dry_run", False):
+                print("no client connected; re-run with --dry-run to preview only")
+                return 1
+            return 0
+        reply = await conn.request(frame, OP_DIAL_LIST, timeout=5.0)
+        if reply is None:
+            print("(no 0x16 reply)")
+            return 2
+        _print_dial_list(parse_dial_list_reply(reply.payload))
         return 0
 
     async def _flash(args) -> int:
@@ -713,8 +829,16 @@ def register(subparsers, client=None) -> None:
         sp.set_defaults(func=_handler, _files_builder=None, _files_preview=None)
         return sp
 
-    _add("dial-list", "read the installed dial/resource list (0x16)").set_defaults(
-        _files_builder=build_dial_list_request)
+    # dial-list is a live READ (not the generic send-only handler): it reassembles + prints the
+    # full 0x16 inventory incl. capacity (count/max_dials/slots_free). _client default => cli._run
+    # injects a live+bound client for a non-dry-run invocation.
+    sp = subparsers.add_parser("dial-list",
+                               help="read the installed dial list + capacity (0x16 live read)")
+    sp.add_argument("--dry-run", action="store_true", help="print the request frame hex, don't send")
+    sp.add_argument("--force", action="store_true",
+                    help="send even if the wire opcode/payload is unverified (docs/command-audit.md)")
+    sp.set_defaults(func=_dial_list, _files_builder=build_dial_list_request,
+                    _files_preview=None, _client=client)
 
     sp = _add("dial-switch", "[inferred opcode] switch active watch face by id")
     sp.add_argument("dial_id", type=int, help="dial id (1-5000 built-in / 5001+ custom)")

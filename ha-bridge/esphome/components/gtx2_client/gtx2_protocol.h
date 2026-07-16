@@ -172,6 +172,9 @@ Bytes build_weather(const WeatherParams &w, uint8_t seq);
 
 Bytes build_alarm_set(int index, int hour, int minute, bool enabled, uint8_t seq);
 Bytes build_dial_switch(uint32_t dial_id, uint32_t color, uint32_t align, uint8_t seq);
+// [FW] DELETE an installed face by its on-watch filename over 0x16 (byte-ref: starmax_client
+// files.build_dial_delete; scratch/lucid-facedelete/delete-opcode-RE.md).
+Bytes build_dial_delete(const std::string &dial_name, uint8_t seq);
 
 // =============================================================================
 // Frame parse + reassembly (framing.py).
