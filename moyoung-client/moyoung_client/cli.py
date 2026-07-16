@@ -11,7 +11,7 @@ import logging
 import sys
 from typing import Optional
 
-from . import facefmt
+from . import commands, facefmt
 
 
 # ----------------------------------------------------------------- address helper
@@ -102,6 +102,95 @@ async def cmd_upload_bg(args) -> int:
     return await _do_upload(args, "bg")
 
 
+# ----------------------------------------------------------------- control / sync
+async def _run_on_watch(args, fn) -> int:
+    from .transport import MoyoungClient
+    address = await _resolve_address(args)
+    if not address:
+        return 1
+    async with MoyoungClient(address) as w:
+        await w.verify_moyoung()
+        return await fn(w)
+
+
+async def cmd_set_time(args) -> int:
+    async def go(w):
+        await w.set_time()
+        print("Watch clock set to local now.")
+        return 0
+    return await _run_on_watch(args, go)
+
+
+async def cmd_notify(args) -> int:
+    text = f"{args.text}:{args.body}" if args.body else args.text
+    async def go(w):
+        await w.notify(text, ntype=args.type)
+        print(f"Sent notification: {text!r}")
+        return 0
+    return await _run_on_watch(args, go)
+
+
+async def cmd_weather(args) -> int:
+    async def go(w):
+        await w.set_weather(args.temp, condition=args.condition, city=args.city)
+        print(f"Pushed weather {args.temp}° ({args.condition}) — "
+              f"shows on any WEATHER_TEMP field on the active face.")
+        return 0
+    return await _run_on_watch(args, go)
+
+
+async def cmd_music(args) -> int:
+    if args.track is None and args.artist is None:
+        print("Give --track and/or --artist.")
+        return 1
+    async def go(w):
+        await w.set_music(track=args.track, artist=args.artist)
+        print("Pushed now-playing info.")
+        return 0
+    return await _run_on_watch(args, go)
+
+
+async def cmd_find(args) -> int:
+    async def go(w):
+        await w.find_watch()
+        print("Buzzing the watch.")
+        return 0
+    return await _run_on_watch(args, go)
+
+
+async def cmd_set_goal(args) -> int:
+    async def go(w):
+        await w.set_goal_steps(args.steps)
+        print(f"Daily step goal set to {args.steps}.")
+        return 0
+    return await _run_on_watch(args, go)
+
+
+async def cmd_measure_hr(args) -> int:
+    async def go(w):
+        print("Measuring heart rate (hold still, up to 30s) ...")
+        bpm = await w.measure_hr(timeout=args.timeout)
+        print(f"Heart rate: {bpm} bpm" if bpm else "No reading (timed out).")
+        return 0 if bpm else 2
+    return await _run_on_watch(args, go)
+
+
+async def cmd_steps(args) -> int:
+    async def go(w):
+        s = await w.read_steps()
+        print(f"steps {s.get('steps')}  distance {s.get('distance')}  "
+              f"calories {s.get('calories')}" if "steps" in s else f"raw: {s.get('raw')}")
+        return 0
+    return await _run_on_watch(args, go)
+
+
+async def cmd_battery(args) -> int:
+    async def go(w):
+        print(f"Battery: {await w.read_battery()}%")
+        return 0
+    return await _run_on_watch(args, go)
+
+
 # ----------------------------------------------------------------- offline commands
 def cmd_list_fields(args) -> int:
     print("Embeddable watch-face fields (MoYoung / Da Fit format)\n")
@@ -169,6 +258,46 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--chunk-size", type=int, default=None,
                     help="BLE write size override (default: auto from MTU, ~244)")
     sp.set_defaults(func=cmd_upload_bg, is_async=True)
+
+    # -- control / injection --
+    sp = sub.add_parser("set-time", help="set the watch clock to local now")
+    sp.set_defaults(func=cmd_set_time, is_async=True)
+
+    sp = sub.add_parser("notify", help="push a screen notification (injects arbitrary text)")
+    sp.add_argument("text", help="notification title (or use --body for a title/body split)")
+    sp.add_argument("--body", help="notification body")
+    sp.add_argument("--type", type=int, default=commands.NOTIFY_OTHER,
+                    help="notification type id (default 11=other, 0=call)")
+    sp.set_defaults(func=cmd_notify, is_async=True)
+
+    sp = sub.add_parser("weather", help="push weather; temp shows on any WEATHER_TEMP face field")
+    sp.add_argument("--temp", type=int, required=True, help="temperature, signed (-128..127)")
+    sp.add_argument("--condition", default="sunny", choices=list(commands.WEATHER_CONDITIONS),
+                    help="condition icon (default sunny)")
+    sp.add_argument("--city", default="", help="city label, <=4 chars")
+    sp.set_defaults(func=cmd_weather, is_async=True)
+
+    sp = sub.add_parser("music", help="push now-playing text (injects arbitrary text)")
+    sp.add_argument("--track", help="track title")
+    sp.add_argument("--artist", help="artist name")
+    sp.set_defaults(func=cmd_music, is_async=True)
+
+    sp = sub.add_parser("find", help="buzz/ring the watch")
+    sp.set_defaults(func=cmd_find, is_async=True)
+
+    sp = sub.add_parser("set-goal", help="set the daily step goal")
+    sp.add_argument("steps", type=int, help="step goal")
+    sp.set_defaults(func=cmd_set_goal, is_async=True)
+
+    sp = sub.add_parser("measure-hr", help="trigger a live heart-rate measurement")
+    sp.add_argument("--timeout", type=float, default=30.0, help="wait seconds (default 30)")
+    sp.set_defaults(func=cmd_measure_hr, is_async=True)
+
+    sp = sub.add_parser("steps", help="read the live pedometer (distance/steps/calories)")
+    sp.set_defaults(func=cmd_steps, is_async=True)
+
+    sp = sub.add_parser("battery", help="read the battery level")
+    sp.set_defaults(func=cmd_battery, is_async=True)
 
     return p
 

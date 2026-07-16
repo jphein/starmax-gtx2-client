@@ -19,13 +19,32 @@ python3 -m venv venv && ./venv/bin/pip install -e ".[test]"
 ## Commands
 
 ```
+# discovery / faces
 moyoung scan                              # find MoYoung watches (advertise service 0xFEEA)
 moyoung info                              # connect, print device info + GATT services
 moyoung list-fields                       # every embeddable face field (offline)
 moyoung inspect face.bin                  # parse a face .bin and list its fields (offline)
 moyoung --address <MAC> upload-face f.bin # flash a face   (activates slot 6 by default)
 moyoung --address <MAC> upload-bg   b.bin # flash a background (slot 1)
+
+# control / inject (ported from Gadgetbridge's MoYoung coordinator)
+moyoung --address <MAC> set-time          # set the clock to local now
+moyoung --address <MAC> weather --temp 23 --condition sunny --city HOME
+moyoung --address <MAC> notify "Title" --body "text"   # inject a screen notification
+moyoung --address <MAC> music --track "Song" --artist "Artist"
+moyoung --address <MAC> find              # buzz the watch
+moyoung --address <MAC> set-goal 12000    # daily step goal
+# sync / read
+moyoung --address <MAC> battery
+moyoung --address <MAC> steps
+moyoung --address <MAC> measure-hr        # trigger a live HR reading
 ```
+
+**Injecting values (cf. the GTX2 day-field trick).** These watches paint the value into
+whatever face field is placed, so the control commands double as an injection surface:
+`weather --temp N` drives any `WEATHER_TEMP` field with an arbitrary signed number, and
+`notify` / `music` inject arbitrary text onto the screen. Flash a face that includes a
+`WEATHER_TEMP` field and you have a generic numeric display driven from the CLI.
 
 Global options (`--address`, `--scan-timeout`, `-v`) go **before** the subcommand.
 Without `--address`, on-watch commands scan and pick the strongest MoYoung device.

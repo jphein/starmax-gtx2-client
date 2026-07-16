@@ -315,10 +315,14 @@ moyoung --address D8:69:.. upload-face face.bin   <span class="c"># flash it</sp
       <div class="eyebrow">Context</div>
       <h2>How this differs from the GTX2</h2>
       <div class="callout diff">
-        <h3>Different chip, different face format, different reach</h3>
-        <p>The GTX2 is an Actions ATS3085 running Zephyr; we drive its own protobuf protocol and can <em>push live external values</em> (grid kW) by smuggling them into clock fields. This watch is a <b>Realtek RTL8762-class MoYoung-v2</b> device (Da Fit app). Its face fields render the watch's <b>own</b> state — time, its sensors, weather it receives — so a custom face is about <em>design</em>, not injecting arbitrary data. And unlike the GTX2, <b>custom firmware isn't reachable</b>: the MoYoung OTA path is Realtek's closed, signed channel. Custom <em>faces</em>, however, work great — as proven here.</p>
+        <h3>Different chip, different face format — but injection still works</h3>
+        <p>The GTX2 is an Actions ATS3085 running Zephyr; we drive its protobuf protocol and push live external values (grid kW) by smuggling them into clock fields. This watch is a <b>Realtek RTL8762-class MoYoung-v2</b> device (Da Fit app). Most face fields render the watch's <b>own</b> state — time, its sensors — so a custom face is largely a <em>design</em> exercise. But two fields <b>are</b> injectable from the CLI, giving the same trick: <code>weather --temp N</code> drives any <code>WEATHER_TEMP</code> field with an arbitrary signed number, and <code>notify</code> / <code>music</code> inject arbitrary text. Design a face with a <code>WEATHER_TEMP</code> field and it becomes a generic numeric readout you drive over Bluetooth. Unlike the GTX2, though, <b>custom firmware isn't reachable</b> — the MoYoung OTA path is Realtek's closed, signed channel.</p>
       </div>
-      <p class="muted" style="font-size:13px">Watch-face upload protocol from <a href="https://github.com/VicGuy/DaFup">VicGuy/DaFup</a>; face binary format from <a href="https://github.com/david47k/dawft">david47k/dawft</a>. Control/sync for these watches also exists upstream in <a href="https://gadgetbridge.org/gadgets/wearables/moyoung/">Gadgetbridge</a>.</p>
+      <div class="callout kw" style="border-left-color:var(--amber)">
+        <h3>Inject a value onto the face (verified on-glass)</h3>
+        <p>The control commands are ported from Gadgetbridge's MoYoung coordinator: <code>set-time</code>, <code>weather</code>, <code>notify</code>, <code>music</code>, <code>find</code>, <code>set-goal</code>, plus reads (<code>battery</code>, <code>steps</code>, <code>measure-hr</code>). All ride the same <code>0xFEEA</code> envelope as face upload (a command is <code>FE EA · len · cmdID · payload</code>). Proven live: buzz, notification, weather-temp injection, battery read.</p>
+      </div>
+      <p class="muted" style="font-size:13px">Watch-face upload protocol from <a href="https://github.com/VicGuy/DaFup">VicGuy/DaFup</a>; face binary format from <a href="https://github.com/david47k/dawft">david47k/dawft</a>; control/sync protocol from <a href="https://gadgetbridge.org/gadgets/wearables/moyoung/">Gadgetbridge</a>'s MoYoung coordinator.</p>
     </div>
   </section>
 </main>
