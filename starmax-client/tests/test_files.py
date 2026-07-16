@@ -317,3 +317,31 @@ def test_register_and_commands_contract():
     # dry-run of a single-frame command prints hex and exits 0
     args = p.parse_args(["dial-list", "--dry-run"])
     assert hasattr(args, "func")
+
+
+def test_cli_dial_list_live_read_prints_capacity(capsys):
+    # dial-list is now a live READ: request 0x16, parse the full reply, print count/capacity.
+    # This is the authoritative full-list read the node log can't give (it truncates).
+    import argparse
+    import asyncio
+    from types import SimpleNamespace
+
+    class _LiveClient:
+        async def request(self, frame, opcode, timeout=5.0):
+            entry = (W().varint(1, 1).varint(2, 1).varint(3, 262144)
+                     .string(4, "custom_id_25022.bin").to_bytes())
+            payload = (W().message(10, entry).string(14, "custom_id_25022.bin")
+                       .varint(18, 12).to_bytes())  # f18 all_plate_support_max = 12
+            return SimpleNamespace(opcode=opcode, payload=payload)
+
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers()
+    FL.register(sub, client=None)
+    args = p.parse_args(["dial-list"])
+    args._client = _LiveClient()  # what cli._run injects when connected
+    rc = asyncio.run(args.func(args))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "installed dials : 1/12 (11 free)" in out
+    assert "active face     : custom_id_25022.bin" in out
+    assert "custom_id_25022.bin  (262144 B)" in out
