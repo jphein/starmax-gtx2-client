@@ -180,3 +180,64 @@ def test_cap_lz4_matches_is_lossless_and_bounded():
     capped = faces.cap_lz4_matches(block, 512)
     assert lz4.block.decompress(capped, uncompressed_size=len(raw)) == raw
     assert _max_lz4_match(capped) <= 512
+
+
+# ---------------------------------------------------------------- LIVE-kW grid face (set_time driven)
+def test_grid_live_blob_valid_capped_and_has_live_widgets():
+    """The live-kW container is valid + capped + carries the four live widgets (real HH:MM clock plus
+    the integer/tenths kW digits smuggled through the date/second RTC fields). It ships via Track B,
+    so — unlike the static face — it CAN carry glyph fonts; we only assert it stays in a sane range."""
+    import json
+    blob = faces.build_grid_live_blob()
+    parsed = dialfmt.parse_blob(blob, verify_crc=True)         # == the watch's header CRC-32 check
+    assert parsed.name == "GRIDKW"
+    dj = json.loads(parsed.get("dial.json"))
+    bound = {(it["widget"], it["type"]) for it in dj["item"]}
+    assert ("icon", "background") in bound
+    for t in ("hour", "min", "date", "second"):               # HH:MM clock + int-kW(date) + tenths(second)
+        assert ("text", t) in bound, f"missing live widget {t}"
+    fonts = {e["name"] for e in json.loads(parsed.get("file.json"))["item"]}
+    assert fonts == {"Clk", "Kw"}, fonts                      # clock digits + kW digits, two folders
+    # every image asset (bg + the 20 glyph PNGs) must honour the HW match cap
+    for asset_name in parsed.asset_names:
+        if asset_name.endswith((".bmp", ".png")):
+            a = parsed.get(asset_name); a = a.encode() if isinstance(a, str) else a
+            assert _max_lz4_match(a[4:]) <= faces.GRID_STATIC_MAX_MATCH, \
+                f"{asset_name}: match > cap → renders garbled on the watch"
+    assert len(blob) <= 40_000, f"{len(blob)} B is unexpectedly large for the live-kW face"
+
+
+def test_grid_live_blob_is_deterministic_and_value_independent():
+    """The face art is built ONCE and updated via set_time (not re-pushed), so the blob must be pure
+    (no now()/watts baked in) → identical bytes across builds. This is what lets the value change
+    with a tiny set_time frame instead of a ~33 KB re-push."""
+    assert faces.build_grid_live_blob() == faces.build_grid_live_blob()
+
+
+def test_grid_live_capped_bg_is_pixel_lossless():
+    """The post-process cap (_cap_blob_assets, applied to the FINISHED build_dial_face container)
+    must be lossless: the capped background decodes to the exact rendered pixels."""
+    parsed = dialfmt.parse_blob(faces.build_grid_live_blob())
+    a = parsed.get("BG_0565.bmp"); a = a.encode() if isinstance(a, str) else a
+    src = dialtranscode.decode_image(
+        dialtranscode.encode_image("BG_0565.bmp", faces._bmp_bytes(faces.render_grid_live())))
+    assert dialtranscode.decode_image(a) == src               # capped == uncapped after decode
+
+
+@pytest.mark.parametrize("watts,day,tenth", [
+    (450, 1, 0),        # <1 kW floors to "1.0" (RTC day can't be 0) — JP-accepted
+    (0, 1, 0),          # zero also floors
+    (1838, 1, 8),       # 1.8 kW (the mock JP approved)
+    (1950, 2, 0),       # rounding carry: 1.95 -> "2.0", never "1.10"
+    (6000, 6, 0),
+    (11800, 11, 8),
+    (-3200, 3, 2),      # magnitude-only: sign ignored -> 3.2 kW
+])
+def test_grid_live_encode_maps_watts_to_set_time(watts, day, tenth):
+    """encode_grid_live is the CANONICAL watts->set_time spec the HA automation's Jinja mirrors:
+    day = integer kW, second = tenths kW, hour/minute = the real clock."""
+    import datetime
+    now = datetime.datetime(2026, 7, 16, 21, 33)
+    e = faces.encode_grid_live(watts, now=now)
+    assert (e["day"], e["second"]) == (day, tenth)
+    assert (e["hour"], e["minute"]) == (21, 33)               # real clock preserved

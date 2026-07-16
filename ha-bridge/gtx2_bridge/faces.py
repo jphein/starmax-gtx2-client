@@ -488,3 +488,106 @@ def build_grid_static_blob(watts: float, *, max_w: int = DEFAULT_MAX_W,
     """
     return image_to_blob(render_grid_static(watts, max_w=max_w), name=name,
                          preview_size=preview_size, max_match=GRID_STATIC_MAX_MATCH)
+
+
+# --- LIVE-kW grid face  (real clock + "X.X kW" via set_time, NO image re-push) ------------------
+# The flat static face above re-pushes the WHOLE image on every watt change. THIS variant pushes the
+# image ONCE, then updates the value with a tiny set_time command: the digits are LIVE native text
+# widgets, and the watts ride in RTC fields the face doesn't otherwise use — day = integer kW,
+# second = tenths kW — while hour/min stay the real clock. So it shows a real HH:MM clock AND a live
+# "X.X kW" readout that refreshes on a ~5 s cadence for the cost of one 0x02 frame (see
+# gtx2_client::set_time_custom + the encode_grid_live spec below + scratch/luna-gridha/gtx2_gridkw_live.yaml).
+# Delivery is Track B (chunked): with the auto-generated 0-9 glyph fonts it is ~33 KB, well over the
+# /local/ ceiling.  ⚠️ set_time can't encode a 0 day, so the value FLOORS at 1.0 kW (<1 kW reads
+# "1.0") — JP-accepted. Match-cap reason is identical to the static face (GRID_STATIC_MAX_MATCH).
+_GKL_HDR = (150, 160, 175)                              # dim "GRID" header text
+_GKL_CLK_Y, _GKL_CLK_H, _GKL_CLK_DW = 118, 108, 96      # clock digit cell (hour/min): top-y, height, per-pair width
+_GKL_HR_X, _GKL_MIN_X = 120, 250                        # left x of the hour / minute digit pair
+_GKL_KW_Y, _GKL_KW_H = 300, 64                          # kW readout row: top-y, height
+_GKL_INT_X, _GKL_TENTH_X = 168, 250                     # centre x of the integer-kW / tenths digit
+_GKL_DOT_X, _GKL_UNIT_X = 210, 312                      # centre x of the baked decimal point / "kW" unit
+
+
+def render_grid_live() -> Image.Image:
+    """Render the LIVE-kW face BACKGROUND (value- AND time-independent): the "GRID" header, the clock
+    colon, the decimal point and the "kW" unit. The changing digits (HH:MM and X.X) are LIVE widgets
+    the firmware draws on top — the value arrives via set_time_custom — so this art is built ONCE and
+    never re-pushed (hence no ``now()`` / ``watts`` here: pure, deterministic output)."""
+    img = Image.new("RGB", (W, H), _GRID_BG)
+    d = ImageDraw.Draw(img)
+    d.text((_G_CX, 74), "GRID", font=_load_font(26, bold=True), fill=_GKL_HDR, anchor="mm")   # header
+    d.text((_G_CX, _GKL_CLK_Y + _GKL_CLK_H // 2 - 4), ":", font=_load_font(84, bold=True),
+           fill=_GRID_WHITE, anchor="mm")                                              # clock colon
+    d.text((_GKL_DOT_X, _GKL_KW_Y + _GKL_KW_H // 2), ".", font=_load_font(64, bold=True),
+           fill=_GRID_IMPORT, anchor="mm")                                             # decimal point
+    d.text((_GKL_UNIT_X, _GKL_KW_Y + _GKL_KW_H // 2), "kW", font=_load_font(40, bold=True),
+           fill=_GRID_LABEL, anchor="mm")                                              # unit
+    return img
+
+
+def _grid_live_widgets() -> List[dict]:
+    """The four LIVE native text widgets: HH + MM real clock (font ``Clk``, white) + integer-kW (bound
+    to the ``date`` field) and tenths-kW (bound to ``second``), both import-red (font ``Kw``). The kW
+    digits read RTC fields repurposed via set_time_custom — see :func:`encode_grid_live`."""
+    def _txt(binding, cx, y, w, h, *, font, color, nw=1):
+        return {"widget": "text", "type": binding, "x": cx - w // 2, "y": y, "w": w, "h": h,
+                "color": color, "align": "center", "min_numwidth": nw, "font": font}
+    white, kw = "#FFFFFF", "#FF3B30"
+    return [
+        _txt("hour", _GKL_HR_X + _GKL_CLK_DW // 2, _GKL_CLK_Y, _GKL_CLK_DW, _GKL_CLK_H,
+             font="Clk", color=white, nw=2),
+        _txt("min", _GKL_MIN_X + _GKL_CLK_DW // 2, _GKL_CLK_Y, _GKL_CLK_DW, _GKL_CLK_H,
+             font="Clk", color=white, nw=2),
+        _txt("date", _GKL_INT_X, _GKL_KW_Y, 84, _GKL_KW_H, font="Kw", color=kw, nw=1),      # integer kW
+        _txt("second", _GKL_TENTH_X, _GKL_KW_Y, 46, _GKL_KW_H, font="Kw", color=kw, nw=1),  # tenths kW
+    ]
+
+
+def _cap_blob_assets(blob: bytes, cap: int) -> bytes:
+    """Cap the LZ4 match length of EVERY image asset in a FINISHED dial container to ``cap``.
+
+    :func:`image_to_blob` caps during encode, but faces built via
+    :func:`starmax_client.dialface.build_dial_face` (background + auto-generated 0-9 glyph fonts) have
+    no per-asset hook — so parse the finished container, re-cap each ``.bmp``/``.png`` asset's LZ4
+    block, and rebuild. Decode is byte-identical (see :func:`cap_lz4_matches` / :data:`GRID_STATIC_MAX_MATCH`)."""
+    parsed = dialfmt.parse_blob(blob)
+    assets: List[Tuple[str, bytes]] = []
+    for asset_name in parsed.asset_names:
+        b = parsed.get(asset_name)
+        b = b.encode() if isinstance(b, str) else b
+        if asset_name.endswith((".bmp", ".png")):
+            b = b[:4] + cap_lz4_matches(b[4:], cap)      # keep type(1)+dims(3) header, re-cap the block
+        assets.append((asset_name, b))
+    return dialfmt.build_blob(parsed.name, assets)
+
+
+def encode_grid_live(watts: float, *, now=None) -> dict:
+    """Map a watts reading to the set_time_custom fields the LIVE-kW face reads: real ``hour`` /
+    ``minute`` (the clock) plus repurposed ``day`` = integer kW and ``second`` = tenths kW.
+
+    Floors at 1.0 kW because the RTC ``day`` field can't be 0 (<1 kW reads "1.0" — JP-accepted). This
+    is the CANONICAL spec that the HA automation's Jinja mirrors
+    (scratch/luna-gridha/gtx2_gridkw_live.yaml → ``esphome.gtx2_office_daily_set_time_custom``)."""
+    import datetime
+    now = now or datetime.datetime.now()
+    kw = max(1.0, abs(watts) / 1000.0)
+    day = int(kw)
+    tenth = round((kw - day) * 10)
+    if tenth == 10:                        # rounding carry: 1.95 kW -> 2.0 kW, not "1.10"
+        day += 1
+        tenth = 0
+    return {"hour": now.hour, "minute": now.minute, "second": tenth, "day": day}
+
+
+def build_grid_live_blob(*, name: str = "GRIDKW", preview_size: int = 48,
+                         max_match: int = GRID_STATIC_MAX_MATCH) -> bytes:
+    """Build the LIVE-kW face container: the :func:`render_grid_live` background + the four live text
+    widgets, then the LZ4 match cap applied to every image asset (bg + the 20 glyph PNGs).
+
+    Built ONCE — the displayed value then updates via ``set_time_custom`` (see :func:`encode_grid_live`),
+    not by re-pushing this ~33 KB blob. Ships via the chunked D-plane (Track B); over the /local/ ceiling.
+    """
+    from starmax_client import dialface   # live-widget builder (bg + auto-generated glyph fonts)
+    blob = dialface.build_dial_face(render_grid_live(), _grid_live_widgets(),
+                                    name=_safe_name(name), dial_type=1, preview_size=preview_size)
+    return _cap_blob_assets(blob, max_match)
