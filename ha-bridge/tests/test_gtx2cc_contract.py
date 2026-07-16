@@ -23,8 +23,22 @@ yaml = pytest.importorskip("yaml")
 
 from custom_components.gtx2.const import ALL_SERVICES, METRICS, WATCHES
 
-_DASH_DIR = os.path.join(os.path.dirname(__file__), "..", "dashboard")
-DASHBOARDS = ["gtx2-dashboard.yaml", "gtx2-dashboard-core.yaml"]
+_TESTS_DIR = os.path.dirname(__file__)
+
+
+def _repo(*parts):
+    return os.path.join(_TESTS_DIR, "..", *parts)
+
+
+# YAML files get the structural parse; the served card joins them for the text-scan checks so a
+# stale ref in the card (which drives the dashboard actions) can't slip past CI (Oracle finding #3).
+YAML_FILES = [_repo("dashboard", "gtx2-dashboard.yaml"), _repo("dashboard", "gtx2-dashboard-core.yaml")]
+CARD_FILE = _repo("custom_components", "gtx2", "www", "gtx2-watch-card.js")
+SCAN_FILES = YAML_FILES + [CARD_FILE]
+
+
+def _ids(paths):
+    return [os.path.basename(p) for p in paths]
 
 
 # ---- contract sets, built from the integration's const tables (single source of truth) ----
@@ -63,33 +77,33 @@ ENTITY_RE = re.compile(
 SERVICE_RE = re.compile(r"(?:service|perform_action):\s*[\"']?gtx2\.([a-z_]+)")
 
 
-def _read(name: str) -> str:
-    with open(os.path.join(_DASH_DIR, name), encoding="utf-8") as fh:
+def _read(path: str) -> str:
+    with open(path, encoding="utf-8") as fh:
         return fh.read()
 
 
-@pytest.mark.parametrize("name", DASHBOARDS)
-def test_dashboard_parses(name):
-    doc = yaml.safe_load(_read(name))
+@pytest.mark.parametrize("path", YAML_FILES, ids=_ids(YAML_FILES))
+def test_dashboard_parses(path):
+    doc = yaml.safe_load(_read(path))
     assert isinstance(doc, dict) and "views" in doc
 
 
-@pytest.mark.parametrize("name", DASHBOARDS)
-def test_no_retired_helper_or_script_refs(name):
-    hits = sorted(set(RETIRED_RE.findall(_read(name))))
-    assert not hits, f"{name} still references retired scripts/helpers: {hits}"
+@pytest.mark.parametrize("path", SCAN_FILES, ids=_ids(SCAN_FILES))
+def test_no_retired_helper_or_script_refs(path):
+    hits = sorted(set(RETIRED_RE.findall(_read(path))))
+    assert not hits, f"{os.path.basename(path)} still references retired scripts/helpers: {hits}"
 
 
-@pytest.mark.parametrize("name", DASHBOARDS)
-def test_entity_refs_are_in_contract(name):
-    refs = sorted(set(ENTITY_RE.findall(_read(name))))
+@pytest.mark.parametrize("path", SCAN_FILES, ids=_ids(SCAN_FILES))
+def test_entity_refs_are_in_contract(path):
+    refs = sorted(set(ENTITY_RE.findall(_read(path))))
     unknown = [e for e in refs if e not in CONTRACT_ENTITIES]
-    assert not unknown, f"{name} binds gtx2_* entities not in the integration contract: {unknown}"
+    assert not unknown, f"{os.path.basename(path)} binds gtx2_* entities not in contract: {unknown}"
 
 
-@pytest.mark.parametrize("name", DASHBOARDS)
-def test_service_refs_are_registered(name):
-    refs = sorted(set(SERVICE_RE.findall(_read(name))))
-    assert refs, f"{name} references no gtx2.* services — the rebinding is missing"
+@pytest.mark.parametrize("path", SCAN_FILES, ids=_ids(SCAN_FILES))
+def test_service_refs_are_registered(path):
+    refs = sorted(set(SERVICE_RE.findall(_read(path))))
+    assert refs, f"{os.path.basename(path)} references no gtx2.* services — the rebinding is missing"
     unknown = [s for s in refs if s not in CONTRACT_SERVICES]
-    assert not unknown, f"{name} calls gtx2.* services not in ALL_SERVICES: {unknown}"
+    assert not unknown, f"{os.path.basename(path)} calls gtx2.* services not in ALL_SERVICES: {unknown}"
