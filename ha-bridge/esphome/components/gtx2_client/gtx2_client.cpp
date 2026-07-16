@@ -146,6 +146,16 @@ void GTX2Client::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
     case ESP_GATTC_NOTIFY_EVT: {
       if (param->notify.handle != this->notify_handle_ || param->notify.value_len == 0)
         break;
+      // [closed-loop D-plane] During a push, the watch's bulk-plane acks (0xD1..0xD4) arrive on this
+      // same notify char. The C1 Reassembler rejects them ("unexpected NUS channel byte") and drops
+      // them — the open-loop bug. Route them to the D-plane ack handler FIRST (before dedup: dp_on_ack_
+      // is idempotent to the watch's double-send — it only acts in the matching WAIT_* state and
+      // ignores acks at/behind the retransmit anchor).
+      if (this->dp_state_ != DpState::IDLE && param->notify.value[0] >= gtx2_proto::D1 &&
+          param->notify.value[0] <= gtx2_proto::D4) {
+        this->dp_on_ack_(param->notify.value, param->notify.value_len);
+        break;
+      }
       // Watch double-sends every PDU; dedup, then reassemble into whole C1 frames.
       if (!this->dedup_.accept(param->notify.value, param->notify.value_len))
         break;
@@ -517,20 +527,22 @@ bool GTX2Client::dp_precheck_(size_t len) {
 }
 
 void GTX2Client::dp_begin_(uint32_t dial_id) {
-  // Start the bulk-plane stream from the ALREADY-populated dp_blob_ (D3->D1->D2*->D4, NO_RSP
-  // Write-Command, self-clocked on a DP_PACE_MS timer; byte-ref: starmax_client dials.plan_dial_push).
-  // Caller must have filled dp_blob_ and passed dp_precheck_().
+  // Start the CLOSED-LOOP bulk-plane stream from the ALREADY-populated dp_blob_ (D3→D1→windowed
+  // D2*→D4; each window verified against the watch's running-CRC ack). Caller filled dp_blob_ +
+  // passed dp_precheck_(). byte-ref: starmax_client dials.plan_dial_push + [CAP] window acks.
   this->dp_dial_id_ = dial_id;
   this->dp_crc_ = gtx2_proto::crc16_xmodem(this->dp_blob_.data(), this->dp_blob_.size());
   this->dp_offset_ = 0;
   this->dp_ctr_ = 0;
+  this->dp_win_chunks_ = 0;
+  this->dp_last_good_off_ = 0;
+  this->dp_resends_ = 0;
   this->dp_congested_ = false;
   this->dp_last_progress_ms_ = millis();
   this->dp_state_ = DpState::SEND_D3;
-  ESP_LOGI(TAG, "[%s] dial-push start: dial=%u %u bytes crc16=0x%04x", this->node_(), dial_id,
-           (unsigned) this->dp_blob_.size(), this->dp_crc_);
-  // Uniform send path: kick the pump. dp_advance_ emits D3 → D1 → D2* → D4, committing offset/ctr
-  // only when the stack accepts each frame (congestion-gated, retry-same-frame on back-pressure).
+  ESP_LOGI(TAG, "[%s] dial-push start: dial=%u %u bytes crc16=0x%04x (closed-loop, window=%u)",
+           this->node_(), dial_id, (unsigned) this->dp_blob_.size(), this->dp_crc_,
+           (unsigned) DP_WINDOW);
   this->set_timeout("dp_pace", 0, [this]() { this->dp_advance_(); });
 }
 
@@ -606,45 +618,80 @@ void GTX2Client::dp_advance_() {
   if (this->dp_state_ == DpState::IDLE)
     return;
   if (!this->connected_ || this->write_handle_ == 0) { this->dp_abort_("link down"); return; }
-  // Stall watchdog: no accepted frame for DP_STALL_MS → the link is wedged or perpetually congested;
-  // abort so the dial slot frees. Diagnostic: a "stalled" abort in the log == transport back-pressure.
+  // Global stall watchdog: no forward progress at all for DP_STALL_MS → the link is wedged; abort so
+  // the dial slot frees.
   if (millis() - this->dp_last_progress_ms_ > DP_STALL_MS) {
-    this->dp_abort_("stalled (no progress / sustained congestion)");
+    this->dp_abort_("stalled (no forward progress)");
     return;
   }
 
-  // COMPUTE the frame for the current send-state — do NOT commit offset/ctr/state yet, so a retry
-  // re-emits the byte-identical frame. COMPLETE is bookkeeping (no write) and returns early.
+  // ---- WAIT_* states: block on the watch's D-plane ack (delivered async via dp_on_ack_); here we
+  // only enforce the ack timeout, then keep polling. A lost ack/window → retransmit from the anchor.
+  switch (this->dp_state_) {
+    case DpState::WAIT_D3:
+    case DpState::WAIT_D1:
+    case DpState::WAIT_ACK:
+    case DpState::WAIT_D4:
+      if (millis() - this->dp_wait_since_ms_ >= DP_ACK_TIMEOUT_MS) {
+        if (this->dp_state_ == DpState::WAIT_D3) {
+          ESP_LOGW(TAG, "[%s] dp: D3 ack timeout — resend probe", this->node_());
+          this->dp_state_ = DpState::SEND_D3;
+        } else if (this->dp_state_ == DpState::WAIT_D1) {
+          ESP_LOGW(TAG, "[%s] dp: D1 ack timeout — resend announce", this->node_());
+          this->dp_state_ = DpState::SEND_D1;
+        } else {  // WAIT_ACK / WAIT_D4 → rewind to the last verified offset + re-stream the window
+          if (++this->dp_resends_ > DP_MAX_RESENDS) {
+            this->dp_abort_("too many retransmits (watch not acking)");
+            return;
+          }
+          ESP_LOGW(TAG, "[%s] dp: %s timeout — retransmit from anchor %u (resend %u/%u)",
+                   this->node_(), this->dp_state_ == DpState::WAIT_D4 ? "D4" : "window",
+                   (unsigned) this->dp_last_good_off_, this->dp_resends_, DP_MAX_RESENDS);
+          this->dp_offset_ = this->dp_last_good_off_;
+          this->dp_ctr_ = (uint8_t) ((this->dp_last_good_off_ / gtx2_proto::DP_CHUNK_MAX) & 0xFF);
+          this->dp_win_chunks_ = 0;
+          this->dp_state_ = DpState::SEND_WINDOW;
+        }
+      }
+      this->set_timeout("dp_pace", DP_PACE_MS, [this]() { this->dp_advance_(); });
+      return;
+    default:
+      break;
+  }
+
+  // ---- SEND_* states: build the next frame, congestion-gate, write, then commit + arm any ack wait.
   gtx2_proto::Bytes frame;
-  DpState next = this->dp_state_;
-  size_t commit_n = 0;     // D2: bytes to advance dp_offset_ on a successful write
-  bool advance_ctr = false;
+  size_t chunk_n = 0;
   switch (this->dp_state_) {
     case DpState::SEND_D3:
       frame = gtx2_proto::build_d3_query();
-      next = DpState::SEND_ANNOUNCE;
       break;
-    case DpState::SEND_ANNOUNCE: {
+    case DpState::SEND_D1: {
       std::string name = "custom_id_" + std::to_string(this->dp_dial_id_) + ".bin";
       frame = gtx2_proto::build_d1_announce(name, (uint32_t) this->dp_blob_.size());
-      next = DpState::SEND_CHUNKS;
       break;
     }
-    case DpState::SEND_CHUNKS:
-      if (this->dp_offset_ < this->dp_blob_.size()) {
+    case DpState::SEND_WINDOW:
+      if (this->dp_offset_ < this->dp_blob_.size() && this->dp_win_chunks_ < DP_WINDOW) {
         size_t remaining = this->dp_blob_.size() - this->dp_offset_;
-        commit_n = remaining < gtx2_proto::DP_CHUNK_MAX ? remaining : gtx2_proto::DP_CHUNK_MAX;
+        chunk_n = remaining < gtx2_proto::DP_CHUNK_MAX ? remaining : gtx2_proto::DP_CHUNK_MAX;
+        // ctr is offset-derived (= chunk index & 0xFF), so a retransmit REGRESSES the ctr to the
+        // window start — the watch repositions its write pointer to the anchor and overwrites (the
+        // vendor's proven resume, AGPS capture). Do NOT commit offset/ctr until the stack accepts.
         frame = gtx2_proto::build_d2_chunk(this->dp_ctr_, this->dp_blob_.data() + this->dp_offset_,
-                                           commit_n);
-        advance_ctr = true;   // stay in SEND_CHUNKS until the blob drains
-      } else {
-        frame = gtx2_proto::build_d4_finalize(this->dp_crc_);
-        next = DpState::COMPLETE;
+                                           chunk_n);
+      } else {   // blob drained (final partial <DP_WINDOW handled at commit) → finalize
+        this->dp_state_ = DpState::SEND_D4;
+        this->set_timeout("dp_pace", 0, [this]() { this->dp_advance_(); });
+        return;
       }
       break;
-    case DpState::COMPLETE:   // D4 accepted last tick — done from our side
-      ESP_LOGI(TAG, "[%s] dial-push complete: dial=%u %u bytes streamed", this->node_(),
-               this->dp_dial_id_, (unsigned) this->dp_blob_.size());
+    case DpState::SEND_D4:
+      frame = gtx2_proto::build_d4_finalize(this->dp_crc_);
+      break;
+    case DpState::COMPLETE:   // D4 verified by the watch → installed + active immediately [CAP]
+      ESP_LOGI(TAG, "[%s] dial-push complete: dial=%u %u bytes INSTALLED (crc16=0x%04x)",
+               this->node_(), this->dp_dial_id_, (unsigned) this->dp_blob_.size(), this->dp_crc_);
       this->dp_state_ = DpState::IDLE;
       gtx2_proto::Bytes().swap(this->dp_blob_);
       this->set_timeout("gtx2_dp_confirm", 800, [this]() {
@@ -655,16 +702,14 @@ void GTX2Client::dp_advance_() {
       return;
   }
 
-  // GATE: while the controller says it's congested, a Write-Command would be dropped silently — hold
-  // and retry the SAME frame (no commit). The decongest CONGEST_EVT also kicks "dp_pace" (coalesced).
+  // GATE: while congested, a Write-Command would be dropped silently — hold + retry the SAME frame
+  // (no commit). The decongest CONGEST_EVT also kicks "dp_pace" (coalesced). [7a740e0]
   if (this->dp_congested_) {
     ESP_LOGV(TAG, "[%s] dp hold — congested (off=%u/%u)", this->node_(),
              (unsigned) this->dp_offset_, (unsigned) this->dp_blob_.size());
     this->set_timeout("dp_pace", DP_RETRY_MS, [this]() { this->dp_advance_(); });
     return;
   }
-
-  // WRITE.
   esp_err_t err = this->dp_write_(frame);
   if (err != ESP_OK) {   // btc mailbox saturated — retry the same frame (no commit)
     ESP_LOGW(TAG, "[%s] dp write rc=%d — back-pressure, retry (off=%u/%u)", this->node_(), (int) err,
@@ -673,11 +718,115 @@ void GTX2Client::dp_advance_() {
     return;
   }
 
-  // COMMIT — the stack accepted the frame.
-  if (advance_ctr) { this->dp_offset_ += commit_n; this->dp_ctr_++; }
-  this->dp_state_ = next;
+  // COMMIT — the stack accepted the frame; advance state + arm the ack wait where the watch replies.
   this->dp_last_progress_ms_ = millis();
+  switch (this->dp_state_) {
+    case DpState::SEND_D3:
+      this->dp_state_ = DpState::WAIT_D3;
+      this->dp_wait_since_ms_ = millis();
+      break;
+    case DpState::SEND_D1:
+      this->dp_state_ = DpState::WAIT_D1;
+      this->dp_wait_since_ms_ = millis();
+      break;
+    case DpState::SEND_WINDOW:
+      this->dp_offset_ += chunk_n;
+      this->dp_ctr_++;
+      this->dp_win_chunks_++;
+      if (this->dp_win_chunks_ >= DP_WINDOW) {          // full window → watch acks it (verify on arrival)
+        this->dp_state_ = DpState::WAIT_ACK;
+        this->dp_wait_since_ms_ = millis();
+      } else if (this->dp_offset_ >= this->dp_blob_.size()) {  // final PARTIAL window → no ack; D4 covers it
+        this->dp_state_ = DpState::SEND_D4;
+      }
+      // else: stay SEND_WINDOW, emit the next chunk
+      break;
+    case DpState::SEND_D4:
+      this->dp_state_ = DpState::WAIT_D4;
+      this->dp_wait_since_ms_ = millis();
+      break;
+    default:
+      break;
+  }
   this->set_timeout("dp_pace", DP_PACE_MS, [this]() { this->dp_advance_(); });
+}
+
+void GTX2Client::dp_on_ack_(const uint8_t *pdu, size_t len) {
+  // Handle a watch->app bulk-plane ack (routed here from ESP_GATTC_NOTIFY_EVT during a push). Only
+  // acts in the matching WAIT_* state, so the watch's double-sent notify + any stale ack are ignored.
+  gtx2_proto::DpAck ack;
+  if (!gtx2_proto::parse_dp_ack(pdu, len, ack))
+    return;
+  switch (ack.kind) {
+    case gtx2_proto::D3:
+      if (this->dp_state_ != DpState::WAIT_D3)
+        return;
+      // staged_off (ack.off): 0 = fresh. We always stream fresh from 0 — a re-announce (D1) resets the
+      // watch's staged buffer, and our offset-derived ctr overwrites any stale partial on regression;
+      // either way a from-0 stream self-corrects. staged_off is logged for diagnostics only.
+      ESP_LOGI(TAG, "[%s] dp: D3 ack (staged_off=%u) → announce", this->node_(), (unsigned) ack.off);
+      this->dp_state_ = DpState::SEND_D1;
+      this->set_timeout("dp_pace", 0, [this]() { this->dp_advance_(); });
+      break;
+    case gtx2_proto::D1:
+      if (this->dp_state_ != DpState::WAIT_D1)
+        return;
+      ESP_LOGD(TAG, "[%s] dp: D1 ack → stream first window", this->node_());
+      this->dp_win_chunks_ = 0;
+      this->dp_state_ = DpState::SEND_WINDOW;
+      this->set_timeout("dp_pace", 0, [this]() { this->dp_advance_(); });
+      break;
+    case gtx2_proto::D2: {
+      if (this->dp_state_ != DpState::WAIT_ACK || !ack.has_fields)
+        return;
+      if (ack.off <= this->dp_last_good_off_)   // stale / duplicate window ack (already verified)
+        return;
+      if (ack.off > this->dp_blob_.size())      // bogus offset — never index past the blob
+        return;
+      const uint16_t want = gtx2_proto::crc16_xmodem(this->dp_blob_.data(), ack.off);
+      const bool good = (ack.off == this->dp_offset_) && ((ack.val & 0xFFFF) == want);
+      if (good) {
+        this->dp_last_good_off_ = ack.off;   // advance the retransmit anchor
+        this->dp_resends_ = 0;
+        this->dp_last_progress_ms_ = millis();
+        ESP_LOGD(TAG, "[%s] dp: window ack OK off=%u crc=0x%04x", this->node_(), (unsigned) ack.off,
+                 want);
+        if (this->dp_offset_ >= this->dp_blob_.size()) {
+          this->dp_state_ = DpState::SEND_D4;      // all chunks acked → finalize
+        } else {
+          this->dp_win_chunks_ = 0;
+          this->dp_state_ = DpState::SEND_WINDOW;   // next window
+        }
+      } else {
+        // window CRC/offset mismatch (a chunk was lost/corrupted in this window) → retransmit from
+        // the anchor. The offset-derived ctr regresses, so the watch overwrites from dp_last_good_off_.
+        if (++this->dp_resends_ > DP_MAX_RESENDS) {
+          this->dp_abort_("too many retransmits (window crc mismatch)");
+          return;
+        }
+        ESP_LOGW(TAG, "[%s] dp: window MISMATCH ack_off=%u (sent=%u) ack_crc=0x%04x want=0x%04x — "
+                 "retransmit from %u (resend %u/%u)", this->node_(), (unsigned) ack.off,
+                 (unsigned) this->dp_offset_, (unsigned) (ack.val & 0xFFFF), want,
+                 (unsigned) this->dp_last_good_off_, this->dp_resends_, DP_MAX_RESENDS);
+        this->dp_offset_ = this->dp_last_good_off_;
+        this->dp_ctr_ = (uint8_t) ((this->dp_last_good_off_ / gtx2_proto::DP_CHUNK_MAX) & 0xFF);
+        this->dp_win_chunks_ = 0;
+        this->dp_state_ = DpState::SEND_WINDOW;
+      }
+      this->set_timeout("dp_pace", 0, [this]() { this->dp_advance_(); });
+      break;
+    }
+    case gtx2_proto::D4:
+      if (this->dp_state_ != DpState::WAIT_D4)
+        return;
+      // d4 00 00 = whole-file CRC verified → installed + active immediately [CAP].
+      this->dp_last_progress_ms_ = millis();
+      this->dp_state_ = DpState::COMPLETE;
+      this->set_timeout("dp_pace", 0, [this]() { this->dp_advance_(); });
+      break;
+    default:
+      break;
+  }
 }
 
 }  // namespace gtx2_client

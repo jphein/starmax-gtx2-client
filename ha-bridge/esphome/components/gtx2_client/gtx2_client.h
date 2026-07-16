@@ -128,18 +128,23 @@ class GTX2Client : public Component,
   }
   const char *node_() const;
 
-  // --- dial-push (D-plane bulk transfer) state machine ---
-  // Streams the native dial container over the bulk plane (D3->D1->D2*->D4) as NO_RSP Write-Commands
-  // (the watch's install handler ignores a Write-Request). NO_RSP has no ATT ack, so the pump is
-  // self-clocked on a DP_PACE_MS timer and gated on ESP_GATTC_CONGEST_EVT: a frame written while the
-  // controller TX path is congested is dropped silently → holey blob → D4 CRC mismatch → install
-  // rejected (the size-correlated failure — a longer stream is exposed to more contention). Pattern is
-  // compute→write→commit: offset/ctr advance only when the stack accepts a frame; on back-pressure
-  // (congested, or a non-OK enqueue) the SAME frame is retried after DP_RETRY_MS.
+  // --- dial-push (D-plane bulk transfer) state machine — CLOSED-LOOP, vendor-faithful ---
+  // Streams the native container over the bulk plane (D3→D1→D2*→D4) as NO_RSP Write-Commands (the
+  // watch install handler ignores a Write-Request). The transfer is CLOSED-LOOP on the watch's
+  // windowed acks [CAP]: the watch replies `d2 00 00 <cum_off> <running_crc16>` every DP_WINDOW (15)
+  // chunks it RECEIVES. We stream one window, WAIT for that ack, and verify our own
+  // crc16_xmodem(blob[0:cum_off]) == the watch's running crc; on match we advance the retransmit
+  // anchor, on mismatch/timeout we RE-SEND the window from the last verified offset (dp_last_good_off_).
+  // This is the fix for the real install-blocker: an open-loop stream silently loses a chunk under
+  // radio contention → the watch's whole-file D4 CRC fails → the dial is discarded and never lists;
+  // more bytes = more windows = geometrically worse (the size/flakiness correlation). The final partial
+  // window (<15) gets NO ack — we send D4 directly and the whole-file CRC covers it (retransmit the
+  // tail from the anchor if D4 doesn't verify). The 7a740e0 congestion gate is the per-chunk send floor.
   bool dp_precheck_(size_t len);                     // shared guards (connected/idle/non-empty/MTU)
   void dp_begin_(uint32_t dial_id);                  // start the D-plane from an already-filled dp_blob_
   esp_err_t dp_write_(const gtx2_proto::Bytes &frame);  // raw NO_RSP write; returns the enqueue result
-  void dp_advance_();                                // compute→write→commit pump (congestion-gated)
+  void dp_advance_();                                // send pump (paced, congestion-gated) + ack timeouts
+  void dp_on_ack_(const uint8_t *pdu, size_t len);   // handle a watch D-plane ack (0xD*): verify/advance/resend
   void dp_abort_(const char *why);
 
   std::string node_name_;
@@ -161,19 +166,35 @@ class GTX2Client : public Component,
   // [transport] back-pressure handling for the NO_RSP D-plane. DP_RETRY_MS re-emits a back-pressured
   // frame; DP_STALL_MS aborts a wedged / perpetually-congested stream so the dial slot frees.
   static constexpr uint32_t DP_RETRY_MS = 8;
-  static constexpr uint32_t DP_STALL_MS = 5000;
-  // Send-driven states: the value names the frame dp_advance_ will EMIT next (not the last one sent),
-  // so a retry is a clean re-entry with unchanged offset/ctr → a byte-identical frame.
-  enum class DpState : uint8_t { IDLE, SEND_D3, SEND_ANNOUNCE, SEND_CHUNKS, COMPLETE };
+  static constexpr uint32_t DP_STALL_MS = 12000;  // global watchdog — closed-loop adds ack RTTs + resends
+  // [closed-loop] windowed-ack flow control (byte-exact from the vendor capture; see dp_on_ack_).
+  static constexpr size_t DP_WINDOW = 15;              // chunks the watch acks at a time [CAP]
+  static constexpr uint32_t DP_ACK_TIMEOUT_MS = 2500;  // no window/handshake ack → retransmit
+  static constexpr uint8_t DP_MAX_RESENDS = 8;         // consecutive retransmits before abort
+  // Send-driven states: SEND_* emit the next frame(s); WAIT_* block on the watch's D-plane ack. A
+  // retransmit rewinds to dp_last_good_off_, so any resent frame is byte-identical.
+  enum class DpState : uint8_t {
+    IDLE,
+    SEND_D3, WAIT_D3,        // probe → await d3 00 00 <staged_off>
+    SEND_D1, WAIT_D1,        // announce → await d1 00 00
+    SEND_WINDOW, WAIT_ACK,   // stream ≤DP_WINDOW chunks → await d2 window ack (verify running crc)
+    SEND_D4, WAIT_D4,        // finalize → await d4 00 00 verify-OK
+    COMPLETE                 // installed → confirm + IDLE
+  };
   DpState dp_state_{DpState::IDLE};
   gtx2_proto::Bytes dp_blob_;   // the native container being streamed
   gtx2_proto::ChunkAssembler dp_chunk_;  // [API-direct] reassembles base64 slices before streaming
   uint32_t dp_dial_id_{0};
   uint16_t dp_crc_{0};          // crc16-xmodem of dp_blob_ (D4 finalize)
-  size_t dp_offset_{0};         // blob bytes sent
-  uint8_t dp_ctr_{0};           // D2 counter
+  size_t dp_offset_{0};         // next blob byte to send (cumulative offset streamed)
+  uint8_t dp_ctr_{0};           // D2 counter (next chunk)
   bool dp_congested_{false};    // [transport] last ESP_GATTC_CONGEST_EVT state for our conn (WWR gate)
-  uint32_t dp_last_progress_ms_{0};  // millis() of the last accepted frame (stall watchdog)
+  uint32_t dp_last_progress_ms_{0};  // millis() of the last accepted frame (global stall watchdog)
+  // [closed-loop] window / ack tracking
+  size_t dp_win_chunks_{0};     // chunks emitted in the current window (0..DP_WINDOW)
+  size_t dp_last_good_off_{0};  // last CRC-verified cumulative offset (retransmit anchor)
+  uint8_t dp_resends_{0};       // consecutive retransmits of the current window
+  uint32_t dp_wait_since_ms_{0};// millis() the current WAIT_* began (ack timeout)
   gtx2_proto::Reassembler reasm_{gtx2_proto::DIR_W2A};
   gtx2_proto::NotifyDedup dedup_;
 #ifdef USE_TIME

@@ -76,6 +76,18 @@ Bytes build_d1_announce(const std::string &name, uint32_t size);   // d1 00 <u32
 Bytes build_d2_chunk(uint8_t counter, const uint8_t *payload, size_t len);  // d2 <ctr> <payload>
 Bytes build_d4_finalize(uint16_t crc16);                           // d4 00 00 <u32 crc16>
 
+// A watch->app bulk-plane ACK (the D1/D2/D3/D4 REPLY on the notify char). [CAP] verified byte-exact
+// against final-20260711-014454 @5806-5816s (analyze_dial_handshake.py + captured_dial_25022.bin):
+//   D2 window ack (every 15 RECEIVED chunks):  d2 00 00 <u32 cum_off LE> <u32 running_crc LE>
+//        → off = cumulative blob offset; val LOW-16 = crc16_xmodem(blob[0:off]). Window = 15×234=3510 B.
+//   D3 state reply:  d3 00 00 <u32 staged_off LE> <u32 f2 LE>   → off = staged_off (0 = fresh).
+//   D1 reply: d1 00 00   ·   D4 verify-OK reply: d4 00 00   (no fields → has_fields=false).
+// A closed-loop pusher compares its own running crc16_xmodem at `off` to the ack and retransmits the
+// window from the last-verified offset on mismatch (the vendor's flow control — our open-loop stream
+// silently discards a dropped chunk → D4 whole-file CRC fail → install rejected).
+struct DpAck { uint8_t kind = 0; uint32_t off = 0; uint32_t val = 0; bool has_fields = false; };
+bool parse_dp_ack(const uint8_t *pdu, size_t len, DpAck &out);
+
 // =============================================================================
 // API-direct chunked dial push (node-only; NOT a Python port). HA renders the native container
 // off-node and pushes it over the ESPHome native API in base64 slices — because the API hard-caps

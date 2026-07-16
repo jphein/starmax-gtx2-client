@@ -531,6 +531,27 @@ Bytes build_d4_finalize(uint16_t crc16) {
                0x00, 0x00};
 }
 
+bool parse_dp_ack(const uint8_t *pdu, size_t len, DpAck &out) {
+  // Every watch->app bulk-plane reply is "Dx 00 00 …". D2/D3 carry two u32 LE fields; D1/D4 don't.
+  if (pdu == nullptr || len < 3)
+    return false;
+  const uint8_t k = pdu[0];
+  if (k != D1 && k != D2 && k != D3 && k != D4)
+    return false;
+  if (pdu[1] != 0x00 || pdu[2] != 0x00)
+    return false;
+  out = DpAck{};
+  out.kind = k;
+  if (len >= 11) {
+    out.off = static_cast<uint32_t>(pdu[3]) | (static_cast<uint32_t>(pdu[4]) << 8) |
+              (static_cast<uint32_t>(pdu[5]) << 16) | (static_cast<uint32_t>(pdu[6]) << 24);
+    out.val = static_cast<uint32_t>(pdu[7]) | (static_cast<uint32_t>(pdu[8]) << 8) |
+              (static_cast<uint32_t>(pdu[9]) << 16) | (static_cast<uint32_t>(pdu[10]) << 24);
+    out.has_fields = true;
+  }
+  return true;
+}
+
 // ---- API-direct chunked dial push -------------------------------------------------------
 static inline int b64_val(uint8_t c) {
   if (c >= 'A' && c <= 'Z') return c - 'A';
