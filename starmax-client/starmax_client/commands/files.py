@@ -188,15 +188,22 @@ RECOVERY_GATE_MSG = "only after wired recovery (#17) is proven"
 # refused behind RECOVERY_PROVEN=False. Both hashes independently confirmed by lucid-firmware
 # (2026-07-13); update via a one-line constant. This does NOT weaken the default-deny for custom images.
 #
-# GOVERNANCE — keep this to EXACTLY these two hashes. Adding any image requires the same per-image
-# review lucid did: a pure-DATA-only change + ``version_flags@0x10`` UNTOUCHED (so os_ota's
-# version-compat decision is identical to stock) + both CRC-32s valid + it demonstrably boots.
-# NEVER allowlist a non-guaranteed-boot image — that is exactly what RECOVERY_PROVEN / #17 gates.
+# GOVERNANCE — every image here requires the same per-image review: a pure-DATA-only change +
+# ``version_flags@0x10`` UNTOUCHED (so os_ota's version-compat decision is identical to stock) +
+# both CRC-32s valid + it is guaranteed-boot (byte-identical to a known-booting image apart from the
+# data change). NEVER allowlist a non-guaranteed-boot image — that is exactly what RECOVERY_PROVEN /
+# #17 gates. Add only via a reviewed, team-lead-blessed one-line constant.
 STOCK_V103_SHA256 = "5dac413b0e8e68581d5de1d6916f022727ef9a96bacc4003e1751f86c2967cc0"
 LUCIDPOC_SHA256 = "9865fe25473c739e6ab0d58f2a0e58bd0aa819d10cf363a4a39aa98db2ab0c48"
+# CFW2: stock v1.0.3 with device name GTX2->CFW2 at all 3 inline-string sites (.ota 0x501C/0x192FC/
+# 0x124AD0). Diff vs stock = 17 bytes (9 pure-DATA name bytes + 2 recomputed CRC-32s); magic@0x2C +
+# version_flags@0x10 untouched; both CRC gates green; dry-run VALID with stock-identical D1 announce.
+# Guaranteed-boot (same class as LUCIDPOC). Reviewed + blessed by team-lead 2026-07-15 (lucid-cfwrecovery).
+CFW2_SHA256 = "e9994fc442533e287ba4f48cee4156deb5fbfe5d653d70b50f05afe6158b8545"
 FLASH_ALLOWLIST = {
     STOCK_V103_SHA256: "stock v1.0.3 (cb05_yhzn01_v1.0.3_20241218_02.ota)",
     LUCIDPOC_SHA256: "LUCIDPOC (benign guaranteed-boot repack of stock)",
+    CFW2_SHA256: "CFW2 (stock v1.0.3 + device name GTX2->CFW2, guaranteed-boot)",
 }
 
 

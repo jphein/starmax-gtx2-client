@@ -223,13 +223,16 @@ def test_cli_flash_firmware_arms_when_recovery_proven(tmp_path, monkeypatch, cap
 # =========================================================================== verified-safe allowlist
 _POC_OTA = os.path.join(os.path.dirname(__file__), "..", "..", "firmware",
                         "cb05_yhzn01_v1.0.3_LUCIDPOC.ota")
+_CFW2_OTA = os.path.join(os.path.dirname(__file__), "..", "..", "firmware",
+                         "cb05_yhzn01_v1.0.3_CFW2.ota")
 
 
 def test_allowlist_hashes_are_pinned():
     """Guard against accidental edits to the verified-safe hashes / the allowlist size / the gate."""
     assert files.STOCK_V103_SHA256 == "5dac413b0e8e68581d5de1d6916f022727ef9a96bacc4003e1751f86c2967cc0"
     assert files.LUCIDPOC_SHA256 == "9865fe25473c739e6ab0d58f2a0e58bd0aa819d10cf363a4a39aa98db2ab0c48"
-    assert len(files.FLASH_ALLOWLIST) == 2
+    assert files.CFW2_SHA256 == "e9994fc442533e287ba4f48cee4156deb5fbfe5d653d70b50f05afe6158b8545"
+    assert len(files.FLASH_ALLOWLIST) == 3
     assert files.RECOVERY_PROVEN is False          # the narrow allowance must NOT flip the broad gate
 
 
@@ -242,6 +245,8 @@ def test_allowlisted_rejects_unknown_blob():
 def test_allowlist_matches_stock_and_poc_exactly():
     assert files.allowlisted(open(_STOCK_OTA, "rb").read()) == files.FLASH_ALLOWLIST[files.STOCK_V103_SHA256]
     assert files.allowlisted(open(_POC_OTA, "rb").read()) == files.FLASH_ALLOWLIST[files.LUCIDPOC_SHA256]
+    if os.path.isfile(_CFW2_OTA):
+        assert files.allowlisted(open(_CFW2_OTA, "rb").read()) == files.FLASH_ALLOWLIST[files.CFW2_SHA256]
     # exact-hash gate: a 1-byte tamper is NOT allowlisted
     tampered = bytearray(open(_STOCK_OTA, "rb").read()); tampered[-1] ^= 0xFF
     assert files.allowlisted(bytes(tampered)) is None
