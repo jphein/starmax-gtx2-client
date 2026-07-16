@@ -129,13 +129,17 @@ class GTX2Client : public Component,
   const char *node_() const;
 
   // --- dial-push (D-plane bulk transfer) state machine ---
-  // Streams the native dial container over the bulk plane (D3->D1->D2*->D4). Each raw frame is a
-  // write-WITH-response so the ATT-layer ack paces the stream (write-without-response fire-hoses and
-  // the watch drops the tail — the 231KB→84KB failure); we advance one frame per WRITE_CHAR_EVT.
+  // Streams the native dial container over the bulk plane (D3->D1->D2*->D4) as NO_RSP Write-Commands
+  // (the watch's install handler ignores a Write-Request). NO_RSP has no ATT ack, so the pump is
+  // self-clocked on a DP_PACE_MS timer and gated on ESP_GATTC_CONGEST_EVT: a frame written while the
+  // controller TX path is congested is dropped silently → holey blob → D4 CRC mismatch → install
+  // rejected (the size-correlated failure — a longer stream is exposed to more contention). Pattern is
+  // compute→write→commit: offset/ctr advance only when the stack accepts a frame; on back-pressure
+  // (congested, or a non-OK enqueue) the SAME frame is retried after DP_RETRY_MS.
   bool dp_precheck_(size_t len);                     // shared guards (connected/idle/non-empty/MTU)
   void dp_begin_(uint32_t dial_id);                  // start the D-plane from an already-filled dp_blob_
-  void dp_write_(const gtx2_proto::Bytes &frame);   // raw write-WITH-response (no C1 fragmentation)
-  void dp_advance_();                                // send the next plan frame on WRITE_CHAR_EVT
+  esp_err_t dp_write_(const gtx2_proto::Bytes &frame);  // raw NO_RSP write; returns the enqueue result
+  void dp_advance_();                                // compute→write→commit pump (congestion-gated)
   void dp_abort_(const char *why);
 
   std::string node_name_;
@@ -154,7 +158,13 @@ class GTX2Client : public Component,
   // [install fix] crude per-chunk pace (ms) for the NO_RSP D-plane; ~15ms is safely slower than the
   // app's ~9ms/chunk (capture). First-pass; refine to D2-ack windowing once install is confirmed.
   static constexpr uint32_t DP_PACE_MS = 15;
-  enum class DpState : uint8_t { IDLE, D3, D1, D2, D4 };
+  // [transport] back-pressure handling for the NO_RSP D-plane. DP_RETRY_MS re-emits a back-pressured
+  // frame; DP_STALL_MS aborts a wedged / perpetually-congested stream so the dial slot frees.
+  static constexpr uint32_t DP_RETRY_MS = 8;
+  static constexpr uint32_t DP_STALL_MS = 5000;
+  // Send-driven states: the value names the frame dp_advance_ will EMIT next (not the last one sent),
+  // so a retry is a clean re-entry with unchanged offset/ctr → a byte-identical frame.
+  enum class DpState : uint8_t { IDLE, SEND_D3, SEND_ANNOUNCE, SEND_CHUNKS, COMPLETE };
   DpState dp_state_{DpState::IDLE};
   gtx2_proto::Bytes dp_blob_;   // the native container being streamed
   gtx2_proto::ChunkAssembler dp_chunk_;  // [API-direct] reassembles base64 slices before streaming
@@ -162,6 +172,8 @@ class GTX2Client : public Component,
   uint16_t dp_crc_{0};          // crc16-xmodem of dp_blob_ (D4 finalize)
   size_t dp_offset_{0};         // blob bytes sent
   uint8_t dp_ctr_{0};           // D2 counter
+  bool dp_congested_{false};    // [transport] last ESP_GATTC_CONGEST_EVT state for our conn (WWR gate)
+  uint32_t dp_last_progress_ms_{0};  // millis() of the last accepted frame (stall watchdog)
   gtx2_proto::Reassembler reasm_{gtx2_proto::DIR_W2A};
   gtx2_proto::NotifyDedup dedup_;
 #ifdef USE_TIME

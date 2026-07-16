@@ -4,6 +4,7 @@
 #include <string>
 
 #include "esphome/core/application.h"
+#include "esphome/core/hal.h"       // millis() (D-plane stall watchdog)
 #include "esphome/core/helpers.h"   // format_hex_pretty (0x16 dial-list diag log)
 #include "esphome/core/log.h"
 
@@ -58,6 +59,7 @@ void GTX2Client::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
       this->pending_cat_ = -1;
       this->reasm_.reset();
       this->dedup_.reset();
+      this->dp_congested_ = false;
       if (this->dp_state_ != DpState::IDLE) {   // abort any in-flight dial-push
         this->dp_state_ = DpState::IDLE;
         gtx2_proto::Bytes().swap(this->dp_blob_);
@@ -157,6 +159,23 @@ void GTX2Client::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t g
       // [install fix] The D-plane is now NO_RSP (Write-Command) + self-clocked on a DP_PACE_MS timer
       // (dp_begin_/dp_advance_) — NO_RSP writes produce no WRITE_CHAR_EVT, so nothing to drive here.
       break;
+    case ESP_GATTC_CONGEST_EVT: {
+      if (param->congest.conn_id != this->parent()->get_conn_id())
+        break;  // a sibling watch's link on this shared C3 radio — not ours
+      // [transport] Controller/L2CAP TX back-pressure. On the NO_RSP D-plane there is no ATT ack, so a
+      // frame written while congested is dropped silently → holey blob → D4 CRC mismatch → install
+      // rejected → face never lists. Gate the pump on it: pause on congest, resume on decongest.
+      this->dp_congested_ = param->congest.congested;
+      ESP_LOGD(TAG, "[%s] CONGEST %s (dp_state=%d off=%u/%u)", this->node_(),
+               this->dp_congested_ ? "ON" : "off", (int) this->dp_state_,
+               (unsigned) this->dp_offset_, (unsigned) this->dp_blob_.size());
+      if (!this->dp_congested_ && this->dp_state_ != DpState::IDLE) {
+        // decongested mid-stream → kick the pump now (named "dp_pace" timeout coalesces with the
+        // pending retry timer, so this can't double-advance).
+        this->set_timeout("dp_pace", 0, [this]() { this->dp_advance_(); });
+      }
+      break;
+    }
     default:
       break;
   }
@@ -505,12 +524,14 @@ void GTX2Client::dp_begin_(uint32_t dial_id) {
   this->dp_crc_ = gtx2_proto::crc16_xmodem(this->dp_blob_.data(), this->dp_blob_.size());
   this->dp_offset_ = 0;
   this->dp_ctr_ = 0;
-  this->dp_state_ = DpState::D3;
+  this->dp_congested_ = false;
+  this->dp_last_progress_ms_ = millis();
+  this->dp_state_ = DpState::SEND_D3;
   ESP_LOGI(TAG, "[%s] dial-push start: dial=%u %u bytes crc16=0x%04x", this->node_(), dial_id,
            (unsigned) this->dp_blob_.size(), this->dp_crc_);
-  this->dp_write_(gtx2_proto::build_d3_query());
-  // NO_RSP gives no WRITE_CHAR_EVT — self-clock the state machine off DP_PACE_MS.
-  this->set_timeout("dp_pace", DP_PACE_MS, [this]() { this->dp_advance_(); });
+  // Uniform send path: kick the pump. dp_advance_ emits D3 → D1 → D2* → D4, committing offset/ctr
+  // only when the stack accepts each frame (congestion-gated, retry-same-frame on back-pressure).
+  this->set_timeout("dp_pace", 0, [this]() { this->dp_advance_(); });
 }
 
 void GTX2Client::push_dial_blob(uint32_t dial_id, const uint8_t *blob, size_t len) {
@@ -558,21 +579,20 @@ void GTX2Client::push_dial_chunk(uint32_t dial_id, uint32_t seq, uint32_t total_
   }
 }
 
-void GTX2Client::dp_write_(const gtx2_proto::Bytes &frame) {
-  if (!this->connected_ || this->write_handle_ == 0) { this->dp_abort_("link down"); return; }
-  if (frame.size() > this->mtu_payload_) { this->dp_abort_("frame > MTU"); return; }
-  // D-plane progress at DEBUG (frame kind 0xD1..0xD4 + running offset) — makes a stalled stream
-  // visible chunk-by-chunk on hardware.
+esp_err_t GTX2Client::dp_write_(const gtx2_proto::Bytes &frame) {
+  // Raw NO_RSP Write-Command (0x52) — matches the app/capture; bytes enter the watch's file-install
+  // state machine (a Write-Request is ATT-acked but the install handler ignores it → dial never
+  // installs). Returns the ENQUEUE result: ESP_OK means the frame was handed to the BT task, NOT that
+  // it left the radio (a Write-Command has no ATT ack). The caller (dp_advance_) treats a non-OK
+  // return as btc-mailbox back-pressure and retries the same frame; silent on-air drops are caught
+  // separately by the ESP_GATTC_CONGEST_EVT gate. Connectivity/MTU are guarded by dp_advance_ +
+  // dp_precheck_, so this is a pure write. D-plane progress at DEBUG makes a stall visible per-chunk.
   ESP_LOGD(TAG, "[%s] dp tx 0x%02x off=%u/%u len=%u", this->node_(), frame.empty() ? 0 : frame[0],
            (unsigned) this->dp_offset_, (unsigned) this->dp_blob_.size(), (unsigned) frame.size());
-  // [install fix] Write-WITHOUT-response (Write Command 0x52) — matches the app/capture; bytes enter
-  // the watch's file-install state machine (Write-Request 0x12 ATT-acked but the install handler
-  // ignored it → dial never installed). NO_RSP produces NO WRITE_CHAR_EVT, so the stream is self-
-  // clocked on a DP_PACE_MS timer (dp_begin_/dp_advance_), NOT the write-response event.
-  esp_ble_gattc_write_char(this->parent()->get_gattc_if(), this->parent()->get_conn_id(),
-                           this->write_handle_, static_cast<uint16_t>(frame.size()),
-                           const_cast<uint8_t *>(frame.data()), ESP_GATT_WRITE_TYPE_NO_RSP,
-                           ESP_GATT_AUTH_REQ_NONE);
+  return esp_ble_gattc_write_char(this->parent()->get_gattc_if(), this->parent()->get_conn_id(),
+                                  this->write_handle_, static_cast<uint16_t>(frame.size()),
+                                  const_cast<uint8_t *>(frame.data()), ESP_GATT_WRITE_TYPE_NO_RSP,
+                                  ESP_GATT_AUTH_REQ_NONE);
 }
 
 void GTX2Client::dp_abort_(const char *why) {
@@ -583,48 +603,81 @@ void GTX2Client::dp_abort_(const char *why) {
 }
 
 void GTX2Client::dp_advance_() {
+  if (this->dp_state_ == DpState::IDLE)
+    return;
+  if (!this->connected_ || this->write_handle_ == 0) { this->dp_abort_("link down"); return; }
+  // Stall watchdog: no accepted frame for DP_STALL_MS → the link is wedged or perpetually congested;
+  // abort so the dial slot frees. Diagnostic: a "stalled" abort in the log == transport back-pressure.
+  if (millis() - this->dp_last_progress_ms_ > DP_STALL_MS) {
+    this->dp_abort_("stalled (no progress / sustained congestion)");
+    return;
+  }
+
+  // COMPUTE the frame for the current send-state — do NOT commit offset/ctr/state yet, so a retry
+  // re-emits the byte-identical frame. COMPLETE is bookkeeping (no write) and returns early.
+  gtx2_proto::Bytes frame;
+  DpState next = this->dp_state_;
+  size_t commit_n = 0;     // D2: bytes to advance dp_offset_ on a successful write
+  bool advance_ctr = false;
   switch (this->dp_state_) {
-    case DpState::D3: {  // D3 acked -> announce
+    case DpState::SEND_D3:
+      frame = gtx2_proto::build_d3_query();
+      next = DpState::SEND_ANNOUNCE;
+      break;
+    case DpState::SEND_ANNOUNCE: {
       std::string name = "custom_id_" + std::to_string(this->dp_dial_id_) + ".bin";
-      this->dp_state_ = DpState::D1;
-      this->dp_write_(gtx2_proto::build_d1_announce(name, (uint32_t) this->dp_blob_.size()));
+      frame = gtx2_proto::build_d1_announce(name, (uint32_t) this->dp_blob_.size());
+      next = DpState::SEND_CHUNKS;
       break;
     }
-    case DpState::D1:
-    case DpState::D2: {  // announce/chunk acked -> next chunk, or finalize
+    case DpState::SEND_CHUNKS:
       if (this->dp_offset_ < this->dp_blob_.size()) {
         size_t remaining = this->dp_blob_.size() - this->dp_offset_;
-        size_t n = remaining < gtx2_proto::DP_CHUNK_MAX ? remaining : gtx2_proto::DP_CHUNK_MAX;
-        gtx2_proto::Bytes chunk =
-            gtx2_proto::build_d2_chunk(this->dp_ctr_++, this->dp_blob_.data() + this->dp_offset_, n);
-        this->dp_offset_ += n;
-        this->dp_state_ = DpState::D2;
-        this->dp_write_(chunk);
+        commit_n = remaining < gtx2_proto::DP_CHUNK_MAX ? remaining : gtx2_proto::DP_CHUNK_MAX;
+        frame = gtx2_proto::build_d2_chunk(this->dp_ctr_, this->dp_blob_.data() + this->dp_offset_,
+                                           commit_n);
+        advance_ctr = true;   // stay in SEND_CHUNKS until the blob drains
       } else {
-        this->dp_state_ = DpState::D4;
-        this->dp_write_(gtx2_proto::build_d4_finalize(this->dp_crc_));
+        frame = gtx2_proto::build_d4_finalize(this->dp_crc_);
+        next = DpState::COMPLETE;
       }
       break;
-    }
-    case DpState::D4: {  // finalize acked — the watch verifies the whole-file CRC + auto-activates
+    case DpState::COMPLETE:   // D4 accepted last tick — done from our side
       ESP_LOGI(TAG, "[%s] dial-push complete: dial=%u %u bytes streamed", this->node_(),
                this->dp_dial_id_, (unsigned) this->dp_blob_.size());
       this->dp_state_ = DpState::IDLE;
       gtx2_proto::Bytes().swap(this->dp_blob_);
-      // the install auto-activates on D4; confirm the active face changed after a short settle
       this->set_timeout("gtx2_dp_confirm", 800, [this]() {
         if (this->connected_) this->request_state();
       });
-      break;
-    }
+      return;
     default:
-      break;
+      return;
   }
-  // [install fix] self-clock: NO_RSP writes give no WRITE_CHAR_EVT, so drive the next frame on the
-  // DP_PACE_MS timer. Stops when the D4 case sets IDLE. (Crude uniform pace; refine to D2-ack
-  // windowing once install is confirmed.)
-  if (this->dp_state_ != DpState::IDLE)
-    this->set_timeout("dp_pace", DP_PACE_MS, [this]() { this->dp_advance_(); });
+
+  // GATE: while the controller says it's congested, a Write-Command would be dropped silently — hold
+  // and retry the SAME frame (no commit). The decongest CONGEST_EVT also kicks "dp_pace" (coalesced).
+  if (this->dp_congested_) {
+    ESP_LOGV(TAG, "[%s] dp hold — congested (off=%u/%u)", this->node_(),
+             (unsigned) this->dp_offset_, (unsigned) this->dp_blob_.size());
+    this->set_timeout("dp_pace", DP_RETRY_MS, [this]() { this->dp_advance_(); });
+    return;
+  }
+
+  // WRITE.
+  esp_err_t err = this->dp_write_(frame);
+  if (err != ESP_OK) {   // btc mailbox saturated — retry the same frame (no commit)
+    ESP_LOGW(TAG, "[%s] dp write rc=%d — back-pressure, retry (off=%u/%u)", this->node_(), (int) err,
+             (unsigned) this->dp_offset_, (unsigned) this->dp_blob_.size());
+    this->set_timeout("dp_pace", DP_RETRY_MS, [this]() { this->dp_advance_(); });
+    return;
+  }
+
+  // COMMIT — the stack accepted the frame.
+  if (advance_ctr) { this->dp_offset_ += commit_n; this->dp_ctr_++; }
+  this->dp_state_ = next;
+  this->dp_last_progress_ms_ = millis();
+  this->set_timeout("dp_pace", DP_PACE_MS, [this]() { this->dp_advance_(); });
 }
 
 }  // namespace gtx2_client
