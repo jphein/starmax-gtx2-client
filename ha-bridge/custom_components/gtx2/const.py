@@ -87,9 +87,9 @@ GRIDWATTS_HEARTBEAT_S = 120
 # the `sync_time` action drives the node's `set_time` service; everything else is 1:1.
 NODE_SUFFIX = {
     "buzz": "buzz", "stop_buzz": "stop_buzz", "sync_time": "set_time",
-    "read_health": "read_health", "read_state": "read_state",
-    "release_link": "release_link", "push_weather": "push_weather",
-    "activate": "activate", "set_alarm": "set_alarm",
+    "set_time_custom": "set_time_custom", "read_health": "read_health",
+    "read_state": "read_state", "release_link": "release_link",
+    "push_weather": "push_weather", "activate": "activate", "set_alarm": "set_alarm",
     "switch_dial": "switch_dial", "push_face": "push_face",
 }
 
@@ -125,6 +125,7 @@ DEFAULT_WATCHES: dict[str, dict] = {
 SERVICE_BUZZ = "buzz"
 SERVICE_STOP_BUZZ = "stop_buzz"
 SERVICE_SYNC_TIME = "sync_time"
+SERVICE_SET_TIME_CUSTOM = "set_time_custom"   # RTC live-value write (day=int kW, second=tenths kW)
 SERVICE_READ_HEALTH = "read_health"
 SERVICE_READ_STATE = "read_state"
 SERVICE_RELEASE_LINK = "release_link"
@@ -143,9 +144,9 @@ SERVICE_MEDIA_PREV = "media_prev"
 SERVICE_FIND_MY_PHONE = "find_my_phone"
 
 ALL_SERVICES: tuple[str, ...] = (
-    SERVICE_BUZZ, SERVICE_STOP_BUZZ, SERVICE_SYNC_TIME, SERVICE_READ_HEALTH,
-    SERVICE_READ_STATE, SERVICE_RELEASE_LINK, SERVICE_PUSH_WEATHER, SERVICE_ACTIVATE,
-    SERVICE_SET_ALARM, SERVICE_SWITCH_DIAL, SERVICE_PUSH_FACE, SERVICE_PUSH_TEXT,
-    SERVICE_PUSH_TEXT_LABEL, SERVICE_PUSH_NOTIFICATION,
+    SERVICE_BUZZ, SERVICE_STOP_BUZZ, SERVICE_SYNC_TIME, SERVICE_SET_TIME_CUSTOM,
+    SERVICE_READ_HEALTH, SERVICE_READ_STATE, SERVICE_RELEASE_LINK, SERVICE_PUSH_WEATHER,
+    SERVICE_ACTIVATE, SERVICE_SET_ALARM, SERVICE_SWITCH_DIAL, SERVICE_PUSH_FACE,
+    SERVICE_PUSH_TEXT, SERVICE_PUSH_TEXT_LABEL, SERVICE_PUSH_NOTIFICATION,
     SERVICE_MEDIA_PLAY_PAUSE, SERVICE_MEDIA_NEXT, SERVICE_MEDIA_PREV, SERVICE_FIND_MY_PHONE,
 )

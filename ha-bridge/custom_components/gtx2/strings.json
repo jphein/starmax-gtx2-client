@@ -74,6 +74,17 @@
       "description": "Sync the watch clock to now.",
       "fields": { "watch": { "name": "Watch", "description": "Which watch to target." } }
     },
+    "set_time_custom": {
+      "name": "Set time (custom / live-kW)",
+      "description": "Node-only RTC live-value write: hour+minute = real clock, day = integer kW, second = tenths kW (drives the live-kW face, no image re-push).",
+      "fields": {
+        "watch": { "name": "Watch", "description": "Which watch to target." },
+        "hour": { "name": "Hour", "description": "0-23 (real clock)." },
+        "minute": { "name": "Minute", "description": "0-59 (real clock)." },
+        "second": { "name": "Second", "description": "0-59 — carries tenths of a kW." },
+        "day": { "name": "Day", "description": "1-31 — carries integer kW." }
+      }
+    },
     "read_health": {
       "name": "Read health",
       "description": "Pull the health/history record summary.",

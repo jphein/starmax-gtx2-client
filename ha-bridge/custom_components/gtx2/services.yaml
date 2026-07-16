@@ -40,6 +40,40 @@ sync_time:
       example: daily
       selector: { select: { options: [daily, spare, watch3] } }
 
+set_time_custom:
+  name: Set time (custom / live-kW)
+  description: >-
+    NODE-ONLY RTC live-value write for the live-kW face (only a link-holder can write the RTC — no
+    host-bridge fallback). hour + minute = the real clock (stays correct); day = integer kW;
+    second = tenths kW. A date+second digit-widget face renders "X.X kW" live from these — no image
+    re-push. All fields required.
+  fields:
+    watch:
+      name: Watch
+      required: true
+      example: daily
+      selector: { select: { options: [daily, spare, watch3] } }
+    hour:
+      name: Hour
+      required: true
+      example: 14
+      selector: { number: { min: 0, max: 23, step: 1, mode: box } }
+    minute:
+      name: Minute
+      required: true
+      example: 30
+      selector: { number: { min: 0, max: 59, step: 1, mode: box } }
+    second:
+      name: Second (tenths kW)
+      required: true
+      example: 5
+      selector: { number: { min: 0, max: 59, step: 1, mode: box } }
+    day:
+      name: Day (integer kW)
+      required: true
+      example: 3
+      selector: { number: { min: 1, max: 31, step: 1, mode: box } }
+
 read_health:
   name: Read health
   description: Pull health/history record summary (node read_health; host-bridge sync-health fallback).

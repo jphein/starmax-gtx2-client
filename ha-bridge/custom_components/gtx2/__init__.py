@@ -156,6 +156,12 @@ def _register_services(hass: HomeAssistant, entry: ConfigEntry, hub: Gtx2Hub) ->
             return
         await router.route(hass, hub, w, "push_weather", node_data=frame, fb_data=frame)
 
+    async def set_time_custom(call: ServiceCall) -> None:
+        # RTC live-value write (node-only; no host-bridge fallback — only a link-holder can write it).
+        await router.route(hass, hub, call.data["watch"], "set_time_custom", node_data={
+            "hour": int(call.data["hour"]), "minute": int(call.data["minute"]),
+            "second": int(call.data["second"]), "day": int(call.data["day"])})
+
     async def set_alarm(call: ServiceCall) -> None:
         w = _resolve_watch(hass, call, hub)
         if w is None:
@@ -265,6 +271,11 @@ def _register_services(hass: HomeAssistant, entry: ConfigEntry, hub: Gtx2Hub) ->
     for action in SIMPLE:
         reg(DOMAIN, action, _make_simple(hass, hub, action), schema=req_watch)
     reg(DOMAIN, "push_weather", push_weather, schema=req_watch)
+    reg(DOMAIN, "set_time_custom", set_time_custom, schema=req_watch.extend({
+        vol.Required("hour"): vol.All(vol.Coerce(int), vol.Range(min=0, max=23)),
+        vol.Required("minute"): vol.All(vol.Coerce(int), vol.Range(min=0, max=59)),
+        vol.Required("second"): vol.All(vol.Coerce(int), vol.Range(min=0, max=59)),
+        vol.Required("day"): vol.All(vol.Coerce(int), vol.Range(min=1, max=31))}))
     reg(DOMAIN, "set_alarm", set_alarm, schema=vol.Schema({
         vol.Optional("watch"): vol.In(watches), vol.Optional("index"): vol.Coerce(int),
         vol.Optional("hour"): vol.Coerce(int), vol.Optional("minute"): vol.Coerce(int),

@@ -85,16 +85,16 @@ def test_node_suffix_parity():
     from custom_components.gtx2.const import NODE_SUFFIX
     # Engine parity with gtx2_command_routing.yaml — sync_time drives the node's set_time service.
     assert NODE_SUFFIX["sync_time"] == "set_time"
-    for a in ("buzz", "stop_buzz", "read_health", "read_state", "release_link",
+    for a in ("buzz", "stop_buzz", "set_time_custom", "read_health", "read_state", "release_link",
               "push_weather", "activate", "set_alarm", "switch_dial", "push_face"):
         assert NODE_SUFFIX[a] == a
 
 
 def test_all_services_is_stable_set():
     from custom_components.gtx2.const import ALL_SERVICES
-    assert len(ALL_SERVICES) == len(set(ALL_SERVICES)) == 18
-    for s in ("buzz", "push_weather", "set_alarm", "switch_dial", "push_text",
-              "push_text_label", "push_notification", "push_face",
+    assert len(ALL_SERVICES) == len(set(ALL_SERVICES)) == 19
+    for s in ("buzz", "sync_time", "set_time_custom", "push_weather", "set_alarm", "switch_dial",
+              "push_text", "push_text_label", "push_notification", "push_face",
               "media_play_pause", "media_next", "media_prev", "find_my_phone"):
         assert s in ALL_SERVICES
 
