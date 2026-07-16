@@ -278,3 +278,89 @@ def test_cli_dial_activate_sends_to_injected_client():
     rc = asyncio.run(ns.func(ns))
     assert rc == 0
     assert len(ns._client.sent) == 1 and ns._client.sent[0][0] == 0xC1  # one C1 0x16 frame
+
+
+# --------------------------------------------------------------------------- dial DELETE [FW]
+class DeleteFakeClient:
+    """Records sent frames; answers a 0x16 list request with a chosen remaining-filename set."""
+
+    def __init__(self, remaining=(), mtu=244):
+        self.sent = []
+        self._mtu_payload = mtu
+        self._remaining = list(remaining)
+
+    async def send_raw(self, frame, response=False):
+        self.sent.append(bytes(frame))
+
+    async def request(self, frame, opcode):
+        w = ProtobufWriter()
+        for nm in self._remaining:
+            w.message(10, ProtobufWriter().varint(1, 1).varint(2, 1)
+                      .varint(3, len(nm)).string(4, nm).to_bytes())
+        w.varint(18, 12)  # all_plate_support_max
+        return SimpleNamespace(opcode=opcode, payload=w.to_bytes())
+
+
+def test_build_dial_delete_targets_filename():
+    from starmax_client import framing
+    from starmax_client.protobuf import parse as pb_parse
+    # a custom id maps to custom_id_<id>.bin
+    frame = dials.build_dial_delete(25022)
+    fr = framing.parse_frame(frame, direction=framing.DIR_APP_TO_WATCH)
+    assert fr.opcode == files.OP_DIAL_LIST and fr.flag == 0
+    fields = {f: v for f, _w, v in pb_parse(fr.payload)}
+    assert fields[1] == files.DIAL_OP_DELETE and fields[2] == b"custom_id_25022.bin"
+    # --name deletes an arbitrary (built-in/market) filename verbatim
+    fr2 = framing.parse_frame(dials.build_dial_delete(name="YHZN_1021@LC.bin"),
+                              direction=framing.DIR_APP_TO_WATCH)
+    assert {f: v for f, _w, v in pb_parse(fr2.payload)}[2] == b"YHZN_1021@LC.bin"
+
+
+def test_build_dial_delete_needs_a_target():
+    with pytest.raises(ValueError):
+        dials.build_dial_delete()
+
+
+def test_delete_dial_confirms_removal():
+    client = DeleteFakeClient(remaining=["custom_id_1.bin"])  # 25022 is gone from the list
+    result = asyncio.run(dials.delete_dial(client, "custom_id_25022.bin"))
+    assert len(client.sent) == 1 and client.sent[0][0] == 0xC1  # one C1 0x16 DELETE frame
+    assert result["deleted"] is True and result["count"] == 1
+    assert "custom_id_25022.bin" not in result["remaining"]
+
+
+def test_delete_dial_reports_not_confirmed_when_still_present():
+    client = DeleteFakeClient(remaining=["custom_id_25022.bin", "custom_id_1.bin"])
+    result = asyncio.run(dials.delete_dial(client, "custom_id_25022.bin"))
+    assert result["deleted"] is False and result["count"] == 2
+
+
+def test_delete_dial_no_confirm_skips_request():
+    client = DeleteFakeClient(remaining=[])
+    result = asyncio.run(dials.delete_dial(client, "custom_id_25022.bin", confirm=False))
+    assert result["deleted"] is None and len(client.sent) == 1
+
+
+def test_cli_dial_delete_dry_run_prints_target(capsys):
+    from starmax_client.cli import build_parser
+    ns = build_parser().parse_args(["dial-delete", "25022", "--dry-run"])
+    rc = asyncio.run(ns.func(ns))
+    assert rc == 0
+    assert "custom_id_25022.bin" in capsys.readouterr().out
+
+
+def test_cli_dial_delete_sends_and_confirms():
+    from starmax_client.cli import build_parser
+    ns = build_parser().parse_args(["dial-delete", "25022"])
+    ns._client = DeleteFakeClient(remaining=["custom_id_1.bin"])
+    rc = asyncio.run(ns.func(ns))
+    assert rc == 0
+    assert ns._client.sent and ns._client.sent[0][0] == 0xC1
+
+
+def test_cli_dial_delete_requires_a_target():
+    from starmax_client.cli import build_parser
+    ns = build_parser().parse_args(["dial-delete"])  # no id, no --name
+    ns._client = DeleteFakeClient()
+    rc = asyncio.run(ns.func(ns))
+    assert rc == 2 and ns._client.sent == []

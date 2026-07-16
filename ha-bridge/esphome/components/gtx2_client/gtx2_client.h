@@ -79,6 +79,11 @@ class GTX2Client : public Component,
   void request_health();                          // 0x0e read (activity/HR/SpO2)
   void request_state();                           // 0x05 + 0x16 (firmware / active face)
   void switch_dial(uint32_t dial_id);             // 0x16 [inferred] switch active face
+  // [FW] DELETE an installed face over 0x16 (operate {f1=DELETE, f2=dial_name}); re-reads the list
+  // to confirm. `delete_dial(id)` targets a custom face (custom_id_<id>.bin); the by-name form
+  // deletes a built-in/market face by its filename from the 0x16 list. See delete-opcode-RE.md.
+  void delete_dial(uint32_t dial_id);
+  void delete_dial_by_name(const std::string &dial_name);
   // [PROBE] Same nested DialInfo payload as switch_dial, but under a caller-chosen C1 opcode + flag —
   // sweep candidates (0xED / 0x6D / 0x16+flag=1) to find the REAL activate opcode (0x16-set +
   // D4-auto are both no-op on this watch). Temporary RE aid; drop once the opcode is captured.
