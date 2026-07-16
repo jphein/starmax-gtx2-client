@@ -8,6 +8,7 @@ template behavior. Push-driven (not DataUpdateCoordinator): entity listeners are
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from homeassistant.core import HomeAssistant, callback
@@ -40,6 +41,13 @@ class Gtx2Hub:
         self.grid_last_push_ts: float = 0.0
         self._listeners: list = []
         self._unsub = None
+        # Per-node (per-radio) push locks: ONE dial-push at a time per node, and routed reads/weather
+        # to that node queue behind an in-flight push (radio-contention was the real install killer).
+        self._node_locks: dict[str, asyncio.Lock] = {}
+
+    def node_lock(self, node: str) -> asyncio.Lock:
+        """The asyncio.Lock serializing all radio traffic to `node` (created lazily, one per node)."""
+        return logic.get_or_create(self._node_locks, node, asyncio.Lock)
 
     def _is_on(self, entity_id: str) -> bool:
         st = self.hass.states.get(entity_id)

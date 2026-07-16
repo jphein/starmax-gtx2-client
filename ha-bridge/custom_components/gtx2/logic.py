@@ -100,6 +100,18 @@ def chunk_blob(blob: bytes, *, raw_chunk: int = RAW_CHUNK_BYTES) -> List[dict]:
             for seq, off in enumerate(range(0, total, raw_chunk))]
 
 
+def get_or_create(registry: dict, key, factory):
+    """Idempotent per-key registry get-or-create — the pure core of the per-node push locks.
+
+    Returns the existing value for `key`, or creates it once via `factory()` and stores it. Used by
+    Gtx2Hub.node_lock to hand out ONE asyncio.Lock per holder node (per radio), so dial-pushes and
+    routed calls to the same node serialize (the install fix — radio contention was the real killer).
+    """
+    if key not in registry:
+        registry[key] = factory()
+    return registry[key]
+
+
 def gridwatts_should_push(last_w: float, new_w: float, last_push_ts: float, now_ts: float) -> bool:
     elapsed = now_ts - last_push_ts
     if elapsed >= GRIDWATTS_HEARTBEAT_S:

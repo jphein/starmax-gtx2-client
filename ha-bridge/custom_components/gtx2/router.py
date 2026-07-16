@@ -24,7 +24,9 @@ async def route(hass: HomeAssistant, hub, watch: str, action: str, node_data: di
     holder = hub.data[watch]["holder"]
     if holder:
         service = f"{holder}_{watch}_{NODE_SUFFIX[action]}"
-        await hass.services.async_call("esphome", service, node_data or {}, blocking=True)
+        # Serialize on the holder's radio: queue (don't drop) behind any in-flight dial-push there.
+        async with hub.node_lock(holder):
+            await hass.services.async_call("esphome", service, node_data or {}, blocking=True)
         hub.set_last_result(f"{action}: ok via {holder}")
         return True
     if allow_fallback:

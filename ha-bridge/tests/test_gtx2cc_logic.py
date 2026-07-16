@@ -272,3 +272,58 @@ def test_classify_install_absent_vs_pending_vs_ok_vs_fail():
     assert logic.classify_install("25041:ok:b735", 25023) == logic.INSTALL_PENDING
     # present but unparseable -> pending (wait; never misfire ok/fail)
     assert logic.classify_install("garbage", 25041) == logic.INSTALL_PENDING
+
+
+# --- per-node push serialization (radio-contention fix) -------------------------------------
+def test_get_or_create_idempotent():
+    from custom_components.gtx2 import logic
+    reg = {}
+    calls = []
+    def factory():
+        calls.append(1)
+        return object()
+    a = logic.get_or_create(reg, "x", factory)
+    b = logic.get_or_create(reg, "x", factory)
+    c = logic.get_or_create(reg, "y", factory)
+    assert a is b            # same key -> same object (one lock per node)
+    assert a is not c        # different key -> different object (distinct radios)
+    assert len(calls) == 2   # factory runs once per distinct key
+
+
+def test_per_node_lock_serializes_same_node_but_not_across_nodes():
+    import asyncio
+    from custom_components.gtx2 import logic
+    reg = {}
+    def nlock(n):
+        return logic.get_or_create(reg, n, asyncio.Lock)
+
+    async def scenario():
+        active = {}
+        overlaps = {"n": 0}
+
+        async def work(node):
+            async with nlock(node):
+                active[node] = active.get(node, 0) + 1
+                if active[node] > 1:
+                    overlaps["n"] += 1          # two holders of the SAME node lock at once = bug
+                await asyncio.sleep(0.01)
+                active[node] -= 1
+
+        # same node: the two tasks must NOT overlap (serialized)
+        await asyncio.gather(work("A"), work("A"))
+        same_overlap = overlaps["n"]
+
+        # different nodes: both run (independent locks) — record order-independent
+        ran = []
+        async def w2(node):
+            async with nlock(node):
+                ran.append(node)
+                await asyncio.sleep(0.01)
+        await asyncio.gather(w2("B"), w2("C"))
+        return same_overlap, sorted(ran)
+
+    same_overlap, ran = asyncio.run(scenario())
+    assert same_overlap == 0                     # same-node work never overlapped
+    assert ran == ["B", "C"]                     # different nodes both ran
+    assert nlock("A") is nlock("A")              # stable per-node lock
+    assert nlock("A") is not nlock("B")          # distinct across nodes

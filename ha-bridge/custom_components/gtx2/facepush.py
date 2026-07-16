@@ -116,24 +116,34 @@ async def push_face(hass: HomeAssistant, hub, watch: str, watts: int, dial_id: i
         hub.set_last_result(f"push_face: blob {len(blob)}B exceeds sanity cap — not pushed")
         return
     chunks = logic.chunk_blob(blob)
-    outcome = "timeout"
-    for attempt in range(MAX_PUSH_ATTEMPTS):
-        node = await _deliver_chunks(hass, hub, watch, dial_id, chunks, max_restarts)
-        if node is None:
-            return                                        # delivery failure already reported
-        outcome = await confirm_install_gate(hass, node, watch, dial_id)
-        if outcome == "ok":
-            hub.set_last_result(
-                f"push_face: {len(blob)}B installed on {watch} via {node} (confirmed)")
-            return
-        if outcome == "absent":
-            _LOGGER.info("push_face %s: no install sensor (%s) — delivered but unconfirmed "
-                         "(pre-reflash); not retrying", watch,
-                         INSTALL_SENSOR_FMT.format(node=node, watch=watch))
-            hub.set_last_result(
-                f"push_face: {len(blob)}B pushed to {watch} via {node} (unconfirmed — no install sensor)")
-            return
-        _LOGGER.warning("push_face %s: install %s via %s (attempt %d/%d)%s", watch, outcome, node,
-                        attempt + 1, MAX_PUSH_ATTEMPTS,
-                        " — re-pushing" if attempt + 1 < MAX_PUSH_ATTEMPTS else "")
-    hub.set_last_result(f"push_face: install unconfirmed after {MAX_PUSH_ATTEMPTS} attempts (last: {outcome})")
+    holder0 = hub.data[watch]["holder"]
+    if holder0 is None:
+        hub.set_last_result("push_face: no online holder")
+        return
+    # Hold the holder's radio lock for the WHOLE push (stream + confirm + retries) so no second
+    # dial-push and no routed read/weather contends on this node while the install is in flight.
+    # (Keyed by the holder at start; a mid-push roam is rare and streams to the new node under the
+    # retry loop — the common same-node contention is what this serializes.)
+    async with hub.node_lock(holder0):
+        outcome = "timeout"
+        for attempt in range(MAX_PUSH_ATTEMPTS):
+            node = await _deliver_chunks(hass, hub, watch, dial_id, chunks, max_restarts)
+            if node is None:
+                return                                    # delivery failure already reported
+            outcome = await confirm_install_gate(hass, node, watch, dial_id)
+            if outcome == "ok":
+                hub.set_last_result(
+                    f"push_face: {len(blob)}B installed on {watch} via {node} (confirmed)")
+                return
+            if outcome == "absent":
+                _LOGGER.info("push_face %s: no install sensor (%s) — delivered but unconfirmed "
+                             "(pre-reflash); not retrying", watch,
+                             INSTALL_SENSOR_FMT.format(node=node, watch=watch))
+                hub.set_last_result(
+                    f"push_face: {len(blob)}B pushed to {watch} via {node} (unconfirmed — no install sensor)")
+                return
+            _LOGGER.warning("push_face %s: install %s via %s (attempt %d/%d)%s", watch, outcome, node,
+                            attempt + 1, MAX_PUSH_ATTEMPTS,
+                            " — re-pushing" if attempt + 1 < MAX_PUSH_ATTEMPTS else "")
+        hub.set_last_result(
+            f"push_face: install unconfirmed after {MAX_PUSH_ATTEMPTS} attempts (last: {outcome})")
