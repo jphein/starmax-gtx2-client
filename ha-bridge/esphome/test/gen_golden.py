@@ -71,6 +71,8 @@ VECS: list[tuple[str, bytes]] = [
     ("state_query", base.build_state_query(seq=SEQ)),
     ("dial_list_req", files.build_dial_list_request(seq=SEQ)),
     ("dial_switch", files.build_dial_switch(DIAL_ID, seq=SEQ)),
+    # [FW] dial-delete: 0x16 operate {f1=DELETE(2), f2=dial_name} — delete a custom face by filename
+    ("dial_delete", files.build_dial_delete(dials.dial_wire_filename(DIAL_PUSH_ID), seq=SEQ)),
     ("health_sync", base.build_health_sync(HEALTH_CAT, seq=SEQ)),
     # bulk-plane dial-push: the full D3->D1->D2*->D4 byte stream (write-with-response paced on-wire).
     ("dial_plan", b"".join(dials.plan_dial_push(DIAL_BLOB, DIAL_PUSH_ID))),
@@ -162,6 +164,7 @@ print(f"#define GV_W_PRESSURE_CPA {int(round(WEATHER.pressure_hpa * 100))}  // h
 print(f"#define GV_AL_HOUR {ALARM.hour}")
 print(f"#define GV_AL_MIN {ALARM.minute}")
 print(f"#define GV_DIAL_ID {DIAL_ID}")
+print(f'#define GV_DIAL_DELETE_NAME "{dials.dial_wire_filename(DIAL_PUSH_ID)}"')
 print(f"#define GV_HEALTH_CAT {HEALTH_CAT}")
 print("// health-decode expectations (both sides decode the same synthetic records):")
 print(f"#define GV_ACT_STEPS {_act.steps}")

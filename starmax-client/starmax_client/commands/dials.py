@@ -176,6 +176,51 @@ def build_dial_activate(dial_id: int = 1, *, color: int = 0, align: int = 0, seq
 
 
 # =============================================================================
+# CONTROL PLANE — DELETE an installed face by filename  [FW]
+# =============================================================================
+def build_dial_delete(dial_id: Optional[int] = None, *, name: Optional[str] = None,
+                      seq: int = 0) -> bytes:
+    """[FW] Build the ``0x16`` DELETE frame for a custom dial id OR an explicit on-watch filename.
+
+    ``dial_id`` (a custom id) maps to ``custom_id_<id>.bin`` via :func:`dial_wire_filename`;
+    pass ``name`` instead to delete a built-in/market face by its literal filename (as it appears
+    in the ``0x16`` list). Delegates to the byte-exact :func:`starmax_client.commands.files.build_dial_delete`.
+    """
+    if name:
+        target = name
+    elif dial_id is not None:
+        target = dial_wire_filename(dial_id)
+    else:
+        raise ValueError("build_dial_delete needs a dial_id or an explicit name")
+    return files.build_dial_delete(target, seq=seq)
+
+
+async def delete_dial(client, dial_name: str, *, confirm: bool = True) -> dict:
+    """[FW] Send a DELETE for ``dial_name`` over ``0x16``, then (optionally) confirm via a list re-read.
+
+    Returns ``{target, deleted, count, remaining}``. ``deleted`` is ``True`` if the filename is
+    absent from the post-delete ``0x16`` list, ``False`` if it's still present, ``None`` if confirm
+    is disabled / no reply. Mirrors :func:`push_dial`'s confirm-by-re-reading-the-list discipline
+    (the delete opcode is [FW]-derived, so a live list read is the on-hardware proof it took).
+
+    ``client`` needs async ``send_raw(frame)`` and (for ``confirm``) async ``request(frame, opcode)``
+    — the real transport satisfies both; tests inject a fake.
+    """
+    frame = files.build_dial_delete(dial_name)
+    await client.send_raw(frame)
+    result = {"target": dial_name, "deleted": None, "count": None, "remaining": None}
+    if confirm:
+        reply = await client.request(files.build_dial_list_request(), files.OP_DIAL_LIST)
+        if reply is not None:
+            info = files.parse_dial_list_reply(reply.payload)
+            names = info.get("filenames") or []
+            result["remaining"] = names
+            result["count"] = info.get("count")
+            result["deleted"] = dial_name not in names
+    return result
+
+
+# =============================================================================
 # CLI wiring — register(subparsers, client) + COMMANDS  (auto-discovered)
 # =============================================================================
 # COMMANDS holds single-frame C1 builders only (the smoke gate builds + validates each as a
@@ -219,6 +264,40 @@ def register(subparsers, client=None) -> None:
             return 1
         await conn.send_raw(frame)
         return 0
+
+    async def _delete(args) -> int:
+        # Resolve the target on-watch filename: an explicit --name (built-in/market face) or a
+        # custom dial id -> custom_id_<id>.bin.
+        if getattr(args, "name", None):
+            target = args.name
+        elif args.dial_id is not None:
+            try:
+                target = dial_wire_filename(args.dial_id)
+            except ValueError as e:
+                print(f"bad dial id: {e}")
+                return 1
+        else:
+            print("provide a custom dial id (-> custom_id_<id>.bin) or --name <on-watch filename>")
+            return 2
+        frame = files.build_dial_delete(target)
+        conn = getattr(args, "_client", None)
+        if getattr(args, "dry_run", False) or conn is None:
+            print(f"dial-delete target: {target}  [FW-derived opcode — see delete-opcode-RE.md]")
+            print(frame.hex())
+            if conn is None and not getattr(args, "dry_run", False):
+                print("no client connected; re-run with --dry-run to preview only")
+                return 1
+            return 0
+        result = await delete_dial(conn, target, confirm=not args.no_confirm)
+        print(f"sent DELETE for {target}")
+        if result["deleted"] is True:
+            print(f"delete CONFIRMED — {target} no longer installed "
+                  f"({result['count']} faces remain)")
+            return 0
+        if result["deleted"] is False:
+            print(f"delete NOT confirmed — {target} still present ({result['count']} faces)")
+            return 2
+        return 0  # confirm disabled / no reply
 
     async def _push(args) -> int:
         path = args.dial_file
@@ -295,6 +374,19 @@ def register(subparsers, client=None) -> None:
     sp.add_argument("--force", action="store_true",
                     help="send even if the wire opcode/payload is unverified (docs/command-audit.md)")
     sp.set_defaults(func=_activate, _client=client)
+
+    sp = subparsers.add_parser(
+        "dial-delete",
+        help="[FW opcode] DELETE an installed watch face by id (custom_id_<id>.bin) or --name")
+    sp.add_argument("dial_id", type=int, nargs="?", default=None,
+                    help="custom dial id -> custom_id_<id>.bin (omit and use --name for built-in/market)")
+    sp.add_argument("--name", help="explicit on-watch filename to delete (from the 0x16 list)")
+    sp.add_argument("--no-confirm", action="store_true",
+                    help="skip the post-delete dial-list confirm read")
+    sp.add_argument("--dry-run", action="store_true", help="print the hex frame, don't send")
+    sp.add_argument("--force", action="store_true",
+                    help="send even if the wire opcode/payload is unverified (docs/command-audit.md)")
+    sp.set_defaults(func=_delete, _client=client)
 
     sp = subparsers.add_parser(
         "dial-push", help="install a native dial container and auto-activate it (bulk plane)")

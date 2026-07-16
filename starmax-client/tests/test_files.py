@@ -124,6 +124,40 @@ def test_parse_dial_list_reply_from_capture():
     assert e0["slot"] == 1 and e0["size"] == 262144 and e0["filename"] == "YHZN_1021@LC.bin"
 
 
+def test_parse_dial_list_reply_exposes_capacity():
+    # [FW] f18 all_plate_support_max = the MAX faces the watch stores; the captured daily unit
+    # reported 12 with 7 installed -> 5 free slots. This is the mission's install-barrier signal.
+    rasm = framing.Reassembler(direction=framing.DIR_WATCH_TO_APP)
+    out = rasm.feed(bytes.fromhex(F.DIAL_LIST_C1))
+    out += rasm.feed(bytes.fromhex(F.DIAL_LIST_C3))
+    reply = FL.parse_dial_list_reply(out[0].payload)
+    assert reply["max_dials"] == 12
+    assert reply["count"] == 7
+    assert reply["slots_free"] == 5
+    # per-category counts (RAW firmware field names) — surfaced so the install barrier can be read
+    # as GLOBAL (max_dials) vs a per-type cap. Fixture header: f4=12,f5=7,f6=1,f8=1,f17=3,f18=12.
+    c = reply["counts"]
+    assert c["cloud_plate_num"] == 12 and c["user_cloud_plate_num"] == 7
+    assert c["photo_plate_num"] == 1 and c["wallpaper_plate_num"] == 1
+    assert c["plate_photo_pic_support_num"] == 3 and c["all_plate_support_max"] == 12
+    assert c["user_photo_plate_num"] is None  # absent in this capture
+
+
+def test_build_dial_delete_structure():
+    # DELETE = 0x16 operate {f1=DELETE(2), f2=dial_name}. Enum value + field layout are [FW]
+    # (byte-exact from the firmware protobuf-c tables — see delete-opcode-RE.md).
+    frame = FL.build_dial_delete("custom_id_25022.bin", seq=0x41)
+    fr = framing.parse_frame(frame, direction=framing.DIR_APP_TO_WATCH)
+    assert fr.opcode == FL.OP_DIAL_LIST and fr.flag == 0
+    assert _pb(fr.payload) == {1: FL.DIAL_OP_DELETE, 2: b"custom_id_25022.bin"}
+    assert FL.DIAL_OP_INQUIRE == 0 and FL.DIAL_OP_SET == 1 and FL.DIAL_OP_DELETE == 2
+
+
+def test_build_dial_delete_rejects_empty_name():
+    with pytest.raises(ValueError):
+        FL.build_dial_delete("")
+
+
 def _refragment(frame: bytes, mtu: int, seq: int) -> list:
     """Re-split a whole watch->app frame into wire PDUs like the watch does at ``mtu``:
     C1 first, 0xC2 middles, 0xC3 last (payload past a 2-byte [type][seq] header)."""
@@ -290,3 +324,31 @@ def test_register_and_commands_contract():
     # dry-run of a single-frame command prints hex and exits 0
     args = p.parse_args(["dial-list", "--dry-run"])
     assert hasattr(args, "func")
+
+
+def test_cli_dial_list_live_read_prints_capacity(capsys):
+    # dial-list is now a live READ: request 0x16, parse the full reply, print count/capacity.
+    # This is the authoritative full-list read the node log can't give (it truncates).
+    import argparse
+    import asyncio
+    from types import SimpleNamespace
+
+    class _LiveClient:
+        async def request(self, frame, opcode, timeout=5.0):
+            entry = (W().varint(1, 1).varint(2, 1).varint(3, 262144)
+                     .string(4, "custom_id_25022.bin").to_bytes())
+            payload = (W().message(10, entry).string(14, "custom_id_25022.bin")
+                       .varint(18, 12).to_bytes())  # f18 all_plate_support_max = 12
+            return SimpleNamespace(opcode=opcode, payload=payload)
+
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers()
+    FL.register(sub, client=None)
+    args = p.parse_args(["dial-list"])
+    args._client = _LiveClient()  # what cli._run injects when connected
+    rc = asyncio.run(args.func(args))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "installed dials : 1/12 (11 free)" in out
+    assert "active face     : custom_id_25022.bin" in out
+    assert "custom_id_25022.bin  (262144 B)" in out

@@ -244,9 +244,19 @@ void GTX2Client::handle_frame_(const gtx2_proto::Frame &f) {
     }
     case gtx2_proto::OP_DIAL_LIST: {  // 0x16 — dial-list reply (active face + [diag] full installed list)
       // [install diag] log the RAW 0x16 reply so a post-push read shows the FULL installed list —
-      // is the pushed dial IN it (installed) or absent (rejected at install-validation)? Temp RE aid.
-      ESP_LOGI(TAG, "[%s] 0x16 dial-list (%u B): %s", this->node_(), (unsigned) f.payload.size(),
-               format_hex_pretty(f.payload.data(), f.payload.size()).c_str());
+      // is the pushed dial IN it (installed) or absent (rejected at install-validation)?
+      // CHUNKED hex: a full reply is ~400 B, but the single-line log buffer truncates at ~160 B —
+      // that truncation caused a real misread (only the first ~5 of ~13 entries were seen). Logging
+      // in slices makes the WHOLE list + capacity fields visible. (Authoritative full-list read is
+      // still the Python `starmax_client dial-list`, which reassembles + parses the entire reply.)
+      const size_t total = f.payload.size();
+      ESP_LOGI(TAG, "[%s] 0x16 dial-list reply: %u B (full hex in 64B chunks)", this->node_(),
+               (unsigned) total);
+      for (size_t off = 0; off < total; off += 64) {
+        const size_t n = (total - off) < 64 ? (total - off) : 64;
+        ESP_LOGI(TAG, "[%s]   0x16[%u..%u]: %s", this->node_(), (unsigned) off, (unsigned) (off + n),
+                 format_hex_pretty(f.payload.data() + off, n).c_str());
+      }
 #ifdef USE_TEXT_SENSOR
       std::string face = gtx2_proto::parse_active_dial(f.payload.data(), f.payload.size());
       if (!face.empty() && this->active_face_ts_ != nullptr)
@@ -303,6 +313,23 @@ void GTX2Client::request_state() {
 void GTX2Client::switch_dial(uint32_t dial_id) {
   ESP_LOGI(TAG, "[%s] switch dial -> %u", this->node_(), dial_id);
   this->send_frame_(gtx2_proto::build_dial_switch(dial_id, 0, 0, this->next_seq_()));
+}
+
+void GTX2Client::delete_dial(uint32_t dial_id) {
+  // Custom faces live on the watch as custom_id_<id>.bin (same wire name push uses).
+  this->delete_dial_by_name("custom_id_" + std::to_string(dial_id) + ".bin");
+}
+
+void GTX2Client::delete_dial_by_name(const std::string &dial_name) {
+  // [FW] DELETE by filename over 0x16 (operate {f1=DELETE(2), f2=dial_name}). Byte-exact from the
+  // firmware protobuf-c tables (delete-opcode-RE.md) — the vendor app has no delete, so this is
+  // NOT yet live-captured. We fire the DELETE, then re-read the 0x16 list. The active-face text
+  // sensor updates from the reply; for AUTHORITATIVE removal confirmation of an arbitrary face use
+  // the Python `starmax_client dial-delete` (its confirm re-reads + parses the FULL list) — the
+  // node's diag log is chunked but the node does not parse the whole inventory.
+  ESP_LOGI(TAG, "[%s] delete dial -> %s [FW opcode]", this->node_(), dial_name.c_str());
+  this->send_frame_(gtx2_proto::build_dial_delete(dial_name, this->next_seq_()));
+  this->send_frame_(gtx2_proto::build_dial_list_request(this->next_seq_()));
 }
 
 void GTX2Client::probe_switch(uint32_t dial_id, uint32_t opcode, uint32_t flag) {

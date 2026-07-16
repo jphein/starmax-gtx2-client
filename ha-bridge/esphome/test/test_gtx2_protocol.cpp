@@ -117,6 +117,7 @@ int main() {
   }
   EXPECT_BUILD("alarm_set", gtx2_proto::build_alarm_set(0, GV_AL_HOUR, GV_AL_MIN, true, GV_SEQ));
   EXPECT_BUILD("dial_switch", gtx2_proto::build_dial_switch(GV_DIAL_ID, 0, 0, GV_SEQ));
+  EXPECT_BUILD("dial_delete", gtx2_proto::build_dial_delete(GV_DIAL_DELETE_NAME, GV_SEQ));
 
   // --- inbound LE inputs: parse + CRC + route (via dedup x2 + reassembler) ---
   struct {
