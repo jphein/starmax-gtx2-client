@@ -6,6 +6,8 @@ with an explicit __path__ so submodules load without running the HA-heavy
 package __init__.
 """
 import base64
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -114,11 +116,71 @@ def test_fallback_payloads_match_bridge_contract():
 
 
 # --- Task 7: vendored static renderer -------------------------------------------------------
+# The watch-truth invariant (rune:1/luna ruling 2026-07-15): identical DECODED pixels + LZ4 match
+# length <= GRID_STATIC_MAX_MATCH (the GTX2's minimal decoder garbles longer matches — HW-proven).
+# Byte-parity vs the canonical is the additional vendor-drift guard, gated on both sides being
+# capped (it holds where both use lz4.block; the cramjam seam is covered in
+# test_gtx2cc_render_seam.py, whose preview stream may legally byte-differ).
+def _max_match_len(block: bytes) -> int:
+    i, mx, n = 0, 0, len(block)
+    while i < n:
+        token = block[i]; i += 1
+        lit = token >> 4
+        if lit == 15:
+            while True:
+                b = block[i]; i += 1; lit += b
+                if b != 255:
+                    break
+        i += lit
+        if i >= n:
+            break
+        i += 2
+        m = (token & 0x0F) + 4
+        if (token & 0x0F) == 15:
+            while True:
+                b = block[i]; i += 1; m += b
+                if b != 255:
+                    break
+        mx = max(mx, m)
+    return mx
+
+
+@pytest.mark.parametrize("w", _STATIC_WATTS)
+def test_static_render_max_match_capped(w):
+    # Every image asset's LZ4 block must respect the HW-proven cap or the watch renders garbage.
+    sys.path.insert(0, str(Path(__file__).parent.parent.parent / "starmax-client"))
+    from starmax_client import dialfmt
+    blob = gtx2_render.build_grid_static_blob(w)
+    for a in dialfmt.parse_blob(blob).assets:
+        if a.name.endswith((".bmp", ".png")):
+            mm = _max_match_len(a.data[4:])
+            assert mm <= gtx2_render.GRID_STATIC_MAX_MATCH, \
+                f"{w} W {a.name}: max match {mm} > cap {gtx2_render.GRID_STATIC_MAX_MATCH}"
+
+
 @pytest.mark.skipif(_faces is None or not hasattr(_faces, "build_grid_static_blob"),
                     reason="canonical faces.build_grid_static_blob not present in this tree yet")
 @pytest.mark.parametrize("w", _STATIC_WATTS)
+def test_static_render_decode_equality(w):
+    # Decoded pixels + asset structure identical to luna's canonical (the invariant the watch sees).
+    sys.path.insert(0, str(Path(__file__).parent.parent.parent / "starmax-client"))
+    from starmax_client import dialfmt, dialtranscode
+    A = dialfmt.parse_blob(gtx2_render.build_grid_static_blob(w)).assets
+    B = dialfmt.parse_blob(_faces.build_grid_static_blob(w)).assets
+    assert [a.name for a in A] == [b.name for b in B]
+    for a, b in zip(A, B):
+        if a.name.endswith((".bmp", ".png")):
+            assert dialtranscode.decode_image(a.data) == dialtranscode.decode_image(b.data), \
+                f"{w} W {a.name}: decoded pixels diverge from canonical"
+        else:
+            assert a.data == b.data, f"{w} W {a.name}: manifest asset diverges from canonical"
+
+
+@pytest.mark.skipif(_faces is None or not hasattr(_faces, "cap_lz4_matches"),
+                    reason="canonical faces not match-capped yet — byte-parity gated until it is")
+@pytest.mark.parametrize("w", _STATIC_WATTS)
 def test_static_render_byte_parity(w):
-    # Vendored render.py must be byte-identical to luna's canonical renderer (activates on merge).
+    # Vendor-drift guard: byte-identical to the canonical when both sides are capped (lz4 env).
     assert gtx2_render.build_grid_static_blob(w) == _faces.build_grid_static_blob(w)
 
 
