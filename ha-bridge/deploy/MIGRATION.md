@@ -11,18 +11,23 @@ Live cutover from the transitional `/homeassistant/packages/gtx2_*.yaml` layer t
 > `gtx2_spare_mac`, `gtx2_watch3_mac`). Read them live at the config-entry step (§Step 3) — do NOT
 > paste a MAC into any tracked file.
 
-## Environment
+## Environment (read-only VM recon · 2026-07-15 · HA core 2026.7.2)
 
 | Thing | Value |
 |---|---|
 | VM ssh | `jp@10.0.6.108` (passwordless sudo on the HAOS box) |
-| HA API | `https://ha.jphe.in:8123` (valid cert — no `-k`/`--insecure` anywhere) |
+| HA API | `https://ha.jphe.in:8123` — **HTTPS-only** (plain `http://…:8123` is closed; valid cert, no `-k`) |
+| HA core / integrations | **2026.7.2**; `mqtt` ✓ `esphome` ✓ `lovelace` ✓ `frontend` ✓ all loaded |
+| config_dir | `/config` (ssh path `/homeassistant/`) |
 | Packages dir | `/homeassistant/packages/` |
-| Component dir | `/config/custom_components/gtx2/` |
+| Component dir | `/config/custom_components/gtx2/` — **CLEAN**, no `gtx2/` collision (HACS present) |
+| Dashboard | **YAML-mode**: `configuration.yaml` → `lovelace: mode: storage` + `dashboards: gtx2-watch: {mode: yaml, filename: gtx2-dashboard.yaml}`. The **primary** live build is `gtx2-dashboard.yaml` (mushroom + custom card), NOT `-core`. Update = edit file + reload, **no restart** |
+| Card resource | **STORAGE** resource in `.storage/lovelace_resources` (currently `/local/gtx2-watch-card.js?v=bb84bada7c`, type `module`) — there is **no** `resources:` YAML block; cannot be re-pointed by editing YAML (see Step 5) |
 | Token | `TOKEN=$(bw get password ha-llat)` |
 | Repo component | `ha-bridge/custom_components/gtx2/` |
-| Repo dashboards | `ha-bridge/dashboard/` |
+| Repo dashboards | `ha-bridge/dashboard/` (`gtx2-dashboard.yaml` primary, `gtx2-dashboard-core.yaml` alt) |
 | Repo lights pkg | `ha-bridge/ha-packages/gtx2_lights.yaml` |
+| Repo baseline | `ha-bridge/deploy/pre-migration-baseline.txt` (188 live *gtx2* ids, snapshot 2026-07-15) |
 
 Set the token once for the session:
 
@@ -38,8 +43,10 @@ TOKEN=$(bw get password ha-llat)   # unlock bw first if locked
 
 ```bash
 ssh jp@10.0.6.108 "sudo tar czf /root/packages-backup-$(date +%F).tgz /homeassistant/packages"
-# dashboards: fetch-live copy (luna's proven method) before any edit
-ssh jp@10.0.6.108 "sudo cp -a /homeassistant/lovelace-gtx2.yaml /root/lovelace-gtx2.$(date +%F).bak" 2>/dev/null || true
+# dashboard: fetch-live copy (luna's proven method) before any edit — YAML-mode file at config root
+ssh jp@10.0.6.108 "sudo cp -a /homeassistant/gtx2-dashboard.yaml /root/gtx2-dashboard.$(date +%F).bak" 2>/dev/null || true
+# also snapshot the storage resources (so the /local/ card entry can be restored on rollback)
+ssh jp@10.0.6.108 "sudo cp -a /homeassistant/.storage/lovelace_resources /root/lovelace_resources.$(date +%F).bak" 2>/dev/null || true
 ```
 
 Confirm the tarball exists and is non-empty before proceeding:
@@ -93,21 +100,57 @@ HA_TOKEN=$TOKEN python ha-bridge/deploy/contract_diff.py
 **Do not continue to Step 5 until this exits 0** ("contract satisfied"). Any `✗ MISSING` line means
 the integration didn't claim an id the dashboard binds to — fix the config entry / restart and re-run.
 
-### Step 5 — Deploy dashboards + card JS
+Optionally, before deploy, eyeball what the migration changes vs the captured snapshot (offline, no
+token needed):
 
 ```bash
-# card: the canonical copy now lives in the component and is served at /gtx2-static/gtx2-watch-card.js
-#       (registered by frontend.py). No separate /config/www copy needed.
-# dashboards: fetch-live → diff → tee → check_config → verify (luna's method)
-ssh jp@10.0.6.108 "sudo cat /homeassistant/lovelace-gtx2.yaml" > /tmp/live-dash.yaml   # if file-mode
-diff -u /tmp/live-dash.yaml ha-bridge/dashboard/gtx2-dashboard.yaml || true            # eyeball
-cat ha-bridge/dashboard/gtx2-dashboard.yaml      | ssh jp@10.0.6.108 "sudo tee /homeassistant/lovelace-gtx2.yaml      > /dev/null"
-cat ha-bridge/dashboard/gtx2-dashboard-core.yaml | ssh jp@10.0.6.108 "sudo tee /homeassistant/lovelace-gtx2-core.yaml > /dev/null"
+python ha-bridge/deploy/contract_diff.py --baseline
+# classifies the 188 baseline ids: CARRIED (re-provided) · NEW (integration adds) ·
+# RETIRES (scripts/input_* helpers/automations gone with the 8 packages) ·
+# PERSISTS (ESPHome node-source sensors the coordinator reads — stay) ·
+# PROTECTED (the 5 out-of-scope CFW/flash helpers — must stay). Reconciles to 188.
+```
+
+### Step 5 — Deploy dashboards + re-point the card resource
+
+**5a — Dashboard file (YAML-mode; edit + reload, NO restart).** The live dashboard is
+`gtx2-dashboard.yaml` at config-dir root (`configuration.yaml` → `dashboards: gtx2-watch: {filename:
+gtx2-dashboard.yaml}`). Fetch-live → diff → tee (luna's method):
+
+```bash
+ssh jp@10.0.6.108 "sudo cat /homeassistant/gtx2-dashboard.yaml" > /tmp/live-dash.yaml
+diff -u /tmp/live-dash.yaml ha-bridge/dashboard/gtx2-dashboard.yaml || true    # eyeball the rebinding
+cat ha-bridge/dashboard/gtx2-dashboard.yaml | ssh jp@10.0.6.108 "sudo tee /homeassistant/gtx2-dashboard.yaml > /dev/null"
+# if the alt build is also registered, deploy it in lockstep (kept identical in-repo):
+# cat ha-bridge/dashboard/gtx2-dashboard-core.yaml | ssh jp@10.0.6.108 "sudo tee /homeassistant/gtx2-dashboard-core.yaml > /dev/null"
 curl -fsS -X POST https://ha.jphe.in:8123/api/config/core/check_config -H "Authorization: Bearer $TOKEN"
 ```
 
-Hard-refresh the browser (the card JS is versioned; bump forces a reload). Confirm every view renders
-and the hero-card action buttons resolve to `gtx2.*` services.
+A YAML-mode dashboard is re-read on page load — a **browser hard-refresh** picks up the edit. No HA
+restart, no config reload for dashboard *content*.
+
+**5b — Card resource (STORAGE, not YAML).** lovelace is `mode: storage`, so the card is a storage
+resource (`.storage/lovelace_resources`), NOT a `resources:` YAML line the integration can rewrite.
+The integration serves the canonical card at `/gtx2-static/gtx2-watch-card.js` (via
+`async_register_static_paths` + `frontend.add_extra_js_url`, so it auto-loads with no resource
+entry). The one manual step is **deleting the stale `/local/` storage resource** so the card isn't
+double-loaded:
+
+- **UI (fallback):** Settings → Dashboards → ⋮ → Resources → delete `/local/gtx2-watch-card.js?v=…`.
+- **Scripted (preferred), via the WebSocket API:** list then delete the stale resource id —
+  ```bash
+  # list resources (find the /local/gtx2-watch-card.js item's id)
+  wscat -c wss://ha.jphe.in:8123/api/websocket   # auth with {"type":"auth","access_token":"'$TOKEN'"}
+  #   {"id":1,"type":"lovelace/resources"}
+  #   {"id":2,"type":"lovelace/resources/delete","resource_id":"<id-from-list>"}
+  ```
+  If the integration does NOT auto-inject (add_extra_js_url absent), instead ADD the new URL with a
+  fresh cache-buster: `{"id":2,"type":"lovelace/resources/create","res_type":"module","url":"/gtx2-static/gtx2-watch-card.js?v=<new>"}`
+  then delete the `/local/` one. **Always bump the `?v=` cache-buster on any swap** or the browser
+  serves the old card.
+
+After 5a+5b, hard-refresh. Confirm every view renders and the hero-card action buttons resolve to
+`gtx2.*` services (not the retired `script.gtx2_*`).
 
 ### Step 6 — Retire superseded packages + deploy `gtx2_lights.yaml`
 
@@ -153,6 +196,25 @@ Run each and eyeball the watch + dashboard:
 5. **notify** — set `text.gtx2_notify_title` / `_body`, fire `gtx2.push_notification {watch: daily}`.
 6. **screen-break** — toggle `switch.gtx2_daily_screen_break` on → break sequence; off → restore.
 
+**Live-system notes (recon 2026-07-15) — read before you panic at a walk test:**
+
+- **Contract size**: the integration provides **53 entities + 18 services** (Step-4 gate proves them
+  live). That is the canonical count — 12 per watch ×3 (2 binary + room/holder + 8 metrics) + hub
+  (any_present, bridge_online, detected_watches, last_result, 6 switches, 3 text, 2 select, 1 number,
+  1 time).
+- **Only 2 of 5 roaming nodes are LIVE**: `gtx2_bedroom` and `gtx2_office`. The kitchen / luna / shed
+  per-node **source** entities (`sensor.gtx2_{kitchen,luna,shed}_<watch>_*`,
+  `binary_sensor.gtx2_{…}_<watch>_connected`) are **expected-absent** — the coordinator tolerates the
+  short node list. Room detection only resolves Bedroom and Office / Laundry until more nodes deploy.
+  (`--baseline`'s PERSISTS bucket shows which node-source ids exist today.)
+- **Screen-break blobs are already in `/config/www`** (referenced as-is by `screen_break.py`):
+  `gtx2_break_25030.bin`…`gtx2_break_25035.bin` (6 break dials) + `gtx2_weather.bin` (restore dial
+  25023). Also present: `gtx2_watts.bin` (gauge), `gtx2_face.bin`, `minclock_25042.bin`. These ride
+  the HTTPS `/local/` blobd path; no action needed this migration.
+- **Holder sensors are NEW**: `sensor.gtx2_<watch>_holder` did not exist pre-migration (the staged
+  gridwatts package never deployed). The integration adds them — a fresh `unknown`→node value on
+  first resolve is normal.
+
 ### Step 8 — Rollback (if any smoke step fails hard)
 
 See §Rollback below.
@@ -180,6 +242,20 @@ should already be committed on `feat/gtx2-integration-migration`; commit any dep
 Superseded staged (never deployed, no VM action): `gtx2_gridwatts_face`, `gtx2_weatherface_live`.
 Stays staged/disabled: `gtx2_media_state` (blocked opcode).
 
+**Retirement scope is EXACTLY these 8 package files — nothing else.** Several live `gtx2`-prefixed
+entities belong to the CFW/flash effort, NOT the HA package surface. **Do NOT retire, rename, or list
+them in the expected contract:**
+
+- `input_boolean.gtx2_spare_flash_window`
+- `input_number.gtx2_spare_flash_interval`
+- `input_number.gtx2_spare_flash_window_secs`
+- `button.gtx2_bedroom_safe_mode`
+- `button.gtx2_office_safe_mode`
+
+`contract_diff.py` protects these by construction (they are not in any platform table, and
+`--baseline` reports them as PROTECTED). The Step-6 `mv` loop names files explicitly, so it never
+touches an entity/helper.
+
 ---
 
 ## Rollback
@@ -192,12 +268,13 @@ D=$(date +%F)   # or the date the backup was taken
 #    so it doesn't collide with gtx2_presence's own lights automation)
 ssh jp@10.0.6.108 "sudo rm -f /homeassistant/packages/gtx2_lights.yaml"
 ssh jp@10.0.6.108 "sudo tar xzf /root/packages-backup-$D.tgz -C /"
-# 2. restore the old dashboard(s)
-ssh jp@10.0.6.108 "sudo cp -a /root/lovelace-gtx2.$D.bak /homeassistant/lovelace-gtx2.yaml" 2>/dev/null || true
+# 2. restore the old dashboard + the storage card resource (/local/ entry)
+ssh jp@10.0.6.108 "sudo cp -a /root/gtx2-dashboard.$D.bak /homeassistant/gtx2-dashboard.yaml" 2>/dev/null || true
+ssh jp@10.0.6.108 "sudo cp -a /root/lovelace_resources.$D.bak /homeassistant/.storage/lovelace_resources" 2>/dev/null || true
 # 3. remove the config entry: Settings → Devices & Services → GTX2 → ⋮ → Delete
 #    (or delete the entry via the WS/REST config_entries API), then:
 ssh jp@10.0.6.108 "sudo rm -rf /config/custom_components/gtx2"
-# 4. check + restart
+# 4. check + restart (restart needed: packages came back + component removed)
 curl -fsS -X POST https://ha.jphe.in:8123/api/config/core/check_config -H "Authorization: Bearer $TOKEN"
 curl -fsS -X POST https://ha.jphe.in:8123/api/services/homeassistant/restart -H "Authorization: Bearer $TOKEN"
 ```
@@ -213,6 +290,7 @@ restore is ever incomplete.
 1. Backup tarball exists + non-empty (Step 1).
 2. `check_config` returns OK after the component copy (Step 2).
 3. Config entry created; watches have MACs (Step 3).
-4. **`contract_diff.py` exits 0** — every dashboard-bound entity/service is live (Step 4).
-5. `check_config` OK after dashboards (Step 5) and after retirement (Step 6).
-6. All Step-7 smoke checks pass on the physical watch.
+4. **`contract_diff.py` exits 0** — all **53 entities + 18 services** live (Step 4).
+5. Stale `/local/` card storage resource deleted; new card auto-loads (Step 5b).
+6. `check_config` OK after the dashboard edit (Step 5) and after retirement (Step 6).
+7. All Step-7 smoke checks pass on the physical watch.

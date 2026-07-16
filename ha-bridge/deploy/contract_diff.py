@@ -63,10 +63,25 @@ FALLBACK_SERVICES = (
 # are therefore reported as INFO and do NOT fail the gate — unless --require-watch3 is passed.
 ALWAYS_ON_WATCHES = ("daily", "spare")
 
-# NOTE ON COUNT: this is the ~53-entity contract the *integration provides* and the dashboards
+# Live gtx2-prefixed helpers that belong to the CFW/flash effort, NOT the HA package surface. They
+# must NOT be retired and must NEVER appear in the expected contract (survey deploy-prereqs §3).
+OUT_OF_SCOPE_HELPERS = (
+    "input_boolean.gtx2_spare_flash_window",
+    "input_number.gtx2_spare_flash_interval",
+    "input_number.gtx2_spare_flash_window_secs",
+    "button.gtx2_bedroom_safe_mode",
+    "button.gtx2_office_safe_mode",
+)
+
+# Pre-migration entity snapshot (188 live *gtx2* ids) committed beside this tool so the "what
+# retires" diff is reproducible from the repo. Override with --baseline PATH.
+DEFAULT_BASELINE = os.path.join(HERE, "pre-migration-baseline.txt")
+
+# NOTE ON COUNT: this is the 53-entity contract the *integration provides* and the dashboards
 # *bind to* (per-watch aggregates + hub controls). It deliberately does NOT include the per-node
 # ESPHome source entities the coordinator consumes (binary_sensor.gtx2_<node>_<watch>_connected,
 # sensor.gtx2_<node>_<watch>_<metric>) — those are inputs, not the contract the dashboard reads.
+# It also EXCLUDES the OUT_OF_SCOPE_HELPERS above by construction (they are not in any platform table).
 
 
 def load_const():
@@ -183,6 +198,76 @@ def print_contract(watches, metrics, services, source):
           f"({len(watches)} watches × {len(metrics)} metrics + hub controls)")
 
 
+def parse_baseline(path: str) -> set[str]:
+    """Entity ids from a snapshot: non-comment, non-blank lines shaped like `domain.object_id`."""
+    ids: set[str] = set()
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            if "." in s and " " not in s:
+                ids.add(s)
+    return ids
+
+
+# Domains provided by the 8 retiring packages — these entities genuinely disappear at retirement.
+# sensor/binary_sensor in the remainder are ESPHome node-source (or bridge-package) inputs the
+# coordinator now READS; they persist, so they are reported separately, never as "retires".
+RETIRING_DOMAINS = {"script", "input_text", "input_boolean", "input_number",
+                    "input_select", "input_datetime", "automation"}
+
+
+def run_baseline_diff(path, watches, metrics, require_watch3) -> int:
+    """Offline: classify a live snapshot into carried / new / retires / persists / protected."""
+    baseline = parse_baseline(path)
+    required, optional = build_entities(watches, metrics, require_watch3)
+    contract = required | optional
+    oos = set(OUT_OF_SCOPE_HELPERS)
+
+    carried = sorted(baseline & contract)
+    added = sorted(contract - baseline)
+    protected = sorted(baseline & oos)
+    remainder = baseline - contract - oos
+    retires = sorted(e for e in remainder if e.split(".", 1)[0] in RETIRING_DOMAINS)
+    persists = sorted(remainder - set(retires))
+
+    print(f"Baseline diff: {os.path.basename(path)} ({len(baseline)} live *gtx2* ids) "
+          f"vs contract ({len(contract)} entities)\n")
+    print(f"CARRIED OVER — {len(carried)} baseline id(s) the integration re-provides:")
+    for e in carried:
+        print(f"  = {e}")
+    print(f"\nNEW — {len(added)} contract id(s) absent pre-migration (integration adds these):")
+    for e in added:
+        print(f"  + {e}")
+    print(f"\nRETIRES — {len(retires)} package-surface id(s) removed with the 8 packages "
+          f"(scripts / input_* helpers / automations):")
+    for e in retires:
+        print(f"  - {e}")
+    print(f"\nPERSISTS — {len(persists)} sensor/binary_sensor id(s) that STAY (ESPHome node-source "
+          f"or bridge-package inputs the coordinator reads — NOT retired):")
+    for e in persists:
+        print(f"  ~ {e}")
+    print(f"\nPROTECTED — {len(protected)} out-of-scope CFW/flash helper(s) (MUST stay live):")
+    for e in protected:
+        print(f"  ! {e}")
+
+    leaked = sorted(contract & oos)
+    if leaked:
+        print(f"\n✗ ERROR — {len(leaked)} out-of-scope helper(s) leaked into the contract:")
+        for e in leaked:
+            print(f"  ✗ {e}")
+        return 1
+
+    total = len(carried) + len(protected) + len(retires) + len(persists)
+    print(f"\nSummary: {len(carried)} carried · {len(added)} new (not counted in baseline) · "
+          f"{len(retires)} retire · {len(persists)} persist · {len(protected)} protected")
+    print(f"Reconcile: {len(carried)} + {len(protected)} + {len(retires)} + {len(persists)} "
+          f"= {total} vs {len(baseline)} baseline "
+          f"{'✓' if total == len(baseline) else '✗ MISMATCH'}")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="GTX2 integration contract-diff (deploy gate #4)")
     ap.add_argument("--base", default=DEFAULT_BASE, help=f"HA base URL (default {DEFAULT_BASE})")
@@ -192,6 +277,9 @@ def main(argv=None) -> int:
                     help="treat watch3 entities as required (fail if missing)")
     ap.add_argument("--offline-selftest", action="store_true",
                     help="print the contract set and exit (no network)")
+    ap.add_argument("--baseline", nargs="?", const=DEFAULT_BASELINE, default=None, metavar="PATH",
+                    help="offline: diff the contract against a pre-migration snapshot to show what "
+                         f"retires (default: {os.path.basename(DEFAULT_BASELINE)} beside this tool)")
     args = ap.parse_args(argv)
 
     watches, metrics, services, source = resolve_contract()
@@ -200,6 +288,9 @@ def main(argv=None) -> int:
     if args.offline_selftest:
         print_contract(watches, metrics, services, source)
         return 0
+
+    if args.baseline is not None:
+        return run_baseline_diff(args.baseline, watches, metrics, args.require_watch3)
 
     if not args.token:
         print("error: no token — set $HA_TOKEN or pass --token "
