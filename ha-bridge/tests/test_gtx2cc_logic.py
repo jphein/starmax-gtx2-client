@@ -185,10 +185,13 @@ def test_static_render_byte_parity(w):
 
 
 @pytest.mark.parametrize("w", _STATIC_WATTS)
-def test_static_render_under_8kb(w):
-    # The vendored renderer stands alone (pillow+lz4); every value stays under the node-safe ceiling.
+def test_static_render_within_chunk_ceiling(w):
+    # At the HW-safe LZ4 cap=512 the gauge is ~9-10 KB — OVER the old 8 KB /local/ OOM ceiling, which
+    # is exactly why delivery is the CHUNKED D-plane path (facepush), not the /local/ url path. This is
+    # now just an upper sanity bound (not the delivery ceiling): a well-formed capped face is a few KB,
+    # never OOM-huge. See GRID_STATIC_MAX_MATCH + facepush's generous chunked sanity cap.
     blob = gtx2_render.build_grid_static_blob(w)
-    assert len(blob) <= 8192, f"{w} W -> {len(blob)} B exceeds the 8 KB /local/ ceiling"
+    assert len(blob) <= 16384, f"{w} W -> {len(blob)} B — unexpectedly large for a capped static face"
 
 
 # --- per-node entities (options-driven "auto-add nodes") ------------------------------------

@@ -10,10 +10,12 @@ three canonical sources — do NOT edit the algorithm; keep it in sync and let t
   * starmax_client/dialfmt.py                 -> build_blob / parse_blob / _fixed_name (+ consts)
 
 Locked public signature (matches faces.build_grid_static_blob):
-    build_grid_static_blob(watts, *, max_w=12000, name="GRIDWATTS", preview_size=48) -> bytes
+    build_grid_static_blob(watts, *, max_w=12000, name="GRIDWATTS", preview_size=32) -> bytes
 
-The static face is WATTS-ONLY (hard-edged number + WATTS label + bar gauge, no clock/live widgets)
-and measures ~6.5-7.4 KB across 0.9-11.8 kW — under the 8 KB node-safe /local/ ceiling.
+The static face is WATTS-ONLY (hard-edged number + WATTS label + bar gauge, no clock/live widgets).
+At the HW-safe LZ4 cap=512 it lands ~9-10 KB — OVER the ~8 KB /local/ OOM ceiling — so the gauge
+ships via the chunked D-plane path (facepush.push_face), NOT the /local/ url path. Byte-parity with
+faces.build_grid_static_blob is guarded by the parity test.
 """
 from __future__ import annotations
 
@@ -141,14 +143,18 @@ def _bmp_bytes(img: Image.Image) -> bytes:
 
 
 # LZ4-block match-length cap — HW-CRITICAL for near-solid faces. (VENDORED verbatim from
-# gtx2_bridge.faces @61200fd — the byte-parity test guards drift.)
+# gtx2_bridge.faces @fbe5555 — the byte-parity test guards drift.)
 # HW-PROVEN on the spare 2026-07-15: the GTX2's minimal LZ4 decoder GARBLES (renders black/corrupt)
 # any image asset whose LZ4 has a match longer than ~this. A near-solid face (e.g. the grid gauge on
 # a black bg) compresses to matches up to ~178 KB; the captured vendor dial's longest match is 858 B,
-# so the watch is never tested past ~1 KB. cap=2048 renders CLEAN on hardware. cap_lz4_matches splits
-# long matches into short ones, byte-identical on decode — and is COMPRESSOR-AGNOSTIC (operates on
-# the finished block) so it applies equally after this module's lz4 OR cramjam seam.
-GRID_STATIC_MAX_MATCH = 2048
+# so the watch is never tested past ~1 KB.
+# ⚠️ cap=2048 was MARGINAL and is RETIRED: it rendered clean by luck (some layouts' 2048-length
+# matches decode, others garble) — a verified-full CRC-valid v2 face STILL corrupted at 2048, and the
+# live auto-refresh corrupted daily on a re-push at a new watts value (different match pattern). The
+# watch's real limit is < 2048. cap=512 (well under the vendor-proven-good 858) is HW-CONFIRMED SAFE.
+# cap_lz4_matches splits long matches into short ones, byte-identical on decode — and is COMPRESSOR-
+# AGNOSTIC (operates on the finished block) so it applies equally after this module's lz4 OR cramjam seam.
+GRID_STATIC_MAX_MATCH = 512
 
 
 def cap_lz4_matches(block: bytes, cap: int) -> bytes:
@@ -237,12 +243,14 @@ def image_to_blob(img: Image.Image, *, name: str = "NOTIFY", preview_size: int =
 
 
 def build_grid_static_blob(watts: float, *, max_w: int = DEFAULT_MAX_W,
-                           name: str = "GRIDWATTS", preview_size: int = 40) -> bytes:
-    """Render the flat < 8 KB static grid-watts face + pack it as a native dial container.
+                           name: str = "GRIDWATTS", preview_size: int = 32) -> bytes:
+    """Render the flat static grid-watts face + pack it as a native dial container.
 
-    The LZ4 match length is capped to GRID_STATIC_MAX_MATCH (HW-proven: uncapped, the near-solid
-    face's ~178 KB matches render black/garbled on the watch's minimal decoder). preview_size 40
-    keeps every value < 8 KB with margin after the cap's overhead.
+    The LZ4 match length is capped to GRID_STATIC_MAX_MATCH (HW-CONFIRMED: uncapped/undercapped, the
+    near-solid face's long matches render black/garbled on the watch's minimal decoder). At the safe
+    cap=512 the full face is ~9-10 KB — OVER the ~8 KB /local/ HTTPS ceiling, so it ships via the
+    chunked D-plane path (facepush.push_face), which has no such ceiling. preview_size 32 trims a few
+    hundred bytes of the cap overhead.
     """
     return image_to_blob(render_grid_static(watts, max_w=max_w), name=name,
                          preview_size=preview_size, max_match=GRID_STATIC_MAX_MATCH)
