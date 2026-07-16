@@ -409,13 +409,19 @@ def parse_dial_list_reply(payload: bytes) -> Dict[str, object]:
             })
         else:
             top[field] = val  # last-wins for scalar header fields
+    max_dials = top.get(18) if isinstance(top.get(18), int) else None  # f18 all_plate_support_max
+    count = len(entries)
     return {
-        "count": len(entries),
+        "count": count,
         "filenames": [e["filename"] for e in entries if e["filename"]],
         "entries": entries,
         "active_dial": _ascii(top.get(14)),                     # f14 = current face (§3.10)
         "storage_total": top.get(11) if isinstance(top.get(11), int) else None,
         "storage_used": top.get(12) if isinstance(top.get(12), int) else None,
+        # [FW] f18 = all_plate_support_max — the MAX faces the watch stores (delete-opcode-RE.md).
+        # `slots_free` lets the coordinator answer "is the dial list full?" (the install-barrier test).
+        "max_dials": max_dials,
+        "slots_free": (max_dials - count) if isinstance(max_dials, int) else None,
     }
 
 
@@ -438,6 +444,48 @@ def build_dial_switch(dial_id: int, *, color: int = 0, align: int = 0, seq: int 
             .varint(3, color).varint(4, align).to_bytes())
     payload = ProtobufWriter().varint(1, 2).message(2, info).to_bytes()
     return framing.build_command(OP_DIAL_SET, payload, flag=0, seq=seq)
+
+
+# =============================================================================
+# CONTROL PLANE — dial DELETE (firmware `protocol_watch_dial_plate_operate`)  [FW]
+# =============================================================================
+# The GTX2 dial control plane is ONE protobuf message on opcode 0x16 whose field 1 selects the
+# operation. Byte-exact from the watch's own firmware (protobuf-c enum/field tables; see
+# scratch/lucid-facedelete/delete-opcode-RE.md):
+#
+#   protocol_watch_dial_plate_operate {
+#     1: operate    (enum DialOperateType)   0=INQUIRE  1=SET  2=DELETE
+#     2: dial_name  (repeated bytes)          on-watch filename(s), e.g. "custom_id_25022.bin"
+#   }
+#
+# INQUIRE(0) is [CAP] (the list request is literally 0x16 payload "08 00"); SET/DELETE and the
+# dial_name field are [FW] (the vendor app never sends a delete, so it was never captured — but
+# this is the device's own code). The watch deletes BY FILENAME: firmware logs
+# `plate_management_delete_name:file_name=%s`. Prefer --dry-run; the CLI/node confirm by
+# re-reading the 0x16 list and asserting the filename is gone.
+DIAL_OP_INQUIRE = 0   # [CAP]
+DIAL_OP_SET = 1       # [FW]
+DIAL_OP_DELETE = 2    # [FW]
+
+
+def build_dial_delete(dial_name: str, *, seq: int = 0) -> bytes:
+    """[FW] Delete an installed watch face by its on-watch filename (``custom_id_<id>.bin``).
+
+    Emits the ``0x16`` operate frame ``{f1=DELETE(2), f2=dial_name}``. ``dial_name`` is the exact
+    on-watch filename as it appears in the ``0x16`` list reply (``parse_dial_list_reply`` →
+    ``filenames``) — for a custom face that is ``custom_id_<id>.bin`` (see
+    :func:`starmax_client.commands.dials.dial_wire_filename`); built-in/market faces carry their
+    own names (e.g. ``YHZN_1021@LC.bin``).
+
+    DESTRUCTIVE + [FW]-derived (not yet live-captured): preview with ``--dry-run`` and confirm on
+    hardware by re-reading the list. Delete of a currently-active face is left to the watch's
+    fallback (firmware backs up a default watchface).
+    """
+    if not dial_name:
+        raise ValueError("dial_name must be a non-empty on-watch filename")
+    payload = (ProtobufWriter().varint(1, DIAL_OP_DELETE)
+               .bytes(2, dial_name.encode("ascii")).to_bytes())
+    return framing.build_command(OP_DIAL_LIST, payload, flag=0, seq=seq)
 
 
 def parse_dial_info(payload: bytes) -> Dict[str, object]:

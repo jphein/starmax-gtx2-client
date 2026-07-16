@@ -234,6 +234,18 @@ Bytes build_dial_switch(uint32_t dial_id, uint32_t color, uint32_t align, uint8_
   return build_command(OP_DIAL_LIST, w.data(), 0, seq);  // OP_DIAL_SET == 0x16 (inferred)
 }
 
+// [FW] DELETE an installed watch face by its on-watch filename. The GTX2 dial control plane is one
+// protobuf message on 0x16 — protocol_watch_dial_plate_operate { f1 operate enum (0=INQUIRE,
+// 1=SET, 2=DELETE), f2 dial_name bytes } — and the watch deletes BY FILENAME (firmware logs
+// plate_management_delete_name:file_name=%s). Enum value + field layout are byte-exact from the
+// firmware protobuf-c tables (scratch/lucid-facedelete/delete-opcode-RE.md); the vendor app never
+// sends this, so it is [FW]-derived, not yet live-captured — dry-run/confirm before trusting.
+Bytes build_dial_delete(const std::string &dial_name, uint8_t seq) {
+  PbWriter w;
+  w.varint(1, 2).str(2, dial_name);  // {operate=DELETE(2), dial_name}
+  return build_command(OP_DIAL_LIST, w.data(), 0, seq);
+}
+
 // =============================================================================
 // Frame parse + reassembly.
 // =============================================================================

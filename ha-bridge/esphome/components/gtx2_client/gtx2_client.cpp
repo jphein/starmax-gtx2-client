@@ -305,6 +305,21 @@ void GTX2Client::switch_dial(uint32_t dial_id) {
   this->send_frame_(gtx2_proto::build_dial_switch(dial_id, 0, 0, this->next_seq_()));
 }
 
+void GTX2Client::delete_dial(uint32_t dial_id) {
+  // Custom faces live on the watch as custom_id_<id>.bin (same wire name push uses).
+  this->delete_dial_by_name("custom_id_" + std::to_string(dial_id) + ".bin");
+}
+
+void GTX2Client::delete_dial_by_name(const std::string &dial_name) {
+  // [FW] DELETE by filename over 0x16 (operate {f1=DELETE(2), f2=dial_name}). Byte-exact from the
+  // firmware protobuf-c tables (delete-opcode-RE.md) — the vendor app has no delete, so this is
+  // NOT yet live-captured. We fire the DELETE, then re-read the 0x16 list so the active-face text
+  // sensor + [install diag] full-list log show whether the face is gone (the on-hardware proof).
+  ESP_LOGI(TAG, "[%s] delete dial -> %s [FW opcode]", this->node_(), dial_name.c_str());
+  this->send_frame_(gtx2_proto::build_dial_delete(dial_name, this->next_seq_()));
+  this->send_frame_(gtx2_proto::build_dial_list_request(this->next_seq_()));
+}
+
 void GTX2Client::probe_switch(uint32_t dial_id, uint32_t opcode, uint32_t flag) {
   // [PROBE] Build the SAME nested DialInfo payload build_dial_switch uses, but send it under a
   // caller-chosen C1 opcode + flag. The 0x16-set and D4-auto-activate paths are both no-ops on this

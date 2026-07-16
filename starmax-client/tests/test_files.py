@@ -124,6 +124,33 @@ def test_parse_dial_list_reply_from_capture():
     assert e0["slot"] == 1 and e0["size"] == 262144 and e0["filename"] == "YHZN_1021@LC.bin"
 
 
+def test_parse_dial_list_reply_exposes_capacity():
+    # [FW] f18 all_plate_support_max = the MAX faces the watch stores; the captured daily unit
+    # reported 12 with 7 installed -> 5 free slots. This is the mission's install-barrier signal.
+    rasm = framing.Reassembler(direction=framing.DIR_WATCH_TO_APP)
+    out = rasm.feed(bytes.fromhex(F.DIAL_LIST_C1))
+    out += rasm.feed(bytes.fromhex(F.DIAL_LIST_C3))
+    reply = FL.parse_dial_list_reply(out[0].payload)
+    assert reply["max_dials"] == 12
+    assert reply["count"] == 7
+    assert reply["slots_free"] == 5
+
+
+def test_build_dial_delete_structure():
+    # DELETE = 0x16 operate {f1=DELETE(2), f2=dial_name}. Enum value + field layout are [FW]
+    # (byte-exact from the firmware protobuf-c tables — see delete-opcode-RE.md).
+    frame = FL.build_dial_delete("custom_id_25022.bin", seq=0x41)
+    fr = framing.parse_frame(frame, direction=framing.DIR_APP_TO_WATCH)
+    assert fr.opcode == FL.OP_DIAL_LIST and fr.flag == 0
+    assert _pb(fr.payload) == {1: FL.DIAL_OP_DELETE, 2: b"custom_id_25022.bin"}
+    assert FL.DIAL_OP_INQUIRE == 0 and FL.DIAL_OP_SET == 1 and FL.DIAL_OP_DELETE == 2
+
+
+def test_build_dial_delete_rejects_empty_name():
+    with pytest.raises(ValueError):
+        FL.build_dial_delete("")
+
+
 def _refragment(frame: bytes, mtu: int, seq: int) -> list:
     """Re-split a whole watch->app frame into wire PDUs like the watch does at ``mtu``:
     C1 first, 0xC2 middles, 0xC3 last (payload past a 2-byte [type][seq] header)."""
