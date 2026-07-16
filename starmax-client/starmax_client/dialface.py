@@ -407,7 +407,10 @@ def build_dial_face(background: ImageLike,
         return items
 
     item_list = _build_items(widgets)
-    fade_list = _build_items(aod) if aod is not None else []
+    # Every known-good container ships a NON-EMPTY fade_item[] (the captured vendor install does); an
+    # empty one is vendor-divergent, so default the AOD/dimmed list to the background mirror (item[0])
+    # rather than []. [preserved from dial-face-builder 619adec, bg-only form.]
+    fade_list = _build_items(aod) if aod is not None else [item_list[0]]
 
     manifest = {
         "frame_version": 1, "dial_version": int(dial_version), "name": name,
