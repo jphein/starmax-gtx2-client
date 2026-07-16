@@ -189,3 +189,54 @@ def test_static_render_under_8kb(w):
     # The vendored renderer stands alone (pillow+lz4); every value stays under the node-safe ceiling.
     blob = gtx2_render.build_grid_static_blob(w)
     assert len(blob) <= 8192, f"{w} W -> {len(blob)} B exceeds the 8 KB /local/ ceiling"
+
+
+# --- per-node entities (options-driven "auto-add nodes") ------------------------------------
+def test_node_short_strips_prefix():
+    from custom_components.gtx2.const import node_short
+    assert node_short("gtx2_bedroom") == "bedroom"
+    assert node_short("gtx2_office") == "office"
+    assert node_short("weird") == "weird"          # no gtx2_ prefix -> unchanged
+
+
+def test_node_entity_ids_derivable_from_nodes():
+    from custom_components.gtx2.const import NODE_ENTITY_IDS, node_entity_ids, NODE_ROOMS
+    ids = node_entity_ids(NODE_ROOMS)
+    assert "binary_sensor.gtx2_node_bedroom_online" in ids
+    assert "binary_sensor.gtx2_node_office_online" in ids
+    assert len(ids) == len(NODE_ROOMS) == 5
+    assert NODE_ENTITY_IDS == ids                  # static contract list == derived for the defaults
+    # arbitrary node set stays derivable (auto-add: a new node -> a new entity id)
+    assert node_entity_ids({"gtx2_garage": "Garage"}) == ["binary_sensor.gtx2_node_garage_online"]
+
+
+def _state_of(states):
+    return lambda eid: states.get(eid)
+
+
+def test_node_online_true_when_any_source_present_and_available():
+    from custom_components.gtx2 import logic
+    # a deployed node's connected source exists and is 'off' (linked to no watch) -> ONLINE
+    st = _state_of({"binary_sensor.gtx2_bedroom_daily_connected": "off"})
+    assert logic.node_online("gtx2_bedroom", ["daily", "spare", "watch3"], st) is True
+    # 'on' also online
+    st = _state_of({"binary_sensor.gtx2_office_watch3_connected": "on"})
+    assert logic.node_online("gtx2_office", ["daily", "spare", "watch3"], st) is True
+
+
+def test_node_online_false_when_sources_absent_or_unavailable():
+    from custom_components.gtx2 import logic
+    # never-deployed node: sources absent
+    assert logic.node_online("gtx2_shed", ["daily", "spare"], _state_of({})) is False
+    # offline node: sources present but 'unavailable'
+    st = _state_of({"binary_sensor.gtx2_shed_daily_connected": "unavailable",
+                    "binary_sensor.gtx2_shed_spare_connected": "unavailable"})
+    assert logic.node_online("gtx2_shed", ["daily", "spare"], st) is False
+
+
+def test_node_holding_lists_watches_held_by_that_node():
+    from custom_components.gtx2 import logic
+    holder = {"daily": "gtx2_office", "spare": "gtx2_office", "watch3": None}
+    holder_of = lambda w: holder[w]
+    assert logic.node_holding("gtx2_office", ["daily", "spare", "watch3"], holder_of) == ["daily", "spare"]
+    assert logic.node_holding("gtx2_shed", ["daily", "spare", "watch3"], holder_of) == []

@@ -38,6 +38,29 @@ NODE_ROOMS: dict[str, str] = {
 METRICS = ("heart_rate", "spo2", "steps", "distance", "calories",
            "link_rssi", "firmware", "active_face")
 
+# ---------------------------------------------------------------------------
+# Per-NODE entity contract (options-driven "auto-add nodes"): each node prefix
+# in options["nodes"] gets binary_sensor.gtx2_node_<short>_online on the hub
+# device, so adding a node in the options flow auto-creates its entity. Pure
+# (no HA imports) so the contract tooling can import node_entity_ids/NODE_ENTITY_IDS.
+# ---------------------------------------------------------------------------
+NODE_ENTITY_FMT = "binary_sensor.gtx2_node_{short}_online"
+
+
+def node_short(node: str) -> str:
+    """'gtx2_bedroom' -> 'bedroom' (strip the gtx2_ prefix; passthrough if absent)."""
+    prefix = "gtx2_"
+    return node[len(prefix):] if node.startswith(prefix) else node
+
+
+def node_entity_ids(nodes) -> list[str]:
+    """The per-node online entity id for each node prefix in `nodes` (dict or iterable)."""
+    return [NODE_ENTITY_FMT.format(short=node_short(n)) for n in nodes]
+
+
+# Static contract list for the 5 default nodes (derived; equals node_entity_ids(NODE_ROOMS)).
+NODE_ENTITY_IDS: list[str] = node_entity_ids(NODE_ROOMS)
+
 # #25 source-derived condition table (CONFIRMED 4=fog, 6=rain). Default COND_DEFAULT=8 (clear) —
 # NEVER 6. Unifies the node path with the stale 0-7 host-bridge map (survey risk 5): the code is
 # computed once here and passed down BOTH the node and MQTT-fallback routes.

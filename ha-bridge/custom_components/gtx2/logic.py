@@ -28,6 +28,26 @@ def room_for(watch: str, is_on: IsOn, node_rooms: dict[str, str]) -> str:
     return node_rooms[holder] if holder else "Away"
 
 
+def node_online(node: str, watches: List[str], state_of: Callable[[str], Optional[str]]) -> bool:
+    """A node is ONLINE if ANY of its per-watch connected sources exists AND is not 'unavailable'.
+
+    An online ESPHome node publishes its `binary_sensor.<node>_<watch>_connected` sources with a
+    concrete state ('on'/'off'); an offline node's sources go 'unavailable'; a never-deployed node's
+    are absent. So "exists and != unavailable" distinguishes a reachable node from a dead/absent one.
+    """
+    for w in watches:
+        st = state_of(f"binary_sensor.{node}_{w}_connected")
+        if st is not None and st != "unavailable":
+            return True
+    return False
+
+
+def node_holding(node: str, watches: List[str],
+                 holder_of: Callable[[str], Optional[str]]) -> List[str]:
+    """Watch slugs currently held (BLE link) by `node` — i.e. whose resolved holder == node."""
+    return [w for w in watches if holder_of(w) == node]
+
+
 def metric_source(watch: str, room: str, metric: str, node_rooms: dict[str, str]) -> Optional[str]:
     """Entity id supplying `metric` for `watch`, or None when Away (caller holds last value)."""
     for node, friendly in node_rooms.items():

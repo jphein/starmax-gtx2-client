@@ -28,6 +28,9 @@ class Gtx2Hub:
         self.data: dict[str, dict] = {
             w: {"room": "Away", "present": False, "holder": None,
                 "metrics": {m: None for m in METRICS}} for w in watches}
+        # per-node derived state: {node: {"online":bool, "room":str, "holding":[watch,…]}}
+        self.node_data: dict[str, dict] = {
+            n: {"online": False, "room": room, "holding": []} for n, room in nodes.items()}
         self.last_result: str = "idle"
         # MQTT-fed hub status (Task 6 subscriptions write these).
         self.bridge_online: bool = False
@@ -41,6 +44,10 @@ class Gtx2Hub:
     def _is_on(self, entity_id: str) -> bool:
         st = self.hass.states.get(entity_id)
         return st is not None and st.state == "on"
+
+    def _state_of(self, entity_id: str):
+        st = self.hass.states.get(entity_id)
+        return st.state if st is not None else None
 
     async def async_start(self) -> None:
         tracked = [f"binary_sensor.{n}_{w}_connected"
@@ -74,6 +81,14 @@ class Gtx2Hub:
                     if st and st.state not in ("unknown", "unavailable"):
                         d["metrics"][m] = st.state
                 # else: HOLD last value (do not overwrite) — the presence-package contract
+        # per-node derived state (holder set above, so read it back for "holding")
+        for node in self.node_rooms:
+            self.node_data[node] = {
+                "online": logic.node_online(node, list(self.watches), self._state_of),
+                "room": self.node_rooms[node],
+                "holding": logic.node_holding(node, list(self.watches),
+                                              lambda w: self.data[w]["holder"]),
+            }
 
     def _notify(self) -> None:
         for cb in self._listeners:
