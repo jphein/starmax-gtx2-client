@@ -202,18 +202,21 @@ def _bmp_bytes(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def image_to_blob(img: Image.Image, *, name: str = "NOTIFY") -> bytes:
+def image_to_blob(img: Image.Image, *, name: str = "NOTIFY", preview_size: int = PREVIEW) -> bytes:
     """Pack a rendered 466x466 image into the native dial container (RGB565 + LZ4 background).
 
     Assets: ``dial.json`` + ``file.json`` (verbatim) + ``BG_0565.bmp`` + ``preview_0565.bmp``
     (both RGB565/LZ4 via the verified :func:`dialtranscode.encode_image`). Returns bytes that
     :func:`starmax_client.dialfmt.parse_blob` accepts and ``dial-push`` streams.
+
+    ``preview_size`` is the dial-picker thumbnail edge (default 256). Shrinking it is a real byte
+    lever for the /local/ HTTPS path: a 256px preview costs ~2 KB LZ4, a 48px one ~0.4 KB.
     """
     if img.size != (W, H):
         img = img.resize((W, H))
     name = _safe_name(name)
     bg_bytes = _bmp_bytes(img)
-    preview_bytes = _bmp_bytes(img.resize((PREVIEW, PREVIEW)))
+    preview_bytes = _bmp_bytes(img.resize((preview_size, preview_size)))
     assets = [
         ("dial.json", json.dumps(_manifest(name), separators=(",", ":")).encode("utf-8")),
         ("file.json", json.dumps({"item": [], "fade_item": []},
@@ -346,3 +349,58 @@ def build_grid_face_blob(watts: float, *, max_w: int = DEFAULT_MAX_W,
     img = render_grid_gauge(watts, max_w=max_w)
     return dialface.build_dial_face(img, _grid_widgets(), name=_safe_name(name),
                                     dial_type=1, preview_size=preview_size)
+
+
+# --- FLAT STATIC grid face  (< 8 KB — the node-safe /local/ path) ------------------------------
+# The full-art arc gauge above is ~36 KB live / ~21 KB static — the D-plane/dial-list install for
+# that (Track B: push_dial_chunk, 0x16, D4-auto) is UNSOLVED, and even a 12 KB face OOM-crashes the
+# ESP32-C3 room node (mbedTLS heap + BLE) on the proven /local/ HTTPS fetch path. So the SHIPPING
+# grid-watts face is this FLAT STATIC variant: solid bg + HARD-EDGED (no-AA, thresholded) watts
+# digits + a filled BAR gauge + a small preview. No glyph-font folders → fully static → "live" is a
+# throttled RE-PUSH on watt change (team-lead 2026-07-15). Measured 6.5-7.4 KB across 0.9-11.8 kW
+# with num_size=84 + preview 48 (num96 grazes 8 KB at >10 kW; a baked clock blows the ceiling, so
+# this face is WATTS-ONLY). Served via script.gtx2_<watch>_push_face(dial_id, /local/ url).
+_GRID_S_NUM = 84                 # watts glyph height — 84 keeps every value < 8 KB with margin
+
+
+def _hard_text(img: Image.Image, cx: int, cy: int, s: str, size: int, color, *,
+               anchor: str = "mm", thresh: int = 96) -> None:
+    """Paint hard-edged (no-AA) text: render to an L mask, threshold it, paste a solid fill.
+
+    Anti-aliased glyph edges are the LZ4 entropy killer; a 2-value mask keeps the background in
+    long runs so a full-canvas number still compresses into the < 8 KB budget."""
+    layer = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(layer).text((cx, cy), s, font=_load_font(size, bold=True), fill=255, anchor=anchor)
+    img.paste(Image.new("RGB", (W, H), color), (0, 0), layer.point(lambda p: 255 if p > thresh else 0))
+
+
+def render_grid_static(watts: float, *, max_w: int = DEFAULT_MAX_W) -> Image.Image:
+    """Render the FLAT < 8 KB grid-watts face: hard-edged watts number + WATTS label + bar gauge.
+
+    ``watts`` magnitude drives the number + bar fill; colour is import-red (idle-grey < 15 W). No
+    baked clock (doesn't fit the budget) and no live widgets — re-push on value change for updates.
+    """
+    img = Image.new("RGB", (W, H), _GRID_BG)
+    d = ImageDraw.Draw(img)
+    mag = abs(int(round(watts)))
+    col = _GRID_IDLE if mag < _GRID_IDLE_W else _GRID_IMPORT
+    frac = max(0.0, min(1.0, mag / float(max_w or DEFAULT_MAX_W)))
+
+    _hard_text(img, _G_CX, 224, _fmt_watts(watts), _GRID_S_NUM, col)
+    _hard_text(img, _G_CX, 224 + _GRID_S_NUM // 2 + 22, "WATTS", 26, _GRID_LABEL)
+
+    bx0, by0, bx1, by1 = 70, 338, W - 70, 366          # hard-edged bar gauge (LZ4-friendly rects)
+    d.rectangle([bx0, by0, bx1, by1], fill=_GRID_TRACK)
+    if frac > 0:
+        d.rectangle([bx0, by0, bx0 + int((bx1 - bx0) * frac), by1], fill=col)
+    return img
+
+
+def build_grid_static_blob(watts: float, *, max_w: int = DEFAULT_MAX_W,
+                           name: str = "GRIDWATTS", preview_size: int = 48) -> bytes:
+    """Render the flat < 8 KB static grid-watts face + pack it as a native dial container.
+
+    This is what the /local/ path serves (staged to HA www, fetched by the holding node via
+    script.gtx2_<watch>_push_face). Static bg-only container (no live widgets) — re-push to update.
+    """
+    return image_to_blob(render_grid_static(watts, max_w=max_w), name=name, preview_size=preview_size)
