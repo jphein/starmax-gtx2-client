@@ -4,6 +4,9 @@ A synthetic MAC (never a real device address) and a fake BLE client stand in for
 """
 from __future__ import annotations
 
+import sys
+import types
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +15,30 @@ from starmax_client.protobuf import ProtobufWriter
 
 from gtx2_bridge.config import BridgeConfig
 from gtx2_bridge.dispatch import Dispatcher
+
+# ---------------------------------------------------------------------------
+# gtx2 custom-component pure-logic import shim.
+#
+# `from custom_components.gtx2 import logic` (and `.const`) must work WITHOUT
+# homeassistant installed (repo convention: pure-pytest, no HA). But the real
+# `custom_components/gtx2/__init__.py` imports homeassistant at module top, so
+# letting Python execute it would crash collection. We pre-register the package
+# with an explicit __path__ (pointing at the real dir) but WITHOUT running its
+# __init__.py — so submodules like `logic`/`const` import normally (their
+# relative `from .const import …` resolves against this __path__) while the
+# HA-heavy package init never runs. Idempotent; shared by every gtx2cc test.
+# ---------------------------------------------------------------------------
+_GTX2_DIR = Path(__file__).resolve().parent.parent / "custom_components" / "gtx2"
+if _GTX2_DIR.is_dir():
+    if "custom_components" not in sys.modules:
+        _cc = types.ModuleType("custom_components")
+        _cc.__path__ = [str(_GTX2_DIR.parent)]
+        sys.modules["custom_components"] = _cc
+    if "custom_components.gtx2" not in sys.modules:
+        _pkg = types.ModuleType("custom_components.gtx2")
+        _pkg.__path__ = [str(_GTX2_DIR)]
+        _pkg.__package__ = "custom_components.gtx2"
+        sys.modules["custom_components.gtx2"] = _pkg
 
 SYNTHETIC_MAC = "AA:BB:CC:11:22:33"      # PII-free; distinct from the placeholder AA:BB:CC:DD:EE:FF
 

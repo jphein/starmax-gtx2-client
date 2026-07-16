@@ -1,0 +1,81 @@
+"""Pure decision logic for the gtx2 integration — NO homeassistant imports (plain-pytest tested).
+
+Everything the router, scheduler, coordinator and face-push seam decide flows through here so the
+known defects (°F/°C split, cond-map default 6-vs-8, deadband) cannot re-diverge across call sites.
+"""
+from __future__ import annotations
+
+import base64
+from typing import Callable, List, Optional
+
+from .const import (COND_DEFAULT, COND_MAP, GRIDWATTS_DEADBAND_W, GRIDWATTS_HEARTBEAT_S,
+                    GRIDWATTS_MIN_INTERVAL_S, RAW_CHUNK_BYTES, UNAVAILABLE_STATES)
+
+IsOn = Callable[[str], bool]
+
+
+def resolve_holder(watch: str, is_on: IsOn, nodes: List[str]) -> Optional[str]:
+    """Node prefix currently holding `watch` (LAST match wins, per the deployed engine)."""
+    holder = None
+    for node in nodes:
+        if is_on(f"binary_sensor.{node}_{watch}_connected"):
+            holder = node
+    return holder
+
+
+def room_for(watch: str, is_on: IsOn, node_rooms: dict[str, str]) -> str:
+    holder = resolve_holder(watch, is_on, list(node_rooms))
+    return node_rooms[holder] if holder else "Away"
+
+
+def metric_source(watch: str, room: str, metric: str, node_rooms: dict[str, str]) -> Optional[str]:
+    """Entity id supplying `metric` for `watch`, or None when Away (caller holds last value)."""
+    for node, friendly in node_rooms.items():
+        if friendly == room:
+            return f"sensor.{node}_{watch}_{metric}"
+    return None
+
+
+def weather_frame(state, temp_f, hi_f, lo_f, city: str = "Home", f_to_c: bool = True) -> Optional[dict]:
+    """One frame for BOTH routes. None when the weather entity is unavailable (NEVER push 0/0/0/0)."""
+    if state in UNAVAILABLE_STATES:
+        return None
+    conv = (lambda f: round((float(f) - 32.0) * 5.0 / 9.0)) if f_to_c else (lambda f: round(float(f)))
+    return {"temp_current": conv(temp_f), "temp_max": conv(hi_f), "temp_min": conv(lo_f),
+            "condition": COND_MAP.get(state, COND_DEFAULT), "city": city}
+
+
+# Host-bridge fallback contract (katana bridge, MQTT gtx2/cmd). None => node-only action.
+def fallback_payload(action: str, mac: str, data: dict) -> Optional[dict]:
+    if action == "buzz":
+        return {"command": "find", "mac": mac, "params": {"duration": int(data.get("duration", 5))}}
+    if action == "sync_time":
+        return {"command": "set-time", "mac": mac}
+    if action == "read_health":
+        return {"command": "sync-health", "mac": mac}
+    if action == "activate":
+        return {"command": "activate", "mac": mac}
+    if action == "push_weather":
+        return {"command": "weather", "mac": mac,
+                "params": {"city": data["city"], "temp": data["temp_current"],
+                           "hi": data["temp_max"], "lo": data["temp_min"],
+                           "condition": data["condition"]}}
+    if action == "push_notification":
+        return {"command": "notify", "mac": mac,
+                "params": {"title": data.get("title", "Notification"),
+                           "body": data.get("body", ""), "footer": data.get("footer", "")}}
+    return None  # stop_buzz / read_state / release_link / set_alarm / switch_dial / push_face
+
+
+def chunk_blob(blob: bytes, *, raw_chunk: int = RAW_CHUNK_BYTES) -> List[dict]:
+    total = len(blob)
+    return [{"seq": seq, "total_len": total,
+             "b64": base64.b64encode(blob[off:off + raw_chunk]).decode("ascii")}
+            for seq, off in enumerate(range(0, total, raw_chunk))]
+
+
+def gridwatts_should_push(last_w: float, new_w: float, last_push_ts: float, now_ts: float) -> bool:
+    elapsed = now_ts - last_push_ts
+    if elapsed >= GRIDWATTS_HEARTBEAT_S:
+        return True
+    return abs(new_w - last_w) >= GRIDWATTS_DEADBAND_W and elapsed >= GRIDWATTS_MIN_INTERVAL_S
