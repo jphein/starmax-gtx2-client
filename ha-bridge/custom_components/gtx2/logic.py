@@ -105,3 +105,49 @@ def gridwatts_should_push(last_w: float, new_w: float, last_push_ts: float, now_
     if elapsed >= GRIDWATTS_HEARTBEAT_S:
         return True
     return abs(new_w - last_w) >= GRIDWATTS_DEADBAND_W and elapsed >= GRIDWATTS_MIN_INTERVAL_S
+
+
+# --- install-confirm gate (chunked-push verification contract, morpheus-transport) -----------
+# The node re-reads (0x16) after a push and emits sensor.gtx2_<node>_<watch>_last_install =
+# "<dial_id>:<status>:<crc16hex>", status = ok|fail. Retry ownership is OURS (the node verifies +
+# emits; it does NOT retry). crc is ignored per the contract — match dial_id + status only.
+INSTALL_OK = "ok"
+INSTALL_FAIL = "fail"
+INSTALL_PENDING = "pending"
+INSTALL_ABSENT = "absent"
+
+
+def parse_install_status(value) -> "tuple[Optional[int], Optional[str]]":
+    """Parse "<dial_id>:<status>:<crc16hex>" -> (dial_id, status_lower). (None, None) if unparseable."""
+    if not value or not isinstance(value, str):
+        return (None, None)
+    parts = value.split(":")
+    if len(parts) < 2:
+        return (None, None)
+    try:
+        dial = int(parts[0])
+    except (ValueError, TypeError):
+        return (None, None)
+    return (dial, parts[1].strip().lower())
+
+
+def classify_install(value, expected_dial: int) -> str:
+    """Classify a last_install reading vs `expected_dial`:
+
+    - INSTALL_ABSENT : value is None — the sensor entity is not present (pre-reflash: it ships with
+      the node reflash). The caller must NOT retry-loop; a sensor that can't appear never will.
+    - INSTALL_OK / INSTALL_FAIL : the value matches `expected_dial` with that status.
+    - INSTALL_PENDING : entity present but not yet a matching-dial ok/fail — a transient state
+      ("unknown"/"unavailable"/""), a stale/other-dial result, or an unparseable value. Keep waiting
+      until timeout (a timeout is treated as fail by the caller: re-push).
+    """
+    if value is None:
+        return INSTALL_ABSENT
+    if value in ("unknown", "unavailable", ""):
+        return INSTALL_PENDING
+    dial, status = parse_install_status(value)
+    if dial == expected_dial and status == INSTALL_OK:
+        return INSTALL_OK
+    if dial == expected_dial and status == INSTALL_FAIL:
+        return INSTALL_FAIL
+    return INSTALL_PENDING

@@ -243,3 +243,32 @@ def test_node_holding_lists_watches_held_by_that_node():
     holder_of = lambda w: holder[w]
     assert logic.node_holding("gtx2_office", ["daily", "spare", "watch3"], holder_of) == ["daily", "spare"]
     assert logic.node_holding("gtx2_shed", ["daily", "spare", "watch3"], holder_of) == []
+
+
+# --- install-confirm gate (chunked-push verification contract) ------------------------------
+def test_parse_install_status():
+    from custom_components.gtx2 import logic
+    assert logic.parse_install_status("25041:ok:b735") == (25041, "ok")
+    assert logic.parse_install_status("25041:fail:0000") == (25041, "fail")
+    assert logic.parse_install_status("25041:OK:B735") == (25041, "ok")   # status case-insensitive
+    assert logic.parse_install_status("garbage") == (None, None)
+    assert logic.parse_install_status("") == (None, None)
+    assert logic.parse_install_status(None) == (None, None)
+    assert logic.parse_install_status("x:ok:1") == (None, None)           # non-int dial
+
+
+def test_classify_install_absent_vs_pending_vs_ok_vs_fail():
+    from custom_components.gtx2 import logic
+    # absent: entity not present (None) -> pre-reflash, caller must NOT retry
+    assert logic.classify_install(None, 25041) == logic.INSTALL_ABSENT
+    # transient entity states -> pending (keep waiting, distinct from absent)
+    assert logic.classify_install("unavailable", 25041) == logic.INSTALL_PENDING
+    assert logic.classify_install("unknown", 25041) == logic.INSTALL_PENDING
+    # matching dial + status
+    assert logic.classify_install("25041:ok:b735", 25041) == logic.INSTALL_OK
+    assert logic.classify_install("25041:fail:0000", 25041) == logic.INSTALL_FAIL
+    # a result for a DIFFERENT dial is not our confirmation
+    assert logic.classify_install("25023:ok:aaaa", 25041) == logic.INSTALL_PENDING
+    assert logic.classify_install("25041:ok:b735", 25023) == logic.INSTALL_PENDING
+    # present but unparseable -> pending (wait; never misfire ok/fail)
+    assert logic.classify_install("garbage", 25041) == logic.INSTALL_PENDING
