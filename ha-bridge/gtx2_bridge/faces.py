@@ -564,14 +564,16 @@ def encode_grid_live(watts: float, *, now=None) -> dict:
     """Map a watts reading to the set_time_custom fields the LIVE-kW face reads: real ``hour`` /
     ``minute`` (the clock) plus repurposed ``day`` = INTEGER kW. ``second`` is unused (always 0).
 
-    ``day = max(1, round(|watts| / 1000))`` — whole kW, floored to 1 because the RTC ``day`` field
-    can't be 0 (so <500 W reads "1 kW"). INTEGER not tenths (JP design 2026-07-16: the decimal
-    truncated on the narrow viewport). ``round`` is Python's banker's rounding, which the HA Jinja's
-    ``round(0,'common')`` also uses — so this is the CANONICAL spec the automation and spire's
-    feed_kw.py both mirror (scratch/luna-gridha/gtx2_gridkw_live.yaml → set_time_custom)."""
+    ``day = max(1, int(|watts|/1000 + 0.5))`` — whole kW, HALF-UP, floored to 1 because the RTC
+    ``day`` field can't be 0 (so <500 W reads "1 kW"). INTEGER not tenths (JP design 2026-07-16: the
+    decimal truncated on the narrow viewport). ⚠️ Uses explicit ``int(x+0.5)`` (half-up), NOT Python
+    ``round()`` (banker's) — they DIVERGE at exact .5-kW boundaries (2500 W: banker's→2 vs half-up→3),
+    and HA's Jinja round doesn't match Python's across versions. All three surfaces (this, the yaml,
+    spire's feed_kw.py) use the same explicit ``int(x+0.5)`` so the contract is environment-independent
+    (scratch/luna-gridha/gtx2_gridkw_live.yaml → set_time_custom)."""
     import datetime
     now = now or datetime.datetime.now()
-    day = max(1, round(abs(watts) / 1000.0))
+    day = max(1, int(abs(watts) / 1000.0 + 0.5))
     return {"hour": now.hour, "minute": now.minute, "second": 0, "day": day}
 
 

@@ -250,21 +250,22 @@ def test_grid_live_compact_blob_single_font_capped_and_small():
 
 
 @pytest.mark.parametrize("watts,day", [
-    (300, 1),           # <500 W: round(0.3)=0 → floored to 1 (RTC day can't be 0)
-    (500, 1),           # round(0.5)=0 (banker's) → floored to 1
+    (300, 1),           # <500 W: int(0.8)=0 → floored to 1 (RTC day can't be 0)
+    (500, 1),           # int(0.5+0.5)=int(1.0)=1
     (0, 1),             # zero → floored to 1
-    (600, 1),           # round(0.6)=1
-    (1146, 1),          # the on-glass value: round(1.146)=1 → "1 kW" (matches JP's spare readout)
-    (1500, 2),          # banker's: round(1.5)=2
-    (1838, 2),          # round(1.838)=2 (integer — no more tenths)
-    (2500, 2),          # banker's: round(2.5)=2
+    (600, 1),           # int(1.1)=1
+    (1146, 1),          # the on-glass value: int(1.646)=1 → "1 kW" (matches JP's spare readout)
+    (1500, 2),          # half-up: int(1.5+0.5)=int(2.0)=2
+    (1838, 2),          # int(2.338)=2 (integer — no more tenths)
+    (2500, 3),          # HALF-UP: int(2.5+0.5)=int(3.0)=3 (NOT banker's 2 — the cross-impl fix)
     (6000, 6),
-    (11800, 12),        # round(11.8)=12 (2-digit hero)
-    (-3200, 3),         # magnitude-only: sign ignored → round(3.2)=3
+    (11800, 12),        # int(12.3)=12 (2-digit hero)
+    (-3200, 3),         # magnitude-only: sign ignored → int(3.7)=3
 ])
 def test_grid_live_encode_maps_watts_to_set_time(watts, day):
     """encode_grid_live is the CANONICAL watts->set_time spec the HA automation + spire's feed_kw.py
-    both mirror: day = max(1, round(kW)) INTEGER, second = 0 (unused), hour/minute = the real clock."""
+    both mirror: day = max(1, int(kW + 0.5)) INTEGER HALF-UP (NOT Python round/banker's), second = 0
+    (unused), hour/minute = the real clock."""
     import datetime
     now = datetime.datetime(2026, 7, 16, 21, 33)
     e = faces.encode_grid_live(watts, now=now)
