@@ -184,9 +184,10 @@ def test_cap_lz4_matches_is_lossless_and_bounded():
 
 # ---------------------------------------------------------------- LIVE-kW grid face (set_time driven)
 def test_grid_live_blob_valid_capped_and_has_live_widgets():
-    """The live-kW container is valid + capped + carries the THREE live widgets: real HH:MM clock
-    (Clk) + the integer-kW hero on the `date` RTC field (Kw). No tenths/`second` widget (JP integer
-    design). Ships via Track B, so — unlike the static face — it CAN carry glyph fonts."""
+    """The live-kW container is valid + capped + carries the live widgets: real HH:MM clock (Clk) +
+    the integer-kW hero on the `day` RTC field (Kw) + a small HR BPM on `heart` (its own small `Hr`
+    font) + the battery %% arc. No tenths/`second` widget (JP integer design). Ships via Track B, so —
+    unlike the static face — it CAN carry glyph fonts."""
     import json
     blob = faces.build_grid_live_blob()
     parsed = dialfmt.parse_blob(blob, verify_crc=True)         # == the watch's header CRC-32 check
@@ -194,20 +195,20 @@ def test_grid_live_blob_valid_capped_and_has_live_widgets():
     dj = json.loads(parsed.get("dial.json"))
     bound = {(it["widget"], it["type"]) for it in dj["item"]}
     assert ("icon", "background") in bound
-    for t in ("hour", "min", "day"):                          # HH:MM clock + integer-kW hero on `day`
+    for t in ("hour", "min", "day", "heart"):                 # HH:MM clock + integer-kW hero on `day` + HR BPM
         assert ("text", t) in bound, f"missing live widget {t}"
     assert ("text", "second") not in bound                    # tenths widget dropped (integer kW)
     assert ("text", "date") not in bound                      # NOT `date` (compound field garbles numbers)
     assert ("arc", "battery") in bound                        # battery %% edge-ring (sensor-driven, no push)
     fonts = {e["name"] for e in json.loads(parsed.get("file.json"))["item"]}
-    assert fonts == {"Clk", "Kw"}, fonts                      # clock digits (white) + kW digits (red)
-    # every image asset (bg + the 20 glyph PNGs) must honour the HW match cap
+    assert fonts == {"Clk", "Hr", "Kw"}, fonts                # clock (white) + kW (red) + HR (small white)
+    # every image asset (bg + the ~30 glyph PNGs across the three digit fonts) must honour the HW match cap
     for asset_name in parsed.asset_names:
         if asset_name.endswith((".bmp", ".png")):
             a = parsed.get(asset_name); a = a.encode() if isinstance(a, str) else a
             assert _max_lz4_match(a[4:]) <= faces.GRID_STATIC_MAX_MATCH, \
                 f"{asset_name}: match > cap → renders garbled on the watch"
-    assert len(blob) <= 40_000, f"{len(blob)} B is unexpectedly large for the live-kW face"
+    assert len(blob) <= 45_000, f"{len(blob)} B is unexpectedly large for the live-kW face"
 
 
 def test_grid_live_blob_is_deterministic_and_value_independent():

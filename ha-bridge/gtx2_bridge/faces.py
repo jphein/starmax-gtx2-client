@@ -516,10 +516,13 @@ _GKL_UNIT_X = 290                                       # centre x of the baked 
 # gap BELOW the kW hero so it never competes with it. The number reuses the WHITE `Clk` glyph font
 # (zero new assets — see build_dial_face's per-name font dedup) at a small cell; the heart is a red
 # bg-baked icon. kW stays the sole big-red hero.
-_GKL_HR_Y, _GKL_HR_H, _GKL_HR_CELL_W = 400, 40, 110     # HR row: top-y, cell height (small), BPM cell width.
-#   CELL_W 66->110 (JP on-glass 2026-07-16): Clk scales to the h=40 cell (~24px/digit), so a 3-digit
-#   BPM (e.g. 128 => 72px) overran the old 66 cell and clipped both sides once centred. 110 fits 3
-#   digits + margin; centre-aligned, so the extra width is just viewport, digits still sit at NUM_X.
+_GKL_HR_Y, _GKL_HR_H, _GKL_HR_CELL_W = 405, 32, 100     # HR row: top-y, cell height (small), BPM cell width.
+#   HR uses a DEDICATED small glyph font `Hr` (NOT the reused Clk). On HW the fw renders each font's
+#   glyphs at their NATIVE generated size and does NOT scale to the cell — Clk is generated at the hero
+#   clock height (64px/digit), so reusing it rendered the BPM clock-sized ("much too big", JP on-glass
+#   2026-07-16; widening the cell only exposed the full-size digits). A dedicated `Hr` font generates
+#   small digits (glyph_w=int(h*0.6)=19 at h=32) → a true small complication. Cell w=100 fits a 3-digit
+#   BPM (~57px) + margin; centre-aligned. Costs one small glyph font (~+3 KB), well within install envelope.
 _GKL_HR_NUM_X = 258                                     # centre x of the live BPM number cell (right of the heart)
 _GKL_HR_GLYPH = dict(cx=196, cy=419, color="#FF3B30")   # baked heart icon (small, red) left of the BPM
 
@@ -547,12 +550,13 @@ def render_grid_live() -> Image.Image:
 def _grid_live_widgets() -> List[dict]:
     """FIVE LIVE native widgets: HH + MM real clock (font ``Clk``, white) + the INTEGER-kW hero (bound
     to the ``day`` field, font ``Kw``, import-red, 2-digit cell) + a small HR BPM readout (bound to
-    ``heart``, reusing the white ``Clk`` font at a small cell → no new glyph assets) + a battery %%
-    edge-ring (``arc`` bound to ``battery``). No tenths widget — the value is whole kW (see
-    :func:`encode_grid_live`); the RTC fields are read via set_time_custom, and heart/battery are the
-    watch's own sensors (live, no push). ⚠️ The HR widget MUST follow the clock widgets so ``Clk`` is
-    already generated at the clock height (108) — build_dial_face keys glyph fonts by NAME, first-use
-    wins, then the firmware scales per cell; ordering it after guarantees the big clock, not a 40px one."""
+    ``heart``, on its own small white ``Hr`` glyph font) + a battery %% edge-ring (``arc`` bound to
+    ``battery``). No tenths widget — the value is whole kW (see :func:`encode_grid_live`); the RTC
+    fields are read via set_time_custom, and heart/battery are the watch's own sensors (live, no push).
+    ⚠️ HR needs its OWN font, NOT the reused ``Clk``: the firmware renders each font's glyphs at their
+    native generated size (it does NOT scale to the cell), so reusing the hero-sized ``Clk`` rendered
+    the BPM clock-sized on glass. A dedicated ``Hr`` font (generated at the small HR cell height) is the
+    only way to get small digits."""
     def _txt(binding, cx, y, w, h, *, font, color, nw=1):
         return {"widget": "text", "type": binding, "x": cx - w // 2, "y": y, "w": w, "h": h,
                 "color": color, "align": "center", "min_numwidth": nw, "font": font}
@@ -566,11 +570,12 @@ def _grid_live_widgets() -> List[dict]:
         _txt("day", _GKL_INT_X, _GKL_KW_Y, _GKL_KW_CELL_W, _GKL_KW_H,
              font="Kw", color=kw, nw=1),    # integer kW hero on `day` (day-of-month 1-31; kW 0-12 fits).
         #                                     NOT `date` — the compound field that garbled to ~70.
-        # HR complication: live BPM on the native `heart` sensor (read-only, no feed), reusing the white
-        # `Clk` font at a SMALL cell (fw scales it down) so it adds zero assets + stays visually quiet
-        # next to the baked red heart icon; small enough the big red kW stays the hero.
+        # HR complication: live BPM on the native `heart` sensor (read-only, no feed), on its OWN small
+        # white `Hr` glyph font (the fw renders glyphs at native size — reusing the hero Clk font made
+        # the BPM clock-sized on glass; a dedicated small font is the only way to get small digits).
+        # Sits quiet next to the baked red heart icon so the big red kW stays the hero.
         _txt("heart", _GKL_HR_NUM_X, _GKL_HR_Y, _GKL_HR_CELL_W, _GKL_HR_H,
-             font="Clk", color=white, nw=1),
+             font="Hr", color=white, nw=1),
         # battery %% edge-ring: native `arc` bound to `battery` (the watch's own charge sensor →
         # populates LIVE, no push/feed). Full-canvas inset, top arc w/ bottom gap, clear of clock + kW.
         {"widget": "arc", "type": "battery", "x": b["x"], "y": b["y"], "w": b["w"], "h": b["h"],
@@ -617,8 +622,8 @@ def build_grid_live_blob(*, name: str = "GRIDKW", preview_size: int = 48,
                          max_match: int = GRID_STATIC_MAX_MATCH) -> bytes:
     """Build the LIVE-kW face container: the :func:`render_grid_live` background + the four live text
     widgets (HH + MM clock + the integer-kW hero + the small HR BPM) + the battery arc, then the LZ4
-    match cap applied to every image asset (bg + the 20 glyph PNGs: the shared Clk + Kw digit fonts —
-    HR reuses Clk, so no extra font).
+    match cap applied to every image asset (bg + the glyph PNGs: the Clk clock font + Kw hero font +
+    the small Hr BPM font — three digit fonts, ~30 glyph PNGs).
 
     Built ONCE — the displayed value then updates via ``set_time_custom`` (see :func:`encode_grid_live`),
     not by re-pushing this ~33 KB blob. Ships via the chunked D-plane (Track B); over the /local/ ceiling.
