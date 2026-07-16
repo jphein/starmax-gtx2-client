@@ -591,3 +591,68 @@ def build_grid_live_blob(*, name: str = "GRIDKW", preview_size: int = 48,
     blob = dialface.build_dial_face(render_grid_live(), _grid_live_widgets(),
                                     name=_safe_name(name), dial_type=1, preview_size=preview_size)
     return _cap_blob_assets(blob, max_match)
+
+
+# --- COMPACT live-kW face  (single shared font — the guaranteed-installable "safe lander") ---------
+# build_grid_live_blob above is ~33 KB / 24 assets (a WHITE 108px clock font + a separate RED 64px kW
+# font) and was REJECTED on install (task #25 — leading theory: FREE-FLASH exhaustion; the watch
+# refuses a valid 33 KB container when free < 33 KB, while the 12 KB minclock installs fine). This
+# COMPACT variant collapses all four widgets onto ONE shared white glyph font of uniform height —
+# exactly the minclock dedup that is HW-PROVEN to install — dropping a whole 10-glyph font (24 -> 14
+# assets) to ~halve the container to ~14-16 KB. The red "." + "kW" accents stay BAKED in the bg so the
+# grid identity survives; only the digits go uniform-white (glyph PNGs bake colour, and a font is
+# rendered once at its first widget's cell height, so shared == one colour + one size).
+# KEEP BOTH paths: if the #25 transport audit finds the real cause is a NO_RSP tail-drop (not flash),
+# the congestion fix keeps the full 33 KB face and this trim is unneeded. digit_h + preview_size are
+# exposed to dial the exact byte size down toward the ~12 KB minclock floor against spire's f11/f12 read.
+def _grid_live_compact_geom(digit_h: int) -> Tuple[int, int, int]:
+    """Shared geometry for the compact face so render + widgets never drift: (glyph_w, clock_y, kw_y).
+    glyph_w mirrors build_dial_face's own ``int(h*0.6)`` digit-cell width."""
+    return int(digit_h * 0.6), 140, 140 + digit_h + 34
+
+
+def render_grid_live_compact(digit_h: int = 52) -> Image.Image:
+    """Background for the COMPACT live-kW face: "GRID" header + clock colon + RED decimal point +
+    "kW" unit, laid out for a ``digit_h``-tall uniform digit row. Value-/time-independent (built once)."""
+    gw, clk_y, kw_y = _grid_live_compact_geom(digit_h)
+    img = Image.new("RGB", (W, H), _GRID_BG)
+    d = ImageDraw.Draw(img)
+    d.text((_G_CX, 96), "GRID", font=_load_font(22, bold=True), fill=_GKL_HDR, anchor="mm")   # header
+    d.text((_G_CX, clk_y + digit_h // 2), ":", font=_load_font(digit_h, bold=True),
+           fill=_GRID_WHITE, anchor="mm")                                          # clock colon
+    d.text((_G_CX - 6, kw_y + digit_h // 2), ".", font=_load_font(digit_h, bold=True),
+           fill=_GRID_IMPORT, anchor="mm")                                         # red decimal (accent kept)
+    d.text((_G_CX + 2 * gw, kw_y + digit_h // 2), "kW",
+           font=_load_font(int(digit_h * 0.55), bold=True), fill=_GRID_LABEL, anchor="mm")     # unit
+    return img
+
+
+def _grid_live_compact_widgets(digit_h: int = 52) -> List[dict]:
+    """Four live text widgets ALL sharing ONE white font ``Clk`` (uniform ``digit_h``): hour/min real
+    clock + date=integer-kW + second=tenths-kW. The single shared glyph array (14 assets total) is
+    the byte lever AND the minclock-proven install path."""
+    gw, clk_y, kw_y = _grid_live_compact_geom(digit_h)
+
+    def _txt(binding, cx, y, w, h, *, nw):
+        return {"widget": "text", "type": binding, "x": cx - w // 2, "y": y, "w": w, "h": h,
+                "color": "#FFFFFF", "align": "center", "min_numwidth": nw, "font": "Clk"}
+    return [
+        _txt("hour", _G_CX - gw - 8, clk_y, 2 * gw, digit_h, nw=2),
+        _txt("min", _G_CX + gw + 8, clk_y, 2 * gw, digit_h, nw=2),
+        _txt("date", _G_CX - gw, kw_y, gw + 8, digit_h, nw=1),          # integer kW
+        _txt("second", _G_CX + int(gw * 0.6), kw_y, gw, digit_h, nw=1),  # tenths kW
+    ]
+
+
+def build_grid_live_compact_blob(*, digit_h: int = 52, name: str = "GRIDKW",
+                                 preview_size: int = 32,
+                                 max_match: int = GRID_STATIC_MAX_MATCH) -> bytes:
+    """Build the COMPACT (single shared white font) live-kW container — the guaranteed-installable
+    "safe lander" (~14-16 KB / 14 assets vs the full face's ~33 KB / 24). Same set_time_custom value
+    path as the full face (:func:`encode_grid_live` is unchanged). Lower ``digit_h`` / ``preview_size``
+    to shrink further toward the ~12 KB minclock floor if the free-flash read is tight."""
+    from starmax_client import dialface
+    blob = dialface.build_dial_face(render_grid_live_compact(digit_h),
+                                    _grid_live_compact_widgets(digit_h),
+                                    name=_safe_name(name), dial_type=1, preview_size=preview_size)
+    return _cap_blob_assets(blob, max_match)

@@ -224,6 +224,30 @@ def test_grid_live_capped_bg_is_pixel_lossless():
     assert dialtranscode.decode_image(a) == src               # capped == uncapped after decode
 
 
+def test_grid_live_compact_blob_single_font_capped_and_small():
+    """The COMPACT lander: all four widgets share ONE white glyph font (14 assets, minclock-class),
+    which ~halves the container vs the full two-font face — the guaranteed-installable artifact when
+    free-flash is the ceiling. Must stay valid + capped + a strict reduction of the full face."""
+    import json
+    blob = faces.build_grid_live_compact_blob()
+    parsed = dialfmt.parse_blob(blob, verify_crc=True)
+    assert parsed.name == "GRIDKW"
+    fonts = {e["name"] for e in json.loads(parsed.get("file.json"))["item"]}
+    assert fonts == {"Clk"}, fonts                                    # ONE shared font (the byte lever)
+    bound = {(it["widget"], it["type"]) for it in json.loads(parsed.get("dial.json"))["item"]}
+    assert ("icon", "background") in bound
+    for t in ("hour", "min", "date", "second"):                      # same live bindings as the full face
+        assert ("text", t) in bound, f"missing live widget {t}"
+    assert len(parsed.asset_names) == 14                             # bg + 10 glyphs + dial/file.json + preview
+    for asset_name in parsed.asset_names:
+        if asset_name.endswith((".bmp", ".png")):
+            a = parsed.get(asset_name); a = a.encode() if isinstance(a, str) else a
+            assert _max_lz4_match(a[4:]) <= faces.GRID_STATIC_MAX_MATCH, \
+                f"{asset_name}: match > cap → renders garbled on the watch"
+    assert len(blob) <= 16_500, f"{len(blob)} B — compact lander should be ~14-16 KB"
+    assert len(blob) < len(faces.build_grid_live_blob())             # strictly smaller than the full face
+
+
 @pytest.mark.parametrize("watts,day,tenth", [
     (450, 1, 0),        # <1 kW floors to "1.0" (RTC day can't be 0) — JP-accepted
     (0, 1, 0),          # zero also floors
