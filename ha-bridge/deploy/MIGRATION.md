@@ -243,7 +243,7 @@ Run each and eyeball the watch + dashboard:
 
 **Live-system notes (recon 2026-07-15) — read before you panic at a walk test:**
 
-- **Contract size**: the integration provides **53 entities + 18 services** (Step-6 gate proves them
+- **Contract size**: the integration provides **58 entities (53 watch+hub + 5 node) + 19 services** (Step-6 gate proves them
   live). That is the canonical count — 12 per watch ×3 (2 binary + room/holder + 8 metrics) + hub
   (any_present, bridge_online, detected_watches, last_result, 6 switches, 3 text, 2 select, 1 number,
   1 time).
@@ -346,6 +346,6 @@ restore is ever incomplete.
 3. 8 packages retired + `gtx2_lights.yaml` **and `gtx2_compat.yaml`** deployed; `check_config` OK (Step 3).
 4. Orphaned CARRIED registry ids deleted — no `gtx2_*` aggregate shows "restored / not provided" (Step 4).
 5. Config entry created; watches have MACs (Step 5).
-6. **`contract_diff.py` exits 0** — all **53 entities + 18 services** live, **zero `_2` collisions**, **compat shim present** (Step 6).
+6. **`contract_diff.py` exits 0** — all **58 entities (53 watch+hub + 5 node) + 19 services** live, **zero `_2` collisions**, **compat shim present** (Step 6).
 7. Stale `/local/` card storage resource deleted; new card auto-loads (Step 7b).
 8. All Step-8 smoke checks pass on the physical watch.
