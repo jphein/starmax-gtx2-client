@@ -1,0 +1,199 @@
+"""Connection + protocol coordinator for a MoYoung watch, over HA's Bluetooth stack.
+
+HA routes ``bleak`` connections through whatever ESPHome Bluetooth-proxy (active connections)
+is in radio range, so the HAOS VM needs no local adapter. This coordinator owns one connection
+to the watch, runs the vendored MoYoung protocol on it, and polls battery/steps for sensors.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import timedelta
+from typing import Optional
+
+from bleak import BleakClient
+from bleak.backends.device import BLEDevice
+from bleak_retry_connector import establish_connection
+from homeassistant.components import bluetooth
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+
+from .const import (BATTERY_CHAR, CTRL_CHAR, DATA_CHAR, DOMAIN, MANUFACTURER_CHAR,
+                    MANUFACTURER_NAME, NOTIFY_CHAR, SAFE_CHUNK, STEPS_CHAR,
+                    UPDATE_INTERVAL_SECONDS)
+from .proto import commands, faceupload
+
+_LOGGER = logging.getLogger(__name__)
+
+
+class MoyoungError(Exception):
+    """A recoverable MoYoung connection/command error."""
+
+
+class MoyoungCoordinator(DataUpdateCoordinator):
+    """Owns the BLE connection and exposes MoYoung operations. Also polls sensors."""
+
+    def __init__(self, hass: HomeAssistant, address: str, name: str) -> None:
+        super().__init__(
+            hass, _LOGGER, name=f"{DOMAIN} {address}",
+            update_interval=timedelta(seconds=UPDATE_INTERVAL_SECONDS))
+        self.address = address.upper()
+        self.device_name = name
+        self._client: Optional[BleakClient] = None
+        self._lock = asyncio.Lock()
+        self._notifies: "asyncio.Queue[bytes]" = asyncio.Queue()
+        self._last_notify = b""
+        self._notifying = False
+
+    # ---------------------------------------------------------------- connection
+    def _on_disconnect(self, _client: BleakClient) -> None:
+        self._notifying = False
+        self._client = None
+
+    def _on_notify(self, _char, data: bytearray) -> None:
+        b = bytes(data)
+        self._last_notify = b
+        self._notifies.put_nowait(b)
+
+    async def _ensure_connected(self) -> None:
+        if self._client is not None and self._client.is_connected:
+            return
+        ble_device: BLEDevice | None = bluetooth.async_ble_device_from_address(
+            self.hass, self.address, connectable=True)
+        if ble_device is None:
+            raise MoyoungError(
+                f"{self.address} not reachable via any Bluetooth proxy/adapter "
+                "(is the watch awake and in range of a proxy with active connections?)")
+        client = await establish_connection(
+            BleakClient, ble_device, self.address, disconnected_callback=self._on_disconnect)
+        # verify identity before we start writing commands at it
+        try:
+            man = (await client.read_gatt_char(MANUFACTURER_CHAR)).decode("utf-8", "replace").strip()
+        except Exception as err:  # noqa: BLE001
+            await client.disconnect()
+            raise MoyoungError(f"could not read manufacturer: {err}") from err
+        if man != MANUFACTURER_NAME:
+            await client.disconnect()
+            raise MoyoungError(f"not a MOYOUNG-V2 device (manufacturer={man!r})")
+        await client.start_notify(NOTIFY_CHAR, self._on_notify)
+        self._client = client
+        self._notifying = True
+
+    async def async_disconnect(self) -> None:
+        if self._client is not None and self._client.is_connected:
+            await self._client.disconnect()
+        self._client = None
+
+    # ---------------------------------------------------------------- Uploader protocol
+    async def write_ctrl(self, data: bytes) -> None:
+        await self._client.write_gatt_char(CTRL_CHAR, data, response=False)
+
+    async def write_data(self, data: bytes) -> None:
+        await self._client.write_gatt_char(DATA_CHAR, data, response=False)
+
+    async def wait_ack(self, ack: bytes, timeout: float) -> bool:
+        if self._last_notify.startswith(ack):
+            return True
+        loop = self.hass.loop
+        deadline = loop.time() + timeout
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return False
+            try:
+                data = await asyncio.wait_for(self._notifies.get(), remaining)
+            except asyncio.TimeoutError:
+                return False
+            if data.startswith(ack):
+                return True
+
+    async def _send_command(self, cmd_type: int, payload: bytes = b"") -> None:
+        packet = commands.build_packet(cmd_type, payload)
+        for frag in faceupload.chunk(packet, SAFE_CHUNK):
+            await self.write_ctrl(frag)
+
+    async def _command_with_response(self, cmd_type: int, payload: bytes = b"",
+                                     timeout: float = 12.0) -> Optional[bytes]:
+        while not self._notifies.empty():
+            self._notifies.get_nowait()
+        reasm = commands.PacketReassembler()
+        await self._send_command(cmd_type, payload)
+        loop = self.hass.loop
+        deadline = loop.time() + timeout
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return None
+            try:
+                frag = await asyncio.wait_for(self._notifies.get(), remaining)
+            except asyncio.TimeoutError:
+                return None
+            for ct, pl in reasm.feed(frag):
+                if ct == cmd_type:
+                    return pl
+
+    # ---------------------------------------------------------------- operations
+    async def set_time(self, dt=None) -> None:
+        async with self._lock:
+            await self._ensure_connected()
+            await self._send_command(commands.CMD_SYNC_TIME, commands.time_payload(dt))
+
+    async def set_weather(self, temp: int, condition="sunny", city: str = "") -> None:
+        cid = commands.WEATHER_CONDITIONS.get(condition, condition) if isinstance(condition, str) \
+            else condition
+        async with self._lock:
+            await self._ensure_connected()
+            await self._send_command(commands.CMD_SET_WEATHER_TODAY,
+                                     commands.weather_today_payload(temp, int(cid), city))
+
+    async def notify(self, text: str, ntype: int = commands.NOTIFY_OTHER) -> None:
+        async with self._lock:
+            await self._ensure_connected()
+            await self._send_command(commands.CMD_SEND_MESSAGE, commands.notify_payload(text, ntype))
+
+    async def set_music(self, track: Optional[str] = None, artist: Optional[str] = None) -> None:
+        async with self._lock:
+            await self._ensure_connected()
+            if artist is not None:
+                await self._send_command(commands.CMD_SET_MUSIC_INFO,
+                                         commands.music_payload(artist, True))
+            if track is not None:
+                await self._send_command(commands.CMD_SET_MUSIC_INFO,
+                                         commands.music_payload(track, False))
+
+    async def find(self) -> None:
+        async with self._lock:
+            await self._ensure_connected()
+            await self._send_command(commands.CMD_FIND_MY_WATCH, b"")
+
+    async def set_goal(self, steps: int) -> None:
+        async with self._lock:
+            await self._ensure_connected()
+            await self._send_command(commands.CMD_SET_GOAL_STEP, commands.goal_steps_payload(steps))
+
+    async def upload_face(self, data: bytes, slot: int = faceupload.FACE_SLOT) -> bool:
+        async with self._lock:
+            await self._ensure_connected()
+            return await faceupload.upload("face", self, data, slot=slot, chunk_size=SAFE_CHUNK)
+
+    # ---------------------------------------------------------------- sensor poll
+    async def _async_update_data(self) -> dict:
+        async with self._lock:
+            try:
+                await self._ensure_connected()
+                battery = None
+                steps = None
+                try:
+                    raw = await self._client.read_gatt_char(BATTERY_CHAR)
+                    battery = raw[0] if raw else None
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    raw = await self._client.read_gatt_char(STEPS_CHAR)
+                    if len(raw) >= 9:
+                        steps = int.from_bytes(raw[3:6], "little")
+                except Exception:  # noqa: BLE001
+                    pass
+                return {"battery": battery, "steps": steps}
+            except MoyoungError as err:
+                raise UpdateFailed(str(err)) from err

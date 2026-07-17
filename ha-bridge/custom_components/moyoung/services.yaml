@@ -1,0 +1,142 @@
+set_time:
+  name: Set time
+  description: Set the watch clock to Home Assistant's current local time.
+  fields:
+    device_id:
+      name: Watch
+      description: Target watch (optional if only one is configured).
+      selector:
+        device:
+          integration: moyoung
+
+weather:
+  name: Push weather
+  description: >-
+    Push today's weather. The temperature is painted into any WEATHER_TEMP field on the
+    active face — so a face with that field becomes an arbitrary numeric readout you drive
+    from HA (the injection trick).
+  fields:
+    device_id:
+      name: Watch
+      selector:
+        device:
+          integration: moyoung
+    temp:
+      name: Temperature
+      description: Signed value shown on the WEATHER_TEMP field (-128..127).
+      required: true
+      example: 23
+      selector:
+        number:
+          min: -128
+          max: 127
+          mode: box
+    condition:
+      name: Condition icon
+      selector:
+        select:
+          options: [cloudy, foggy, overcast, rainy, snowy, sunny, wind, haze]
+    city:
+      name: City label
+      description: Up to 4 characters.
+      selector:
+        text:
+
+notify:
+  name: Notify
+  description: Push a notification onto the watch screen (injects arbitrary text).
+  fields:
+    device_id:
+      name: Watch
+      selector:
+        device:
+          integration: moyoung
+    title:
+      name: Title
+      required: true
+      example: Doorbell
+      selector:
+        text:
+    body:
+      name: Body
+      selector:
+        text:
+    type:
+      name: Type id
+      description: MoYoung notification type (default 11=other, 0=call).
+      selector:
+        number:
+          min: 0
+          max: 255
+          mode: box
+
+music:
+  name: Set now-playing
+  description: Push now-playing artist/track text.
+  fields:
+    device_id:
+      name: Watch
+      selector:
+        device:
+          integration: moyoung
+    track:
+      name: Track
+      selector:
+        text:
+    artist:
+      name: Artist
+      selector:
+        text:
+
+find:
+  name: Find watch
+  description: Buzz/ring the watch.
+  fields:
+    device_id:
+      name: Watch
+      selector:
+        device:
+          integration: moyoung
+
+set_goal:
+  name: Set step goal
+  description: Set the daily step goal.
+  fields:
+    device_id:
+      name: Watch
+      selector:
+        device:
+          integration: moyoung
+    steps:
+      name: Steps
+      required: true
+      example: 12000
+      selector:
+        number:
+          min: 0
+          max: 100000
+          mode: box
+
+upload_face:
+  name: Upload face
+  description: Flash a MoYoung face .bin (must be under an allowlisted HA path).
+  fields:
+    device_id:
+      name: Watch
+      selector:
+        device:
+          integration: moyoung
+    path:
+      name: File path
+      description: Path to a MoYoung face .bin on the HA host.
+      required: true
+      example: /config/moyoung/face.bin
+      selector:
+        text:
+    slot:
+      name: Slot
+      selector:
+        number:
+          min: 1
+          max: 6
+          mode: box
