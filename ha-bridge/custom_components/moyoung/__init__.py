@@ -11,14 +11,15 @@ import logging
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS, Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import (HomeAssistant, ServiceCall, ServiceResponse,
+                                SupportsResponse)
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 
-from .const import (DOMAIN, SERVICE_FIND, SERVICE_MUSIC, SERVICE_NOTIFY,
-                    SERVICE_SET_GOAL, SERVICE_SET_TIME, SERVICE_UPLOAD_FACE,
-                    SERVICE_WEATHER)
+from .const import (DOMAIN, EVENT_FACE_ACTIVATED, SERVICE_FIND, SERVICE_GET_WATCH_FACES,
+                    SERVICE_MUSIC, SERVICE_NOTIFY, SERVICE_SET_GOAL, SERVICE_SET_TIME,
+                    SERVICE_SET_WATCH_FACE, SERVICE_UPLOAD_FACE, SERVICE_WEATHER)
 from .coordinator import MoyoungCoordinator, MoyoungError
 from .proto import commands
 
@@ -64,7 +65,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await coordinator.async_disconnect()
         if not hass.data[DOMAIN]:
             for svc in (SERVICE_SET_TIME, SERVICE_WEATHER, SERVICE_NOTIFY, SERVICE_MUSIC,
-                        SERVICE_FIND, SERVICE_SET_GOAL, SERVICE_UPLOAD_FACE):
+                        SERVICE_FIND, SERVICE_SET_GOAL, SERVICE_UPLOAD_FACE,
+                        SERVICE_SET_WATCH_FACE, SERVICE_GET_WATCH_FACES):
                 hass.services.async_remove(DOMAIN, svc)
     return unloaded
 
@@ -109,7 +111,31 @@ def _register_services(hass: HomeAssistant) -> None:
             data = await hass.async_add_executor_job(lambda: open(path, "rb").read())
         except OSError as err:
             raise HomeAssistantError(f"cannot read {path}: {err}") from err
-        await _guard(_resolve(hass, call).upload_face(data, call.data.get("slot", 6)))
+        coord = _resolve(hass, call)
+        try:
+            result = await coord.upload_face(
+                data, call.data.get("slot", 6),
+                activate=call.data.get("activate", True),
+                face_index=call.data.get("face_index"))
+        except MoyoungError as err:
+            raise HomeAssistantError(str(err)) from err
+        # Broadcast the activation diagnostics so automations (and the live test) can observe
+        # exactly which display-list index the custom face landed at.
+        hass.bus.async_fire(EVENT_FACE_ACTIVATED, {"address": coord.address, **result})
+
+    async def set_watch_face(call: ServiceCall) -> ServiceResponse:
+        coord = _resolve(hass, call)
+        try:
+            return await coord.set_watch_face(call.data["index"])
+        except MoyoungError as err:
+            raise HomeAssistantError(str(err)) from err
+
+    async def get_watch_faces(call: ServiceCall) -> ServiceResponse:
+        coord = _resolve(hass, call)
+        try:
+            return await coord.get_watch_faces()
+        except MoyoungError as err:
+            raise HomeAssistantError(str(err)) from err
 
     reg = hass.services.async_register
     reg(DOMAIN, SERVICE_SET_TIME, set_time, schema=vol.Schema(_TARGET))
@@ -136,4 +162,11 @@ def _register_services(hass: HomeAssistant) -> None:
         **_TARGET,
         vol.Required("path"): cv.string,
         vol.Optional("slot"): vol.All(vol.Coerce(int), vol.Range(min=1, max=6)),
+        vol.Optional("face_index"): vol.All(vol.Coerce(int), vol.Range(min=0, max=255)),
+        vol.Optional("activate"): cv.boolean,
     }))
+    reg(DOMAIN, SERVICE_SET_WATCH_FACE, set_watch_face, schema=vol.Schema({
+        **_TARGET, vol.Required("index"): vol.All(vol.Coerce(int), vol.Range(min=0, max=255)),
+    }), supports_response=SupportsResponse.OPTIONAL)
+    reg(DOMAIN, SERVICE_GET_WATCH_FACES, get_watch_faces, schema=vol.Schema(_TARGET),
+        supports_response=SupportsResponse.ONLY)

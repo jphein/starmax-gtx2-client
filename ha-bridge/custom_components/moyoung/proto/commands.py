@@ -37,6 +37,11 @@ CMD_FIND_MY_WATCH = 97            # empty payload -> buzz
 CMD_SHUTDOWN = 81                 # {0xFF}
 CMD_TRIGGER_MEASURE_HEARTRATE = 109   # {0} start / {0xFF} stop -> responds {bpm}
 
+# Watch-face selection (used to auto-activate a just-uploaded custom face).
+CMD_SET_DISPLAY_WATCH_FACE = 25       # {index} — select by DISPLAY-LIST index (NOT storage slot!)
+CMD_QUERY_DISPLAY_WATCH_FACE = 41     # {} -> {current_index}
+CMD_QUERY_SUPPORT_WATCH_FACE = 132    # 0x84 (-124): {} -> {count>>8, count, ...}
+
 # notification types (CMD_SEND_MESSAGE)
 NOTIFY_CALL = 0
 NOTIFY_SMS = 1
@@ -97,6 +102,21 @@ def goal_steps_payload(steps: int) -> bytes:
 
 def hr_trigger_payload(start: bool = True) -> bytes:
     return bytes([0 if start else 0xFF])
+
+
+def watch_face_payload(index: int) -> bytes:
+    """CMD_SET_DISPLAY_WATCH_FACE — select the active face by its DISPLAY-LIST index."""
+    return bytes([index & 0xFF])
+
+
+def decode_watch_face(payload: bytes) -> int:
+    """CMD_QUERY_DISPLAY_WATCH_FACE reply — the currently displayed face index."""
+    return payload[0] if payload else -1
+
+
+def decode_support_watch_face(payload: bytes) -> int:
+    """CMD_QUERY_SUPPORT_WATCH_FACE reply — total selectable faces {count>>8, count, ...}."""
+    return int.from_bytes(payload[:2], "big") if len(payload) >= 2 else -1
 
 
 # ------------------------------------------------------------------ framing

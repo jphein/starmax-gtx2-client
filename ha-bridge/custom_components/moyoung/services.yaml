@@ -135,8 +135,53 @@ upload_face:
         text:
     slot:
       name: Slot
+      description: Storage slot to upload into (default 6).
       selector:
         number:
           min: 1
           max: 6
           mode: box
+    face_index:
+      name: Face index (override)
+      description: >-
+        Force the display-list index to activate. Leave empty to auto-detect the just-uploaded
+        custom face (query the face count/current and select it).
+      selector:
+        number:
+          min: 0
+          max: 255
+          mode: box
+    activate:
+      name: Auto-activate
+      description: Make the uploaded face the current displayed face (default true).
+      selector:
+        boolean:
+
+set_watch_face:
+  name: Set watch face
+  description: Select the active watch face by its display-list index (cmd 25). Returns the read-back index.
+  fields:
+    device_id:
+      name: Watch
+      selector:
+        device:
+          integration: moyoung
+    index:
+      name: Face index
+      required: true
+      example: 0
+      selector:
+        number:
+          min: 0
+          max: 255
+          mode: box
+
+get_watch_faces:
+  name: Get watch faces
+  description: Query the watch's face count and current index (cmd 132 + 41). Returns {count, current}.
+  fields:
+    device_id:
+      name: Watch
+      selector:
+        device:
+          integration: moyoung

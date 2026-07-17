@@ -193,10 +193,72 @@ class MoyoungCoordinator(DataUpdateCoordinator):
             await self._ensure_connected()
             await self._send_command(commands.CMD_SET_GOAL_STEP, commands.goal_steps_payload(steps))
 
-    async def upload_face(self, data: bytes, slot: int = faceupload.FACE_SLOT) -> bool:
+    # ---------------------------------------------------------------- watch-face selection
+    async def _get_watch_face(self) -> Optional[int]:
+        """Current displayed face index (cmd 41). Assumes the lock is held + connected."""
+        resp = await self._command_with_response(commands.CMD_QUERY_DISPLAY_WATCH_FACE)
+        return commands.decode_watch_face(resp) if resp is not None else None
+
+    async def _get_watch_face_count(self) -> Optional[int]:
+        """Total selectable faces (cmd 132). Assumes the lock is held + connected."""
+        resp = await self._command_with_response(commands.CMD_QUERY_SUPPORT_WATCH_FACE)
+        if resp is None:
+            return None
+        count = commands.decode_support_watch_face(resp)
+        return count if count >= 0 else None
+
+    async def _set_watch_face(self, index: int) -> None:
+        """Select a face by display-list index (cmd 25). Assumes the lock is held + connected."""
+        await self._send_command(commands.CMD_SET_DISPLAY_WATCH_FACE,
+                                 commands.watch_face_payload(index))
+
+    async def get_watch_faces(self) -> dict:
+        """Public: return {count, current} — the live probe for the display-list mapping."""
         async with self._lock:
             await self._ensure_connected()
-            return await faceupload.upload("face", self, data, slot=slot, chunk_size=SAFE_CHUNK)
+            return {"count": await self._get_watch_face_count(),
+                    "current": await self._get_watch_face()}
+
+    async def set_watch_face(self, index: int) -> dict:
+        """Public: select a face by display-list index and read back what took."""
+        async with self._lock:
+            await self._ensure_connected()
+            await self._set_watch_face(index)
+            return {"requested": index, "current": await self._get_watch_face()}
+
+    async def _activate_uploaded_face(self, slot: int, face_index: Optional[int],
+                                      count_before: Optional[int]) -> dict:
+        """After an upload, select the custom face's real display-list index and verify (cmd 41)."""
+        count_after = await self._get_watch_face_count()
+        current_after = await self._get_watch_face()
+        target = faceupload.derive_face_index(count_before, count_after, current_after,
+                                              slot, face_index)
+        await self._set_watch_face(target)
+        verified = await self._get_watch_face()
+        result = {
+            "count_before": count_before, "count_after": count_after,
+            "current_after_upload": current_after, "target_index": target,
+            "verified_index": verified, "activated": verified == target,
+        }
+        _LOGGER.info("moyoung face activate: %s", result)
+        return result
+
+    async def upload_face(self, data: bytes, slot: int = faceupload.FACE_SLOT, *,
+                          activate: bool = True, face_index: Optional[int] = None) -> dict:
+        """Flash a face, then make it the CURRENT face (its list index != its storage slot).
+
+        Returns a diagnostic dict (ack + activation details). Set ``activate=False`` to skip
+        selection, or pass ``face_index`` to force a specific display-list index.
+        """
+        async with self._lock:
+            await self._ensure_connected()
+            count_before = await self._get_watch_face_count() if activate else None
+            acked = await faceupload.upload("face", self, data, slot=slot,
+                                            chunk_size=SAFE_CHUNK, activate=False)
+            result = {"acked": acked, "slot": slot, "activated": False}
+            if activate:
+                result.update(await self._activate_uploaded_face(slot, face_index, count_before))
+            return result
 
     # ---------------------------------------------------------------- sensor poll
     async def _async_update_data(self) -> dict:

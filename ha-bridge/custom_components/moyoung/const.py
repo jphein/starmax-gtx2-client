@@ -38,3 +38,8 @@ SERVICE_MUSIC = "music"
 SERVICE_FIND = "find"
 SERVICE_SET_GOAL = "set_goal"
 SERVICE_UPLOAD_FACE = "upload_face"
+SERVICE_SET_WATCH_FACE = "set_watch_face"
+SERVICE_GET_WATCH_FACES = "get_watch_faces"
+
+# Fired after upload_face with the activation diagnostics (count/current/target/verified).
+EVENT_FACE_ACTIVATED = "moyoung_face_activated"

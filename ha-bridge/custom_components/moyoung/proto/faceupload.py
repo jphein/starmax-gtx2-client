@@ -82,6 +82,32 @@ def chunk(data: bytes, size: int = CHUNK_SIZE) -> List[bytes]:
     return [data[i:i + size] for i in range(0, len(data), size)]
 
 
+def derive_face_index(count_before: Optional[int], count_after: Optional[int],
+                      current_after: Optional[int], slot: int,
+                      face_index: Optional[int] = None) -> int:
+    """Pick the DISPLAY-LIST index for a just-uploaded custom face.
+
+    SET_DISPLAY_WATCH_FACE selects by list index, which is NOT the storage slot — the custom
+    face lands somewhere in the list depending on how many built-in faces precede it, so the
+    old ``set_face(slot=6)`` selected a stock face. Priority:
+
+      1. explicit ``face_index`` (caller override)
+      2. list grew (``count_after > count_before``) -> the face was appended -> last index
+      3. else the watch may have auto-activated it -> its post-upload ``current_after`` index
+      4. else the last known index (``count_after - 1``)
+      5. else the storage ``slot`` (legacy fallback)
+    """
+    if face_index is not None:
+        return face_index
+    if count_before is not None and count_after is not None and count_after > count_before:
+        return max(0, count_after - 1)
+    if current_after is not None:
+        return current_after
+    if count_after:
+        return max(0, count_after - 1)
+    return slot
+
+
 # ------------------------------------------------------------------ orchestration
 async def upload(
     kind: str,
@@ -94,6 +120,7 @@ async def upload(
     chunk_delay: float = CHUNK_DELAY_S,
     ack_timeout: float = 15.0,
     on_progress: Optional[Callable[[int, int], None]] = None,
+    activate: bool = True,
 ) -> bool:
     """Push ``data`` as a face (``kind="face"``) or background (``kind="bg"``).
 
@@ -101,8 +128,13 @@ async def upload(
     length, so this only needs to fit the negotiated ATT MTU (see MoyoungClient, which
     picks a safe value — BlueZ often leaves the MTU at 23 and rejects large writes).
 
+    ``activate`` sends the legacy ``set_face(slot)`` selection as the final step. Pass
+    ``activate=False`` when the caller will select the correct display-list index itself
+    (the coordinator does this: the storage slot != the display-list index — see
+    :func:`derive_face_index`).
+
     Returns True if the device acked transfer completion, False if we timed out waiting
-    (the finish/activate commands are still sent either way, matching DaFup behaviour).
+    (the finish/set-transfer commands are still sent either way, matching DaFup behaviour).
     """
     if kind == "face":
         start, finish, set_xfer, ack, default_slot = (
@@ -129,5 +161,6 @@ async def upload(
 
     await uploader.write_ctrl(finish)
     await uploader.write_ctrl(set_xfer)
-    await uploader.write_ctrl(set_face(slot))
+    if activate:
+        await uploader.write_ctrl(set_face(slot))
     return acked
