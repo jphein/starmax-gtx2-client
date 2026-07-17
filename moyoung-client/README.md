@@ -49,6 +49,50 @@ whatever face field is placed, so the control commands double as an injection su
 Global options (`--address`, `--scan-timeout`, `-v`) go **before** the subcommand.
 Without `--address`, on-watch commands scan and pick the strongest MoYoung device.
 
+## Full MoYoung command surface
+
+The complete Gadgetbridge MoYoung control/settings/health/interaction surface is ported here
+(`moyoung --help` lists all 70+ subcommands). Layouts live in `moyoung_client/commands.py`
+(framing + shared builders), `settings.py`, `health.py`, and `events.py`; the opcode→CLI
+coverage matrix is in `scratch/gb-port/coverage.md`.
+
+```
+# device settings (each SET has a matching get-*)
+moyoung --address <MAC> set-watch-face 3          # switch active face by index
+moyoung --address <MAC> set-time-system 24        # 12 / 24
+moyoung --address <MAC> set-units metric          # metric / imperial
+moyoung --address <MAC> set-language english
+moyoung --address <MAC> set-quick-view on         # raise-to-wake  (+ set-quick-view-time)
+moyoung --address <MAC> set-dnd 01:00 06:30       # do-not-disturb window
+moyoung --address <MAC> set-user-info --height 178 --weight 74 --age 33 --sex male
+moyoung --address <MAC> set-alarm 0 07:30 --days mon,tue,wed,thu,fri
+moyoung --address <MAC> get-watch-face            # query current face index
+moyoung --address <MAC> get-alarms                # decode the alarm list
+
+# health & measurement (trigger + parse the reply)
+moyoung --address <MAC> blood-pressure            # -> {systolic, diastolic}
+moyoung --address <MAC> spo2                       # -> blood-oxygen %
+moyoung --address <MAC> dynamic-hr start           # continuous HR stream
+moyoung --address <MAC> sync-sleep                 # decode today's sleep stages
+moyoung --address <MAC> movement-hr                # last 3 workout summaries
+
+# phone / interaction
+moyoung --address <MAC> camera-open                # open the camera-remote screen
+moyoung --address <MAC> music-state play
+moyoung --address <MAC> send-volume 12
+
+# events — turn the watch into a wireless button (decodes camera shutter, find-phone,
+# media keys, and measurement completions the watch pushes unsolicited)
+moyoung --address <MAC> listen
+```
+
+The gated `dfu` subcommand (vendor OTA trigger, **brick risk**) refuses to run without
+`--i-understand-brick-risk` and is wired into no normal flow.
+
+**Home Assistant candidates.** The incoming `listen` events (camera-shutter, find-phone,
+media keys) map cleanly to HA triggers; `set-watch-face` to an HA service; and the
+measurement reads (`measure-hr`, `spo2`, `blood-pressure`) to on-demand sensors.
+
 ## How face upload works (service `0xFEEA`)
 
 | Characteristic | Role |
