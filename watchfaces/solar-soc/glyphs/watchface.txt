@@ -6,11 +6,11 @@ faceNumber     60001
 
 #              TYPE  INDEX      X    Y    W    H    FILENAME
 faceData       0x01    000      0    0  240  280    background000.bmp   # BACKGROUND
-faceData       0xD8    001    120   68   50   88    wt000.bmp           # SoC%% hero (WEATHER_TEMP_CA)
-faceData       0x40    014     52  196   28   46    ta000.bmp           # TIME_H1
-faceData       0x41    024     82  196   28   46    ta000.bmp           # TIME_H2
-faceData       0x43    034    128  196   28   46    ta000.bmp           # TIME_M1
-faceData       0x44    044    158  196   28   46    ta000.bmp           # TIME_M2
+faceData       0xD8    001    120   86   42   66    wt000.bmp           # SoC%% hero (WEATHER_TEMP_CA)
+faceData       0x40    014     68  184   18   30    ta000.bmp           # TIME_H1
+faceData       0x41    024     88  184   18   30    ta000.bmp           # TIME_H2
+faceData       0x43    034    128  184   18   30    ta000.bmp           # TIME_M1
+faceData       0x44    044    148  184   18   30    ta000.bmp           # TIME_M2
 
 # Compress every blob (dawft's C initializer only marks blob 0; the rest default to NONE).
 #             INDEX  CTYPE

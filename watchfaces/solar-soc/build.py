@@ -40,11 +40,16 @@ GLOW_RGB  = (255, 170, 62)   # amber sun-horizon
 GLOW_Y    = 150              # glow centre
 GLOW_SIG  = 46.0             # glow spread (px)
 GLOW_AMP  = 0.30             # peak glow strength
-POSTERIZE = 8                # glyph edge alpha levels (fewer = smaller RLE, harder edges)
 # STEPS_GOAL (0x76) renders as corrupted pixels on the MOY-ERJ3 firmware (verified on-glass
 # 2026-07-16) — it's the only 2nd injectable numeric slot, so the ¢/kWh rate can't render on
 # the face and lives on the HA dashboard instead. Set True only if a firmware/field fix is found.
 INCLUDE_RATE = False
+# LEAN mode: flat background + hard-posterized, tighter glyphs → far fewer BLE chunks so the face
+# flashes inside a SHORT proxy reconnect window (the watch sleeps/flaps, rarely holding ~70s).
+# Trades the soft gradient/AA for a bolder, blockier look. This is the robust default.
+LEAN = True
+POSTERIZE = 2 if LEAN else 8   # glyph edge alpha levels (fewer = smaller RLE, harder edges)
+BG_LEAN = (11, 16, 28)         # solid dark navy backing when LEAN (trivially x-invariant)
 
 HERO_RGB  = (255, 201, 74)   # warm solar gold digits (hero)
 PCT_RGB   = (245, 176, 62)   # slightly deeper amber for the "%" unit
@@ -58,25 +63,39 @@ F_BOLD = os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf")
 F_COND = os.path.join(FONT_DIR, "DejaVuSansCondensed-Bold.ttf")
 
 # ---- geometry (must match watchface.txt) ---------------------------------
-HERO_H, HERO_DW, HERO_PW = 88, 50, 64
-CLOCK_H, CLOCK_DW = 46, 28
-CLOCK_X = [52, 82, 128, 158]      # H1, H2, M1, M2 (colon baked between H2 and M1)
-COLON_CX = 119
+if LEAN:                          # tighter glyphs → fewer chunks
+    HERO_H, HERO_DW, HERO_PW = 66, 42, 52
+    CLOCK_H, CLOCK_DW = 30, 18
+    CLOCK_X = [68, 88, 128, 148]
+    COLON_CX = 117
+    HERO_Y, CLOCK_Y, SUN_CY = 86, 184, 34
+else:
+    HERO_H, HERO_DW, HERO_PW = 88, 50, 64
+    CLOCK_H, CLOCK_DW = 46, 28
+    CLOCK_X = [52, 82, 128, 158]  # H1, H2, M1, M2 (colon baked between H2 and M1)
+    COLON_CX = 119
+    if INCLUDE_RATE:              # 3-element layout (SoC / clock / rate)
+        HERO_Y, CLOCK_Y, SUN_CY = 48, 162, 26
+    else:                         # 2-element layout (SoC / clock), centred + roomier
+        HERO_Y, CLOCK_Y, SUN_CY = 68, 196, 32
 RATE_Y, RATE_H, RATE_DW = 226, 36, 22
 RATE_X = 70                       # STEPS_GOAL is left-aligned; digits start here
 RATE_LABEL_X = 122                # baked "¢/kWh" begins here (right of the 2 digits)
-if INCLUDE_RATE:                  # 3-element layout (SoC / clock / rate)
-    HERO_Y, CLOCK_Y, SUN_CY = 48, 162, 26
-else:                             # 2-element layout (SoC / clock), centred + roomier
-    HERO_Y, CLOCK_Y, SUN_CY = 68, 196, 32
 SUN_CX, SUN_R = 120, 9
+HERO_FONT = 62 if LEAN else 78
+PCT_FONT  = 46 if LEAN else 62
+CLOCK_FONT = 26 if LEAN else 42
 
 # ---- x-invariant background base colour, per row -------------------------
 def _clamp(v):
     return max(0, min(255, int(round(v))))
 
 def bg_col(y):
-    """Base background colour at row y: vertical gradient + horizontal glow. X-invariant."""
+    """Base background colour at row y: vertical gradient + horizontal glow. X-invariant.
+    In LEAN mode it's a solid dark navy — trivially x-invariant and compresses to almost nothing,
+    and makes every glyph tile's backing uniform (best-case RLE)."""
+    if LEAN:
+        return BG_LEAN
     t = y / (H - 1)
     r = BG_TOP[0] + (BG_BOT[0] - BG_TOP[0]) * t
     g = BG_TOP[1] + (BG_BOT[1] - BG_TOP[1]) * t
@@ -97,22 +116,22 @@ def make_background():
     d = ImageDraw.Draw(im)
 
     # --- x-variant decoration, ONLY in gap bands (no shifting field overlaps these) ---
-    # sun motif crowning the hero (top gap band)
-    d.ellipse([SUN_CX - SUN_R, SUN_CY - SUN_R, SUN_CX + SUN_R, SUN_CY + SUN_R], fill=SUN_RGB)
-    for k in range(12):
-        ang = k * math.pi / 6
-        r0, r1 = SUN_R + 3, SUN_R + 7
-        d.line([(SUN_CX + r0 * math.cos(ang), SUN_CY + r0 * math.sin(ang)),
-                (SUN_CX + r1 * math.cos(ang), SUN_CY + r1 * math.sin(ang))],
-               fill=SUN_RGB, width=2)
-
-    # thin amber accent line under the hero (gap band between hero and clock)
-    ly = (HERO_Y + HERO_H + CLOCK_Y) // 2
-    d.line([(72, ly), (168, ly)], fill=(206, 136, 52))
-    d.line([(72, ly + 1), (168, ly + 1)], fill=(150, 96, 40))
+    if not LEAN:   # LEAN drops baked decoration to minimise chunks (flat bg + colon only)
+        # sun motif crowning the hero (top gap band)
+        d.ellipse([SUN_CX - SUN_R, SUN_CY - SUN_R, SUN_CX + SUN_R, SUN_CY + SUN_R], fill=SUN_RGB)
+        for k in range(12):
+            ang = k * math.pi / 6
+            r0, r1 = SUN_R + 3, SUN_R + 7
+            d.line([(SUN_CX + r0 * math.cos(ang), SUN_CY + r0 * math.sin(ang)),
+                    (SUN_CX + r1 * math.cos(ang), SUN_CY + r1 * math.sin(ang))],
+                   fill=SUN_RGB, width=2)
+        # thin amber accent line under the hero (gap band between hero and clock)
+        ly = (HERO_Y + HERO_H + CLOCK_Y) // 2
+        d.line([(72, ly), (168, ly)], fill=(206, 136, 52))
+        d.line([(72, ly + 1), (168, ly + 1)], fill=(150, 96, 40))
 
     # clock colon ':' baked between the fixed H2/M1 slots (that x-gap never holds a digit)
-    col_font = ImageFont.truetype(F_BOLD, 40)
+    col_font = ImageFont.truetype(F_BOLD, CLOCK_FONT + 4)
     cb = d.textbbox((0, 0), ":", font=col_font)
     colon_cy = CLOCK_Y + CLOCK_H / 2 - 1
     d.text((COLON_CX - (cb[2] - cb[0]) / 2 - cb[0],
@@ -174,14 +193,14 @@ def save(im, name):
     im.save(os.path.join(OUT, name))
 
 def build_glyphs():
-    hero_f, pct_f = F(F_BOLD, 78), F(F_BOLD, 62)
+    hero_f, pct_f = F(F_BOLD, HERO_FONT), F(F_BOLD, PCT_FONT)
     for n in range(10):
         save(glyph_tile(str(n), HERO_DW, HERO_H, HERO_Y, hero_f, HERO_RGB), f"wt{n:03d}.bmp")
-    save(glyph_tile("-", HERO_DW, HERO_H, HERO_Y, hero_f, HERO_RGB), "wt010.bmp")  # minus (unused for SoC)
+    save(glyph_tile(" ", HERO_DW, HERO_H, HERO_Y, hero_f, HERO_RGB), "wt010.bmp")  # minus slot: blank (never shown for SoC 0-100; compresses to ~nothing)
     save(glyph_tile("%", HERO_PW, HERO_H, HERO_Y, pct_f, PCT_RGB), "wt011.bmp")    # unit glyph A (degC slot)
     save(glyph_tile("%", HERO_PW, HERO_H, HERO_Y, pct_f, PCT_RGB), "wt012.bmp")    # unit glyph B (degF slot)
 
-    clock_f = F(F_BOLD, 42)
+    clock_f = F(F_BOLD, CLOCK_FONT)
     for n in range(10):
         save(glyph_tile(str(n), CLOCK_DW, CLOCK_H, CLOCK_Y, clock_f, CLOCK_RGB), f"ta{n:03d}.bmp")
 
@@ -226,14 +245,14 @@ def write_watchface_txt():
 def make_preview(bg):
     im = bg.copy()
     # hero "78%" centred on x=120
-    dig, pf = F(F_BOLD, 78), F(F_BOLD, 62)
+    dig, pf = F(F_BOLD, HERO_FONT), F(F_BOLD, PCT_FONT)
     parts = [("7", HERO_DW, dig, HERO_RGB), ("8", HERO_DW, dig, HERO_RGB), ("%", HERO_PW, pf, PCT_RGB)]
     total = sum(p[1] for p in parts) + 2 * (len(parts) - 1)
     x = int(120 - total / 2)
     for txt, bw, fnt, col in parts:
         im.paste(glyph_tile(txt, bw, HERO_H, HERO_Y, fnt, col), (x, HERO_Y)); x += bw + 2
     # clock 18:46 at fixed slots
-    cf = F(F_BOLD, 42)
+    cf = F(F_BOLD, CLOCK_FONT)
     for txt, cx in zip(["1", "8", "4", "6"], CLOCK_X):
         im.paste(glyph_tile(txt, CLOCK_DW, CLOCK_H, CLOCK_Y, cf, CLOCK_RGB), (cx, CLOCK_Y))
     # rate "54" (current summer peak ¢/kWh) left-aligned at RATE_X
