@@ -1,0 +1,63 @@
+# MoYoung Watch dashboard — reference copy of the storage-mode Lovelace dashboard at
+# url_path "moyoung-watch" (created via the Lovelace WS API; see scratch ws_dash.py).
+# Shows live status + room tracking by nearest BLE proxy (sensor.moyoung_watch_location).
+title: MoYoung Watch
+views:
+  - title: MoYoung Watch
+    path: watch
+    icon: mdi:watch
+    cards:
+      - type: markdown
+        content: |
+          ## ⌚ MoYoung Watch — MOY-ERJ3
+          Live status and **room tracking** by nearest BLE proxy.
+      - type: grid
+        columns: 2
+        square: false
+        cards:
+          - type: gauge
+            entity: sensor.moyoung_watch_battery
+            name: Battery
+            min: 0
+            max: 100
+            needle: true
+            severity: { green: 50, yellow: 20, red: 0 }
+          - type: tile
+            entity: sensor.moyoung_watch_location
+            name: Location
+            icon: mdi:map-marker
+            color: blue
+          - type: tile
+            entity: sensor.moyoung_watch_rssi
+            name: Signal
+          - type: tile
+            entity: sensor.moyoung_watch_steps
+            name: Steps
+      - type: history-graph
+        title: Room over time (tracking)
+        hours_to_show: 24
+        entities:
+          - entity: sensor.moyoung_watch_location
+      - type: history-graph
+        title: Signal strength
+        hours_to_show: 12
+        entities:
+          - entity: sensor.moyoung_watch_rssi
+      - type: markdown
+        title: Proxies hearing the watch
+        content: >
+          {% set p = state_attr('sensor.moyoung_watch_location','proxies') %}{% if p %}{%
+          for name, rssi in p.items() | sort(attribute='1', reverse=true) %}- **{{
+          name.split(' (')[0] }}**: {{ rssi }} dBm
+
+          {% endfor %}{% else %}_No proxy currently hears the watch._{% endif %}
+      - type: horizontal-stack
+        cards:
+          - type: button
+            name: Find watch
+            icon: mdi:bell-ring
+            tap_action: { action: perform-action, perform_action: moyoung.find, data: {} }
+          - type: button
+            name: Sync time
+            icon: mdi:clock-check
+            tap_action: { action: perform-action, perform_action: moyoung.set_time, data: {} }

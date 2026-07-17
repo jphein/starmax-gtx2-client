@@ -18,9 +18,9 @@ from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import (BATTERY_CHAR, CTRL_CHAR, DATA_CHAR, DOMAIN, MANUFACTURER_CHAR,
-                    MANUFACTURER_NAME, NOTIFY_CHAR, SAFE_CHUNK, STEPS_CHAR,
-                    UPDATE_INTERVAL_SECONDS)
+from .const import (BATTERY_CHAR, BATTERY_POLL_EVERY, CTRL_CHAR, DATA_CHAR, DOMAIN,
+                    MANUFACTURER_CHAR, MANUFACTURER_NAME, NOTIFY_CHAR, PROXY_ROOM_OVERRIDES,
+                    SAFE_CHUNK, STEPS_CHAR, UPDATE_INTERVAL_SECONDS)
 from .proto import commands, faceupload
 
 _LOGGER = logging.getLogger(__name__)
@@ -28,6 +28,27 @@ _LOGGER = logging.getLogger(__name__)
 
 class MoyoungError(Exception):
     """A recoverable MoYoung connection/command error."""
+
+
+def proxy_to_room(name: Optional[str]) -> Optional[str]:
+    """Derive a friendly room from a proxy/scanner name.
+
+    HA scanner names look like ``laundry-ble-proxy-2 (E8:06:90:65:9F:E6)`` — strip the
+    trailing ``(MAC)``, the ``-ble-proxy`` role suffix, and any trailing instance number
+    so both laundry proxies collapse to the room "Laundry".
+    """
+    if not name:
+        return None
+    base = name.split(" (")[0].strip()
+    if base in PROXY_ROOM_OVERRIDES:
+        return PROXY_ROOM_OVERRIDES[base]
+    r = base
+    for suf in ("-ble-proxy", "_ble_proxy", "bluetooth-proxy", "-ble-proxy-"):
+        r = r.replace(suf, " ")
+    parts = [p for p in r.replace("-", " ").replace("_", " ").split() if p]
+    if len(parts) > 1 and parts[-1].isdigit():
+        parts = parts[:-1]
+    return " ".join(parts).title() or base
 
 
 class MoyoungCoordinator(DataUpdateCoordinator):
@@ -44,6 +65,7 @@ class MoyoungCoordinator(DataUpdateCoordinator):
         self._notifies: "asyncio.Queue[bytes]" = asyncio.Queue()
         self._last_notify = b""
         self._notifying = False
+        self._poll_count = 0
 
     # ---------------------------------------------------------------- connection
     def _on_disconnect(self, _client: BleakClient) -> None:
@@ -178,22 +200,47 @@ class MoyoungCoordinator(DataUpdateCoordinator):
 
     # ---------------------------------------------------------------- sensor poll
     async def _async_update_data(self) -> dict:
-        async with self._lock:
-            try:
-                await self._ensure_connected()
-                battery = None
-                steps = None
+        """Every tick: recompute location from the advert cache (no connection). Battery/steps
+        (which need a connection) are refreshed only every BATTERY_POLL_EVERY ticks."""
+        data = dict(self.data or {})
+
+        # --- location: which proxy hears the watch, and how strongly ---
+        nearest_name: Optional[str] = None
+        nearest_rssi: Optional[int] = None
+        proxies: dict = {}
+        for sd in bluetooth.async_scanner_devices_by_address(self.hass, self.address, False):
+            adv = sd.advertisement
+            rssi = adv.rssi if adv is not None else None
+            if rssi is None:
+                continue
+            name = sd.scanner.name or sd.scanner.source
+            proxies[name] = rssi
+            if nearest_rssi is None or rssi > nearest_rssi:
+                nearest_rssi, nearest_name = rssi, name
+        data["nearest_proxy"] = nearest_name
+        data["room"] = proxy_to_room(nearest_name) or "away"
+        data["nearest_rssi"] = nearest_rssi
+        data["proxies"] = proxies
+
+        # --- battery/steps: needs a connection; keep retrying until we have a reading, then
+        #     back off to every BATTERY_POLL_EVERY ticks to spare the watch ---
+        self._poll_count += 1
+        if data.get("battery") is None or self._poll_count % BATTERY_POLL_EVERY == 0:
+            async with self._lock:
                 try:
-                    raw = await self._client.read_gatt_char(BATTERY_CHAR)
-                    battery = raw[0] if raw else None
-                except Exception:  # noqa: BLE001
-                    pass
-                try:
-                    raw = await self._client.read_gatt_char(STEPS_CHAR)
-                    if len(raw) >= 9:
-                        steps = int.from_bytes(raw[3:6], "little")
-                except Exception:  # noqa: BLE001
-                    pass
-                return {"battery": battery, "steps": steps}
-            except MoyoungError as err:
-                raise UpdateFailed(str(err)) from err
+                    await self._ensure_connected()
+                    try:
+                        raw = await self._client.read_gatt_char(BATTERY_CHAR)
+                        if raw:
+                            data["battery"] = raw[0]
+                    except Exception:  # noqa: BLE001
+                        pass
+                    try:
+                        raw = await self._client.read_gatt_char(STEPS_CHAR)
+                        if len(raw) >= 9:
+                            data["steps"] = int.from_bytes(raw[3:6], "little")
+                    except Exception:  # noqa: BLE001
+                        pass
+                except MoyoungError as err:
+                    _LOGGER.debug("battery/steps poll skipped: %s", err)
+        return data

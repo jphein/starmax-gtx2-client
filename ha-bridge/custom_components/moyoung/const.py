@@ -19,8 +19,16 @@ BATTERY_CHAR = "00002a19-0000-1000-8000-00805f9b34fb"
 # BlueZ/proxy MTU is often unnegotiated (23); 244 is safe for the MTU-247 these watches use.
 SAFE_CHUNK = 244
 
-# Poll cadence for the battery/steps sensors.
-UPDATE_INTERVAL_SECONDS = 300
+# Coordinator tick: location (which proxy hears the watch) is recomputed every tick from the
+# Bluetooth advert cache (cheap, no connection). Battery/steps need a BLE connection, so they
+# are polled only every Nth tick to spare the watch battery / proxy connection slot.
+UPDATE_INTERVAL_SECONDS = 60
+BATTERY_POLL_EVERY = 10  # -> battery/steps ~every 10 min at a 60s tick
+
+# Map a proxy/scanner name to a friendly room. Falls back to a heuristic on the name.
+PROXY_ROOM_OVERRIDES = {
+    "lunas-room-ble-proxy": "Luna's Room",
+}
 
 # Services
 SERVICE_SET_TIME = "set_time"
