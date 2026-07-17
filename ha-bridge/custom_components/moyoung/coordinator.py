@@ -33,7 +33,7 @@ class MoyoungError(Exception):
 def proxy_to_room(name: Optional[str]) -> Optional[str]:
     """Derive a friendly room from a proxy/scanner name.
 
-    HA scanner names look like ``laundry-ble-proxy-2 (E8:06:90:65:9F:E6)`` — strip the
+    HA scanner names look like ``laundry-ble-proxy-2 (AA:BB:CC:DD:EE:FF)`` — strip the
     trailing ``(MAC)``, the ``-ble-proxy`` role suffix, and any trailing instance number
     so both laundry proxies collapse to the room "Laundry".
     """
