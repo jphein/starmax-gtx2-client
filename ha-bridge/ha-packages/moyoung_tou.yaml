@@ -1,21 +1,22 @@
-# ── MoYoung "Solar SoC" face — TOU electricity rate driver ───────────────────────────
-# Third face element: the current electricity price in ¢/kWh, shown on the STEPS_GOAL field
-# (0x76) via `moyoung.set_goal`. A small template sensor converts JP's authoritative live
-# price to whole cents; an automation pushes it to the watch whenever it changes.
+# ── MoYoung "Solar SoC" face — TOU electricity rate ──────────────────────────────────
+# Provides `sensor.moyoung_rate_cents` — the current PG&E electricity price in whole ¢/kWh —
+# for the HA "Solar Faceplate" dashboard tile.
 #
-# RATE SOURCE (corrected 2026-07-16): we use `sensor.pge_current_price` from
-# packages/pge_tou_tariff.yaml — the OFFICIAL PG&E EV2-A bundled rates (Cal. P.U.C. sheets,
-# eff. 2026-03-01), season-aware and CARE-adjusted, switched by `sensor.pge_tou_tier` at the
-# real EV2-A boundaries (00:00 / 15:00 / 16:00 / 21:00). That tier agrees with what the PG&E
-# **Opower** integration auto-fetches (`select.pge_eva2`). So the watch tracks the real rate:
+# NOTE: the on-WATCH rate was dropped. STEPS_GOAL (0x76) — the only 2nd injectable slot — renders
+# as corrupted pixels on the MOY-ERJ3 firmware (verified on-glass 2026-07-16), so the rate lives
+# on the dashboard only. The `moyoung.set_goal` push is therefore DISABLED below (it showed
+# nothing on-glass and risked spurious "goal reached" buzzes since goal=~54 steps is trivially
+# met). Re-enable the automation block *only* if a STEPS_GOAL rendering fix is found (see
+# build.py INCLUDE_RATE).
+#
+# RATE SOURCE (corrected 2026-07-16): `sensor.pge_current_price` from packages/pge_tou_tariff.yaml
+# — the OFFICIAL PG&E EV2-A bundled rates (Cal. P.U.C. sheets, eff. 2026-03-01), season-aware and
+# CARE-adjusted, switched by `sensor.pge_tou_tier` at the real EV2-A boundaries, matching what the
+# PG&E **Opower** integration auto-fetches (`select.pge_eva2`).
 #   Summer  peak .53809 (→ "54")  partial .42760 (→ "43")  off .22558 (→ "23")
 #   Winter  peak .41099 (→ "41")  partial .39428 (→ "39")  off .22558 (→ "23")
-# (We deliberately do NOT use the input_number.pge_*_cost helpers — those were a stale/rounded
-#  40/33/20 set. Editing the schedule or prices is done in pge_tou_tariff.yaml, the one source.)
-#
-# ⚠️  SIDE EFFECT: moyoung.set_goal overwrites the watch's REAL daily step goal — it now holds
-#     the rate number (e.g. 54), not a fitness target. Intended for this dedicated faceplate;
-#     the watch's step *count* still works, only its *goal* is repurposed.
+# (We deliberately do NOT use the input_number.pge_*_cost helpers — those were a stale 40/33/20
+#  set. Edit the schedule/prices in pge_tou_tariff.yaml, the one source.)
 
 template:
   - sensor:
@@ -30,29 +31,28 @@ template:
           period: "{{ state_attr('sensor.pge_tou_tier', 'label') }}"
           dollars_per_kwh: "{{ states('sensor.pge_current_price') }}"
 
-automation:
-  - id: moyoung_push_tou_rate
-    alias: "MoYoung: push TOU rate to watch step-goal"
-    description: >-
-      Paint the live PG&E rate (¢/kWh) onto the Solar SoC face's STEPS_GOAL field. Fires on
-      rate/period change + HA start + a periodic re-assert (so it's correct after a reboot or
-      watch reconnect). NOTE: this overwrites the watch's daily step goal (see notes above).
-    mode: single
-    max_exceeded: silent
-    trigger:
-      - platform: state
-        entity_id: sensor.moyoung_rate_cents
-        id: rate_change
-      - platform: homeassistant
-        event: start
-        id: ha_start
-      - platform: time_pattern
-        minutes: "/30"
-        id: refresh
-    condition:
-      - condition: template
-        value_template: "{{ states('sensor.moyoung_rate_cents') not in ['unknown', 'unavailable', 'none', ''] }}"
-    action:
-      - service: moyoung.set_goal
-        data:
-          steps: "{{ states('sensor.moyoung_rate_cents') | int(0) }}"
+# ─── DISABLED: on-watch rate push (STEPS_GOAL doesn't render on this firmware) ──────────
+# Re-enable this block (and set build.py INCLUDE_RATE=True) only if STEPS_GOAL is made to render.
+# automation:
+#   - id: moyoung_push_tou_rate
+#     alias: "MoYoung: push TOU rate to watch step-goal"
+#     description: Push the live PG&E ¢/kWh onto the face's STEPS_GOAL field. Overwrites the step goal.
+#     mode: single
+#     max_exceeded: silent
+#     trigger:
+#       - platform: state
+#         entity_id: sensor.moyoung_rate_cents
+#         id: rate_change
+#       - platform: homeassistant
+#         event: start
+#         id: ha_start
+#       - platform: time_pattern
+#         minutes: "/30"
+#         id: refresh
+#     condition:
+#       - condition: template
+#         value_template: "{{ states('sensor.moyoung_rate_cents') not in ['unknown', 'unavailable', 'none', ''] }}"
+#     action:
+#       - service: moyoung.set_goal
+#         data:
+#           steps: "{{ states('sensor.moyoung_rate_cents') | int(0) }}"
