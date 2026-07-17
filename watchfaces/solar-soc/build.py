@@ -31,7 +31,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "glyphs")
 os.makedirs(OUT, exist_ok=True)
 
-W, H = 240, 280
+W, H = 240, 284   # MOY-ERJ3 face-template 60 is 240x284 (verified vs the real CDN face 20078).
+                  # We were 240x280 — a 4px shortfall that desynced the per-scanline RLE decode
+                  # partway down the framebuffer → "top renders, lower half = colored garbage".
 
 # ---- palette -------------------------------------------------------------
 BG_TOP    = (13, 19, 34)     # deep navy (y=0)
@@ -44,10 +46,12 @@ GLOW_AMP  = 0.30             # peak glow strength
 # 2026-07-16) — it's the only 2nd injectable numeric slot, so the ¢/kWh rate can't render on
 # the face and lives on the HA dashboard instead. Set True only if a firmware/field fix is found.
 INCLUDE_RATE = False
-# LEAN mode: flat background + hard-posterized, tighter glyphs → far fewer BLE chunks so the face
-# flashes inside a SHORT proxy reconnect window (the watch sleeps/flaps, rarely holding ~70s).
-# Trades the soft gradient/AA for a bolder, blockier look. This is the robust default.
-LEAN = True
+# LEAN mode was an attempt to shrink the chunk count, but on-glass it rendered GARBLED even after
+# a verified clean direct transfer (102/102 + ack) — so the hard 2-level posterize / flat bg / tiny
+# glyphs are mis-rendered by the MOY-ERJ3 firmware. The earlier POSTERIZE-8 + gradient config
+# demonstrably rendered SoC+clock cleanly (JP saw "78% and the time"). So LEAN is OFF: use the
+# proven-render config. (Transfer reliability is solved separately via a held direct katana flash.)
+LEAN = False
 POSTERIZE = 2 if LEAN else 8   # glyph edge alpha levels (fewer = smaller RLE, harder edges)
 BG_LEAN = (11, 16, 28)         # solid dark navy backing when LEAN (trivially x-invariant)
 
@@ -218,10 +222,10 @@ def write_watchface_txt():
         "fileID         0x81",
         f"dataCount      {n_data}",
         f"blobCount      {n_blobs}",
-        "faceNumber     60001",
+        "faceNumber     60002",
         "",
         "#              TYPE  INDEX      X    Y    W    H    FILENAME",
-        "faceData       0x01    000      0    0  240  280    background000.bmp   # BACKGROUND",
+        "faceData       0x01    000      0    0  240  284    background000.bmp   # BACKGROUND",
         f"faceData       0xD8    001    120   {HERO_Y}   {HERO_DW}   {HERO_H}    wt000.bmp           # SoC%% hero (WEATHER_TEMP_CA)",
         f"faceData       0x40    014    {CLOCK_X[0]:>3}  {CLOCK_Y}   {CLOCK_DW}   {CLOCK_H}    ta000.bmp           # TIME_H1",
         f"faceData       0x41    024    {CLOCK_X[1]:>3}  {CLOCK_Y}   {CLOCK_DW}   {CLOCK_H}    ta000.bmp           # TIME_H2",
