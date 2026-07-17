@@ -1,27 +1,29 @@
 #!/usr/bin/env python3
 """Generate assets for the "Solar SoC" MoYoung watch face (MOY-ERJ3, 240x280, Type C).
 
-HERO   : big solar-battery State-of-Charge %, injected via the WEATHER_TEMP_CA field
-         (0xD8) driven by HA `moyoung.weather` temp. The field's two "unit" glyphs
-         (normally degC/degF) are both drawn as "%", so the injected value renders as
-         e.g. "78%" regardless of the watch's C/F setting.
-CLOCK  : HH:MM from the watch's own TIME fields (kept synced by moyoung.set_time).
-DATE   : DAY_NAME + DAY_NUM + MONTH_NAME (the watch's own calendar).
+Three stacked elements on a dark solar theme (top -> bottom):
+  1. HERO   : big solar-battery State-of-Charge %, injected via WEATHER_TEMP_CA (0xD8),
+              driven by HA `moyoung.weather` temp. The field's two "unit" glyphs (normally
+              degC/degF) are both drawn as "%", so the injected value renders as e.g. "78%".
+  2. CLOCK  : HH:MM from the watch's own TIME fields (kept synced by moyoung.set_time).
+  3. RATE   : current electricity price in cents/kWh, injected via STEPS_GOAL (0x76, driven by
+              `moyoung.set_goal`), with a baked "¢/kWh" label beside it.
+Plus a small baked sun motif crowning the hero.
 
 Design constraint that shapes everything:
-    dawft alpha/opaque-composites every glyph over the BACKGROUND at build time, but the
-    firmware REPOSITIONS value-driven fields at render time (centre-aligned hero shifts with
-    2 vs 3 digits; each clock slot is fixed). A pre-baked tile only blends seamlessly if the
-    background behind the field is X-INVARIANT. So the background is a purely vertical
-    gradient + a horizontal amber "sun-horizon" glow (both functions of Y only) wherever a
-    field sits. X-variant decoration (SOLAR caption, clock colon, accent line) is confined to
-    gap bands that no shifting field overlaps. Each glyph tile is built on the exact per-row
-    background colour, guaranteeing a seamless composite at any X the firmware chooses.
+    dawft composites every glyph over the BACKGROUND at build time, but the firmware
+    REPOSITIONS value-driven fields at render time (centre-aligned hero shifts with digit
+    count; clock/rate slots are fixed). A pre-baked tile only blends seamlessly if the
+    background behind the field is X-INVARIANT. So the background is a purely vertical gradient
+    + a horizontal amber "sun-horizon" glow (both functions of Y only) wherever a field sits.
+    X-variant decoration (sun motif, clock colon, accent line, "¢/kWh" label) is confined to
+    gap bands / gaps that no shifting field overlaps. Each glyph tile is built on the exact
+    per-row background colour, guaranteeing a seamless composite at any X the firmware chooses.
 
 Outputs into ./glyphs/ : background000.bmp, wt000..012 (hero), ta000..009 (clock digits),
-dn000..009 (date digits), mo000..011 (months), wd000..006 (weekdays), and watchface.txt.
-Also writes ../solar-soc/preview.png : a 3x design mock with sample values.
+rg000..009 (rate digits), and watchface.txt.  Also writes ./preview.png (3x design mock).
 """
+import math
 import os
 from PIL import Image, ImageDraw, ImageFont
 
@@ -35,20 +37,39 @@ W, H = 240, 280
 BG_TOP    = (13, 19, 34)     # deep navy (y=0)
 BG_BOT    = (5, 8, 15)       # near-black (y=H)
 GLOW_RGB  = (255, 170, 62)   # amber sun-horizon
-GLOW_Y    = 160              # glow centre (in the gap below the hero)
-GLOW_SIG  = 40.0             # glow spread (px)
-GLOW_AMP  = 0.34             # peak glow strength
-POSTERIZE = 8                # glyph edge alpha levels (fewer = smaller RLE, slightly harder edges)
+GLOW_Y    = 150              # glow centre
+GLOW_SIG  = 46.0             # glow spread (px)
+GLOW_AMP  = 0.30             # peak glow strength
+POSTERIZE = 8                # glyph edge alpha levels (fewer = smaller RLE, harder edges)
+# STEPS_GOAL (0x76) renders as corrupted pixels on the MOY-ERJ3 firmware (verified on-glass
+# 2026-07-16) — it's the only 2nd injectable numeric slot, so the ¢/kWh rate can't render on
+# the face and lives on the HA dashboard instead. Set True only if a firmware/field fix is found.
+INCLUDE_RATE = False
 
-HERO_RGB  = (255, 201, 74)   # warm solar gold digits
+HERO_RGB  = (255, 201, 74)   # warm solar gold digits (hero)
 PCT_RGB   = (245, 176, 62)   # slightly deeper amber for the "%" unit
 CLOCK_RGB = (238, 244, 251)  # soft white clock
-DATE_RGB  = (128, 145, 170)  # muted slate date
-CAP_RGB   = (255, 208, 138)  # SOLAR caption: pale gold (reads over the glow)
+RATE_RGB  = (240, 200, 120)  # pale gold rate digits
+LABEL_RGB = (132, 149, 174)  # muted slate for the ¢/kWh label
+SUN_RGB   = (255, 186, 84)   # sun motif
 
 FONT_DIR = "/usr/share/fonts/truetype/dejavu"
 F_BOLD = os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf")
 F_COND = os.path.join(FONT_DIR, "DejaVuSansCondensed-Bold.ttf")
+
+# ---- geometry (must match watchface.txt) ---------------------------------
+HERO_H, HERO_DW, HERO_PW = 88, 50, 64
+CLOCK_H, CLOCK_DW = 46, 28
+CLOCK_X = [52, 82, 128, 158]      # H1, H2, M1, M2 (colon baked between H2 and M1)
+COLON_CX = 119
+RATE_Y, RATE_H, RATE_DW = 226, 36, 22
+RATE_X = 70                       # STEPS_GOAL is left-aligned; digits start here
+RATE_LABEL_X = 122                # baked "¢/kWh" begins here (right of the 2 digits)
+if INCLUDE_RATE:                  # 3-element layout (SoC / clock / rate)
+    HERO_Y, CLOCK_Y, SUN_CY = 48, 162, 26
+else:                             # 2-element layout (SoC / clock), centred + roomier
+    HERO_Y, CLOCK_Y, SUN_CY = 68, 196, 32
+SUN_CX, SUN_R = 120, 9
 
 # ---- x-invariant background base colour, per row -------------------------
 def _clamp(v):
@@ -76,20 +97,19 @@ def make_background():
     d = ImageDraw.Draw(im)
 
     # --- x-variant decoration, ONLY in gap bands (no shifting field overlaps these) ---
-    # thin amber accent line under the hero (gap band y~146)
-    for i in range(2):
-        yy = 146 + i
-        d.line([(64, yy), (176, yy)], fill=(210, 138, 52))
-    # side ticks flanking the accent (little sun rays)
-    for dx in (52, 188 - 24):
-        d.line([(dx, 146), (dx + 20, 146)], fill=(150, 96, 40))
+    # sun motif crowning the hero (top gap band)
+    d.ellipse([SUN_CX - SUN_R, SUN_CY - SUN_R, SUN_CX + SUN_R, SUN_CY + SUN_R], fill=SUN_RGB)
+    for k in range(12):
+        ang = k * math.pi / 6
+        r0, r1 = SUN_R + 3, SUN_R + 7
+        d.line([(SUN_CX + r0 * math.cos(ang), SUN_CY + r0 * math.sin(ang)),
+                (SUN_CX + r1 * math.cos(ang), SUN_CY + r1 * math.sin(ang))],
+               fill=SUN_RGB, width=2)
 
-    # SOLAR caption, letterspaced, centred (gap band y~152)
-    cap_font = ImageFont.truetype(F_COND, 17)
-    caption = "S O L A R"
-    bb = d.textbbox((0, 0), caption, font=cap_font)
-    cw = bb[2] - bb[0]
-    d.text(((W - cw) / 2 - bb[0], 152), caption, font=cap_font, fill=CAP_RGB)
+    # thin amber accent line under the hero (gap band between hero and clock)
+    ly = (HERO_Y + HERO_H + CLOCK_Y) // 2
+    d.line([(72, ly), (168, ly)], fill=(206, 136, 52))
+    d.line([(72, ly + 1), (168, ly + 1)], fill=(150, 96, 40))
 
     # clock colon ':' baked between the fixed H2/M1 slots (that x-gap never holds a digit)
     col_font = ImageFont.truetype(F_BOLD, 40)
@@ -98,21 +118,25 @@ def make_background():
     d.text((COLON_CX - (cb[2] - cb[0]) / 2 - cb[0],
             colon_cy - (cb[3] - cb[1]) / 2 - cb[1]), ":", font=col_font, fill=CLOCK_RGB)
 
+    # "¢/kWh" label baked beside the (fixed, left-aligned) rate digits
+    if INCLUDE_RATE:
+        lab_font = ImageFont.truetype(F_COND, 15)
+        lb = d.textbbox((0, 0), "¢/kWh", font=lab_font)
+        d.text((RATE_LABEL_X, RATE_Y + RATE_H / 2 - (lb[3] + lb[1]) / 2),
+               "¢/kWh", font=lab_font, fill=LABEL_RGB)
+
     im.save(os.path.join(OUT, "background000.bmp"))
     return im
 
 # ---- glyph tile: glyph composited over the EXACT per-row bg base (x-invariant) --------
 def glyph_tile(text, box_w, box_h, y0, font, color, dy=0, levels=POSTERIZE):
-    """Return an RGB tile (box_w x box_h) whose backing == the exact background at absolute
-    rows y0..y0+box_h (so it composites seamlessly at any X the firmware repositions it to),
-    with `text` drawn centred (nudged by dy).
+    """Return an RGB tile whose backing == the exact background at absolute rows y0..y0+box_h
+    (so it composites seamlessly wherever the firmware repositions it), with `text` centred.
 
-    The glyph is rendered as a supersampled ALPHA MASK, downsampled for smooth edges, then the
-    mask's alpha is posterized to `levels` steps and composited over the exact per-row bg
-    colour. Posterizing the *mask* (not the RGB) keeps every alpha=0 pixel byte-identical to
-    the real background (no tile seams) while collapsing anti-aliased edges to a few colours
-    per row -> long RLE_LINE runs -> a much smaller .bin. bg colour is sampled at the exact
-    1x output row, matching make_background()."""
+    The glyph is a supersampled ALPHA MASK, downsampled for smooth edges, its alpha posterized
+    to `levels` steps, then composited over the exact per-row bg colour. Posterizing the *mask*
+    keeps alpha=0 pixels byte-identical to the real background (no tile seams) while collapsing
+    anti-aliased edges to a few colours per row -> long RLE_LINE runs -> a much smaller .bin."""
     S = 4
     mask_big = Image.new("L", (box_w * S, box_h * S), 0)
     dm = ImageDraw.Draw(mask_big)
@@ -131,7 +155,7 @@ def glyph_tile(text, box_w, box_h, y0, font, color, dy=0, levels=POSTERIZE):
     for j in range(box_h):
         bg = bg_col(y0 + j)
         for i in range(box_w):
-            a = int(round(round(mpx[i, j] / step) * step))  # posterize alpha to `levels`
+            a = int(round(round(mpx[i, j] / step) * step))
             if a <= 0:
                 opx[i, j] = bg
             elif a >= 255:
@@ -149,69 +173,50 @@ class F:
 def save(im, name):
     im.save(os.path.join(OUT, name))
 
-# ---- geometry (must match watchface.txt) ---------------------------------
-# Sizes are kept modest so the compressed .bin stays small (fewer 244B BLE chunks =
-# faster, more reliable proxy upload). The hero stays dominant; the clock is secondary.
-HERO_Y, HERO_H, HERO_DW, HERO_PW = 54, 80, 46, 62
-CLOCK_Y, CLOCK_H, CLOCK_DW = 190, 46, 28
-CLOCK_X = [52, 82, 128, 158]     # H1, H2, M1, M2 (colon baked between H2 and M1)
-COLON_CX = 119
-DATE_Y, DATE_H = 24, 22
-DN_W, MO_W, WD_W = 13, 40, 42
-
 def build_glyphs():
-    hero_f = F(F_BOLD, 72)
-    pct_f  = F(F_BOLD, 58)
+    hero_f, pct_f = F(F_BOLD, 78), F(F_BOLD, 62)
     for n in range(10):
         save(glyph_tile(str(n), HERO_DW, HERO_H, HERO_Y, hero_f, HERO_RGB), f"wt{n:03d}.bmp")
-    save(glyph_tile("-", HERO_DW, HERO_H, HERO_Y, hero_f, HERO_RGB), "wt010.bmp")   # minus (unused for SoC)
-    save(glyph_tile("%", HERO_PW, HERO_H, HERO_Y, pct_f, PCT_RGB), "wt011.bmp")     # unit glyph A (degC slot)
-    save(glyph_tile("%", HERO_PW, HERO_H, HERO_Y, pct_f, PCT_RGB), "wt012.bmp")     # unit glyph B (degF slot)
+    save(glyph_tile("-", HERO_DW, HERO_H, HERO_Y, hero_f, HERO_RGB), "wt010.bmp")  # minus (unused for SoC)
+    save(glyph_tile("%", HERO_PW, HERO_H, HERO_Y, pct_f, PCT_RGB), "wt011.bmp")    # unit glyph A (degC slot)
+    save(glyph_tile("%", HERO_PW, HERO_H, HERO_Y, pct_f, PCT_RGB), "wt012.bmp")    # unit glyph B (degF slot)
 
     clock_f = F(F_BOLD, 42)
     for n in range(10):
         save(glyph_tile(str(n), CLOCK_DW, CLOCK_H, CLOCK_Y, clock_f, CLOCK_RGB), f"ta{n:03d}.bmp")
 
-    dn_f = F(F_BOLD, 20)
-    for n in range(10):
-        save(glyph_tile(str(n), DN_W, DATE_H, DATE_Y, dn_f, DATE_RGB), f"dn{n:03d}.bmp")
-
-    mo_f = F(F_COND, 19)
-    months = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"]
-    for i, m in enumerate(months):
-        save(glyph_tile(m, MO_W, DATE_H, DATE_Y, mo_f, DATE_RGB), f"mo{i:03d}.bmp")
-
-    wd_f = F(F_COND, 19)
-    days = ["SUN","MON","TUE","WED","THU","FRI","SAT"]
-    for i, w in enumerate(days):
-        save(glyph_tile(w, WD_W, DATE_H, DATE_Y, wd_f, DATE_RGB), f"wd{i:03d}.bmp")
+    if INCLUDE_RATE:
+        rate_f = F(F_BOLD, 32)
+        for n in range(10):
+            save(glyph_tile(str(n), RATE_DW, RATE_H, RATE_Y, rate_f, RATE_RGB), f"rg{n:03d}.bmp")
 
 # ---- watchface.txt -------------------------------------------------------
 def write_watchface_txt():
-    # blob index layout
-    lines = []
-    lines.append("fileType       C")
-    lines.append("fileID         0x81")
-    lines.append("dataCount      9")
-    lines.append("blobCount      83")
-    lines.append("faceNumber     60001")
-    lines.append("")
-    lines.append("#              TYPE  INDEX      X    Y    W    H    FILENAME")
-    lines.append(f"faceData       0x01    000      0    0  240  280    background000.bmp   # BACKGROUND")
-    lines.append(f"faceData       0xD8    001    120   {HERO_Y}   {HERO_DW}   {HERO_H}    wt000.bmp           # SoC%% hero (WEATHER_TEMP_CA)")
-    lines.append(f"faceData       0x40    014    {CLOCK_X[0]:>3}  {CLOCK_Y}   {CLOCK_DW}   {CLOCK_H}    ta000.bmp           # TIME_H1")
-    lines.append(f"faceData       0x41    024    {CLOCK_X[1]:>3}  {CLOCK_Y}   {CLOCK_DW}   {CLOCK_H}    ta000.bmp           # TIME_H2")
-    lines.append(f"faceData       0x43    034    {CLOCK_X[2]:>3}  {CLOCK_Y}   {CLOCK_DW}   {CLOCK_H}    ta000.bmp           # TIME_M1")
-    lines.append(f"faceData       0x44    044    {CLOCK_X[3]:>3}  {CLOCK_Y}   {CLOCK_DW}   {CLOCK_H}    ta000.bmp           # TIME_M2")
-    lines.append(f"faceData       0x30    054    105   {DATE_Y}   {DN_W}   {DATE_H}    dn000.bmp           # DAY_NUM")
-    lines.append(f"faceData       0x10    064    143   {DATE_Y}   {MO_W}   {DATE_H}    mo000.bmp           # MONTH_NAME")
-    lines.append(f"faceData       0x60    076     57   {DATE_Y}   {WD_W}   {DATE_H}    wd000.bmp           # DAY_NAME")
-    lines.append("")
-    lines.append("# Compress every blob. dawft's C initializer only sets blob 0, so all others")
-    lines.append("# default to NONE unless we ask. Our glyph tiles are an x-invariant gradient")
-    lines.append("# with a solid-colour glyph -> long per-row runs -> RLE_LINE shrinks them hugely.")
-    lines.append("#             INDEX  CTYPE")
-    for i in range(83):
+    n_blobs = 64 if INCLUDE_RATE else 54
+    n_data = 7 if INCLUDE_RATE else 6
+    lines = [
+        "fileType       C",
+        "fileID         0x81",
+        f"dataCount      {n_data}",
+        f"blobCount      {n_blobs}",
+        "faceNumber     60001",
+        "",
+        "#              TYPE  INDEX      X    Y    W    H    FILENAME",
+        "faceData       0x01    000      0    0  240  280    background000.bmp   # BACKGROUND",
+        f"faceData       0xD8    001    120   {HERO_Y}   {HERO_DW}   {HERO_H}    wt000.bmp           # SoC%% hero (WEATHER_TEMP_CA)",
+        f"faceData       0x40    014    {CLOCK_X[0]:>3}  {CLOCK_Y}   {CLOCK_DW}   {CLOCK_H}    ta000.bmp           # TIME_H1",
+        f"faceData       0x41    024    {CLOCK_X[1]:>3}  {CLOCK_Y}   {CLOCK_DW}   {CLOCK_H}    ta000.bmp           # TIME_H2",
+        f"faceData       0x43    034    {CLOCK_X[2]:>3}  {CLOCK_Y}   {CLOCK_DW}   {CLOCK_H}    ta000.bmp           # TIME_M1",
+        f"faceData       0x44    044    {CLOCK_X[3]:>3}  {CLOCK_Y}   {CLOCK_DW}   {CLOCK_H}    ta000.bmp           # TIME_M2",
+    ]
+    if INCLUDE_RATE:
+        lines.append(f"faceData       0x76    054    {RATE_X:>3}  {RATE_Y}   {RATE_DW}   {RATE_H}    rg000.bmp           # RATE cents (STEPS_GOAL)")
+    lines += [
+        "",
+        "# Compress every blob (dawft's C initializer only marks blob 0; the rest default to NONE).",
+        "#             INDEX  CTYPE",
+    ]
+    for i in range(n_blobs):
         lines.append(f"blobCompression {i:03d}  TRY_RLE")
     lines.append("")
     with open(os.path.join(OUT, "watchface.txt"), "w") as f:
@@ -220,31 +225,22 @@ def write_watchface_txt():
 # ---- design preview (independent of dawft) -------------------------------
 def make_preview(bg):
     im = bg.copy()
-    def paste_word(word, cx, y0, box_h, font, color, box_w=None):
-        # centre a word around cx at rows y0..y0+box_h using bg-matched tile
-        if box_w is None:
-            tmp = ImageDraw.Draw(Image.new("RGB", (10, 10)))
-            bf = ImageFont.truetype(font.path, font.size)
-            bb = tmp.textbbox((0, 0), word, font=bf)
-            box_w = bb[2] - bb[0] + 8
-        t = glyph_tile(word, box_w, box_h, y0, font, color)
-        im.paste(t, (int(cx - box_w / 2), y0))
     # hero "78%" centred on x=120
-    dig = F(F_BOLD, 72); pf = F(F_BOLD, 58)
+    dig, pf = F(F_BOLD, 78), F(F_BOLD, 62)
     parts = [("7", HERO_DW, dig, HERO_RGB), ("8", HERO_DW, dig, HERO_RGB), ("%", HERO_PW, pf, PCT_RGB)]
     total = sum(p[1] for p in parts) + 2 * (len(parts) - 1)
     x = int(120 - total / 2)
     for txt, bw, fnt, col in parts:
         im.paste(glyph_tile(txt, bw, HERO_H, HERO_Y, fnt, col), (x, HERO_Y)); x += bw + 2
-    # clock 14:32 at fixed slots
+    # clock 18:46 at fixed slots
     cf = F(F_BOLD, 42)
-    for txt, cx in zip(["1", "4", "3", "2"], CLOCK_X):
+    for txt, cx in zip(["1", "8", "4", "6"], CLOCK_X):
         im.paste(glyph_tile(txt, CLOCK_DW, CLOCK_H, CLOCK_Y, cf, CLOCK_RGB), (cx, CLOCK_Y))
-    # date WED 16 JUL
-    im.paste(glyph_tile("WED", WD_W, DATE_H, DATE_Y, F(F_COND, 19), DATE_RGB), (57, DATE_Y))
-    im.paste(glyph_tile("1", DN_W, DATE_H, DATE_Y, F(F_BOLD, 20), DATE_RGB), (105, DATE_Y))
-    im.paste(glyph_tile("6", DN_W, DATE_H, DATE_Y, F(F_BOLD, 20), DATE_RGB), (105 + DN_W + 2, DATE_Y))
-    im.paste(glyph_tile("JUL", MO_W, DATE_H, DATE_Y, F(F_COND, 19), DATE_RGB), (143, DATE_Y))
+    # rate "54" (current summer peak ¢/kWh) left-aligned at RATE_X
+    if INCLUDE_RATE:
+        rf = F(F_BOLD, 32)
+        for k, txt in enumerate(["5", "4"]):
+            im.paste(glyph_tile(txt, RATE_DW, RATE_H, RATE_Y, rf, RATE_RGB), (RATE_X + k * (RATE_DW + 2), RATE_Y))
     im.resize((W * 3, H * 3), Image.NEAREST).save(os.path.join(HERE, "preview.png"))
 
 if __name__ == "__main__":

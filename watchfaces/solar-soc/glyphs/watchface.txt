@@ -1,23 +1,18 @@
 fileType       C
 fileID         0x81
-dataCount      9
-blobCount      83
+dataCount      6
+blobCount      54
 faceNumber     60001
 
 #              TYPE  INDEX      X    Y    W    H    FILENAME
 faceData       0x01    000      0    0  240  280    background000.bmp   # BACKGROUND
-faceData       0xD8    001    120   54   46   80    wt000.bmp           # SoC%% hero (WEATHER_TEMP_CA)
-faceData       0x40    014     52  190   28   46    ta000.bmp           # TIME_H1
-faceData       0x41    024     82  190   28   46    ta000.bmp           # TIME_H2
-faceData       0x43    034    128  190   28   46    ta000.bmp           # TIME_M1
-faceData       0x44    044    158  190   28   46    ta000.bmp           # TIME_M2
-faceData       0x30    054    105   24   13   22    dn000.bmp           # DAY_NUM
-faceData       0x10    064    143   24   40   22    mo000.bmp           # MONTH_NAME
-faceData       0x60    076     57   24   42   22    wd000.bmp           # DAY_NAME
+faceData       0xD8    001    120   68   50   88    wt000.bmp           # SoC%% hero (WEATHER_TEMP_CA)
+faceData       0x40    014     52  196   28   46    ta000.bmp           # TIME_H1
+faceData       0x41    024     82  196   28   46    ta000.bmp           # TIME_H2
+faceData       0x43    034    128  196   28   46    ta000.bmp           # TIME_M1
+faceData       0x44    044    158  196   28   46    ta000.bmp           # TIME_M2
 
-# Compress every blob. dawft's C initializer only sets blob 0, so all others
-# default to NONE unless we ask. Our glyph tiles are an x-invariant gradient
-# with a solid-colour glyph -> long per-row runs -> RLE_LINE shrinks them hugely.
+# Compress every blob (dawft's C initializer only marks blob 0; the rest default to NONE).
 #             INDEX  CTYPE
 blobCompression 000  TRY_RLE
 blobCompression 001  TRY_RLE
@@ -73,33 +68,4 @@ blobCompression 050  TRY_RLE
 blobCompression 051  TRY_RLE
 blobCompression 052  TRY_RLE
 blobCompression 053  TRY_RLE
-blobCompression 054  TRY_RLE
-blobCompression 055  TRY_RLE
-blobCompression 056  TRY_RLE
-blobCompression 057  TRY_RLE
-blobCompression 058  TRY_RLE
-blobCompression 059  TRY_RLE
-blobCompression 060  TRY_RLE
-blobCompression 061  TRY_RLE
-blobCompression 062  TRY_RLE
-blobCompression 063  TRY_RLE
-blobCompression 064  TRY_RLE
-blobCompression 065  TRY_RLE
-blobCompression 066  TRY_RLE
-blobCompression 067  TRY_RLE
-blobCompression 068  TRY_RLE
-blobCompression 069  TRY_RLE
-blobCompression 070  TRY_RLE
-blobCompression 071  TRY_RLE
-blobCompression 072  TRY_RLE
-blobCompression 073  TRY_RLE
-blobCompression 074  TRY_RLE
-blobCompression 075  TRY_RLE
-blobCompression 076  TRY_RLE
-blobCompression 077  TRY_RLE
-blobCompression 078  TRY_RLE
-blobCompression 079  TRY_RLE
-blobCompression 080  TRY_RLE
-blobCompression 081  TRY_RLE
-blobCompression 082  TRY_RLE
 
