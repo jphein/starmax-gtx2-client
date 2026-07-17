@@ -56,9 +56,14 @@ class MoyoungConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Pick from MoYoung watches the Bluetooth stack has already seen."""
+        """Pick a discovered MoYoung watch, or enter its address manually.
+
+        Manual entry matters because a watch reached only through an ESPHome proxy may be
+        connectable while its forwarded advertisement carries no service UUIDs — so the
+        ``feea`` discovery match can miss it even though HA can connect to it by address.
+        """
         if user_input is not None:
-            address = user_input[CONF_ADDRESS]
+            address = user_input[CONF_ADDRESS].strip().upper()
             await self.async_set_unique_id(address, raise_on_progress=False)
             self._abort_if_unique_id_configured()
             info = self._discovered.get(address)
@@ -73,15 +78,16 @@ class MoyoungConfigFlow(ConfigFlow, domain=DOMAIN):
                 continue
             self._discovered[info.address] = info
 
-        if not self._discovered:
-            return self.async_abort(reason="no_devices_found")
+        if self._discovered:
+            address_selector: Any = vol.In(
+                {addr: f"{info.name or DEFAULT_NAME} ({addr})"
+                 for addr, info in self._discovered.items()}
+            )
+        else:
+            # Nothing matched the feea filter — let the user type the MAC directly.
+            address_selector = str
 
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema({
-                vol.Required(CONF_ADDRESS): vol.In(
-                    {addr: f"{info.name or DEFAULT_NAME} ({addr})"
-                     for addr, info in self._discovered.items()}
-                )
-            }),
+            data_schema=vol.Schema({vol.Required(CONF_ADDRESS): address_selector}),
         )
