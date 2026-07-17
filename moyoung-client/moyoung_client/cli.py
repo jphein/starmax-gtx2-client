@@ -444,16 +444,57 @@ async def cmd_shutdown(args) -> int:
     return await _run_on_watch(args, go)
 
 
-async def cmd_dfu(args) -> int:
+def _brick_refuse() -> int:
+    print("Refusing: firmware/DFU operation with BRICK RISK.\n"
+          "Re-run with --i-understand-brick-risk only if you have a recovery path.",
+          file=sys.stderr)
+    return 2
+
+
+async def cmd_enable_dfu(args) -> int:
     if not args.i_understand_brick_risk:
-        print("Refusing: CMD_HS_DFU is a firmware-flash trigger with BRICK RISK.\n"
-              "Re-run with --i-understand-brick-risk only if you have a recovery path.",
-              file=sys.stderr)
-        return 2
+        return _brick_refuse()
     async def go(w):
-        await w.trigger_dfu(i_understand_brick_risk=True, enable=not args.query)
-        print("Sent DFU trigger.")
+        await w.enable_dfu(i_understand_brick_risk=True)
+        print("Sent enable-DFU ({1}). The watch should enter its OTA bootloader.")
         return 0
+    return await _run_on_watch(args, go)
+
+
+async def cmd_query_dfu_address(args) -> int:
+    if not args.i_understand_brick_risk:
+        return _brick_refuse()
+    async def go(w):
+        res = await w.query_dfu_address(i_understand_brick_risk=True)
+        if res is None:
+            print("No DFU-address reply (watch may not answer this opcode).", file=sys.stderr)
+            return 2
+        return _emit(res)
+    return await _run_on_watch(args, go)
+
+
+async def cmd_dfu_status(args) -> int:
+    async def go(w):
+        return _emit(await w.dfu_status())
+    return await _run_on_watch(args, go)
+
+
+async def cmd_ota_flash(args) -> int:
+    if not args.i_understand_brick_risk:
+        return _brick_refuse()
+    data = open(args.file, "rb").read()
+    print(f"{args.file}: {len(data)} bytes", file=sys.stderr)
+    async def go(w):
+        try:
+            acked = await w.ota_flash(data, i_understand_brick_risk=True,
+                                      expected_md5=args.md5, on_progress=_print_progress)
+            print("OTA flash complete." if acked else "OTA finished without an ack.")
+            return 0 if acked else 2
+        except NotImplementedError as e:
+            print("\nOTA image-upload transport is NOT reverse-engineered yet — this is the "
+                  "honest gap.\nThe enable-DFU + query-DFU-address handshake above DID run "
+                  "(useful for an RE capture).\n" + str(e), file=sys.stderr)
+            return 3
     return await _run_on_watch(args, go)
 
 
@@ -744,11 +785,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--timeout", type=float, default=None, help="stop after N seconds")
     sp.set_defaults(func=cmd_listen, is_async=True)
 
-    # -- gated firmware trigger (BRICK RISK) --
-    sp = sub.add_parser("dfu", help="vendor OTA trigger — BRICK RISK, gated")
+    # -- firmware / DFU / OTA (BRICK RISK — gated) --
+    sp = sub.add_parser("dfu-status", help="report DFU capability (model-number-string heuristic)")
+    sp.set_defaults(func=cmd_dfu_status, is_async=True)
+    sp = sub.add_parser("enable-dfu", help="enter the OTA/DFU bootloader — BRICK RISK")
     sp.add_argument("--i-understand-brick-risk", action="store_true")
-    sp.add_argument("--query", action="store_true", help="query DFU address instead of enabling")
-    sp.set_defaults(func=cmd_dfu, is_async=True)
+    sp.set_defaults(func=cmd_enable_dfu, is_async=True)
+    sp = sub.add_parser("query-dfu-address", help="ask the watch for its DFU address — BRICK RISK")
+    sp.add_argument("--i-understand-brick-risk", action="store_true")
+    sp.set_defaults(func=cmd_query_dfu_address, is_async=True)
+    sp = sub.add_parser("ota-flash",
+                        help="flash a firmware image — BRICK RISK; upload transport not yet RE'd")
+    sp.add_argument("file", help="path to a firmware .bin")
+    sp.add_argument("--md5", help="expected md5 of the image (verified before flashing)")
+    sp.add_argument("--i-understand-brick-risk", action="store_true")
+    sp.set_defaults(func=cmd_ota_flash, is_async=True)
 
     return p
 
