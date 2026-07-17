@@ -143,9 +143,10 @@
       <h1>Face Builder &amp; Field Reference</h1>
       <p>Every live field the MoYoung / Da Fit face format can paint into a custom watch face — mapped from the format tooling and flashed over Bluetooth onto a real MOY-ERJ3 with our own CLI.</p>
       <div class="badges">
-        <span class="badge"><b>67</b> field types</span>
-        <span class="badge">rectangular <b>240&times;280</b></span>
-        <span class="badge">push via <b>0xFEEA</b></span>
+        <span class="badge"><b>67</b> face fields</span>
+        <span class="badge"><b>2</b> inject slots</span>
+        <span class="badge">full <b>CLI</b> + <b>HA</b></span>
+        <span class="badge">BLE-proxy <b>room tracking</b></span>
         <span class="badge">verified <b>on-glass</b></span>
       </div>
     </div>
@@ -312,22 +313,82 @@ moyoung --address D8:69:.. upload-face face.bin   <span class="c"># flash it</sp
 
   <section>
     <div class="wrap">
+      <div class="eyebrow">Beyond faces</div>
+      <h2>Control &amp; inject</h2>
+      <p class="lead">The same <code>0xFEEA</code> envelope carries a full command set, reverse-engineered clean-room from Gadgetbridge's MoYoung coordinator. Every command is <code>FE&nbsp;EA · len · cmdID · payload</code> — face upload is just command <code>0x74</code>. All available from the standalone <code>moyoung</code> CLI and, once configured, as Home Assistant services.</p>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Command</th><th>What it does</th><th>Cmd</th></tr></thead>
+          <tbody>
+            <tr class="grouprow"><td colspan="3"><span class="sw" style="background:var(--green)"></span>Inject / control (write)</td></tr>
+            <tr><td>weather --temp N</td><td>push weather — <b>temp → any WEATHER_TEMP field</b> (arbitrary signed int)</td><td>0x43</td></tr>
+            <tr><td>set-goal N</td><td>set step goal — <b>→ STEPS_GOAL field</b> (arbitrary int)</td><td>0x16</td></tr>
+            <tr><td>set-time</td><td>set the clock to now (GMT+8-corrected)</td><td>0x31</td></tr>
+            <tr><td>notify "Title" --body …</td><td>notification popup — arbitrary text</td><td>0x41</td></tr>
+            <tr><td>music --track/--artist</td><td>now-playing artist/track text</td><td>0x44</td></tr>
+            <tr><td>find</td><td>buzz / ring the watch</td><td>0x61</td></tr>
+            <tr><td>upload-face / upload-bg</td><td>flash a face / background image</td><td>0x74 / 0x6e</td></tr>
+            <tr class="grouprow"><td colspan="3"><span class="sw" style="background:var(--cyan)"></span>Sync (read)</td></tr>
+            <tr><td>battery</td><td>charge %</td><td>0x2A19</td></tr>
+            <tr><td>steps</td><td>live pedometer (distance / steps / calories)</td><td>0xFEE1</td></tr>
+            <tr><td>measure-hr</td><td>trigger a live heart-rate reading</td><td>0x6D</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 style="margin-top:32px">What you can inject onto a face</h2>
+      <p class="lead">Most face fields show the watch's <em>own</em> state (steps, HR, calories, battery) and can't be faked. Exactly these carry an arbitrary external value pushed over Bluetooth:</p>
+      <div class="cards">
+        <div class="card"><h3><span class="sw" style="background:var(--amber)"></span>WEATHER_TEMP</h3><p>A signed number (−128…127) via <code>weather --temp</code>. The cleanest slot — big and purpose-built. Drives any <code>WEATHER_TEMP</code> field.</p><span class="tag">slot 1 · clean</span></div>
+        <div class="card"><h3><span class="sw" style="background:var(--green)"></span>STEPS_GOAL</h3><p>An integer (0…100k) via <code>set-goal</code>. A genuine second slot — drives the <code>STEPS_GOAL</code> field. (Overwrites the real step goal.)</p><span class="tag">slot 2 · clean</span></div>
+        <div class="card"><h3><span class="sw" style="background:var(--muted)"></span>clock / date</h3><p>Via <code>set-time</code> — hijackable like the GTX2 day-field trick, but it ticks and reformats, so it's messy. A last resort.</p><span class="tag">time-natured</span></div>
+        <div class="card"><h3><span class="sw" style="background:var(--red)"></span>not injectable</h3><p>Steps, heart rate, calories, distance and watch battery are <b>sensors the watch measures</b>. Music/notification text has <b>no face field</b>.</p><span class="tag">sensor · text</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="eyebrow">Home Assistant</div>
+      <h2>Driven from HA, over a BLE proxy</h2>
+      <p class="lead">A HAOS custom integration (<code>moyoung</code>) runs the protocol inside Home Assistant via <code>bleak</code>, routed through an ESPHome <b>Bluetooth proxy</b> with active connections — so the HA server needs no local adapter, and any room with a proxy can reach the watch.</p>
+      <div class="cards">
+        <div class="card"><h3><span class="sw" style="background:var(--blue)"></span>Entities</h3><p>Battery %, steps, <b>Location</b> (nearest-proxy room) and Signal (RSSI) — with per-proxy RSSI as attributes.</p><span class="tag">sensors</span></div>
+        <div class="card"><h3><span class="sw" style="background:var(--green)"></span>Services</h3><p><code>moyoung.set_time · weather · notify · music · find · set_goal · upload_face</code> — the CLI surfaced as HA actions for automations.</p><span class="tag">actions</span></div>
+        <div class="card"><h3><span class="sw" style="background:var(--pink)"></span>Room tracking</h3><p>Location follows whichever proxy hears the watch strongest, updating as it roams. A dashboard adds a room-over-time graph + a live per-proxy RSSI breakdown.</p><span class="tag">nearest-proxy</span></div>
+        <div class="card"><h3><span class="sw" style="background:var(--amber)"></span>Add-by-MAC gotcha</h3><p>A proxy-forwarded advert drops its service UUIDs, so <code>0xFEEA</code> auto-discovery misses the watch even though HA can connect. The config flow falls back to manual MAC entry.</p><span class="tag">proxy quirk</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="eyebrow">Worked example</div>
+      <h2>A solar dashboard face</h2>
+      <p class="lead">Both injection slots plus the clock turn the watch into a glanceable energy readout — the MoYoung analog of the GTX2 live grid-kW driver. HA keeps the two numbers live; the face ships once, no re-flash.</p>
+      <div class="cards">
+        <div class="card"><h3><span class="sw" style="background:var(--amber)"></span>Big SoC %</h3><p>Hero number = <code>WEATHER_TEMP</code>, injected from the 48V solar pack (<code>sensor.epever_battery_soc</code>) via <code>moyoung.weather</code>.</p><span class="tag">slot 1</span></div>
+        <div class="card"><h3><span class="sw" style="background:var(--blue)"></span>Clock</h3><p>The watch's own HH:MM, kept synced via <code>moyoung.set_time</code>.</p><span class="tag">native</span></div>
+        <div class="card"><h3><span class="sw" style="background:var(--green)"></span>Rate ¢/kWh</h3><p><code>STEPS_GOAL</code>, injected from a PG&E time-of-use template — <b>peak 40 · partial 33 · off-peak 20</b> — via <code>moyoung.set_goal</code>. Shows the price, implies the period.</p><span class="tag">slot 2</span></div>
+      </div>
+      <div class="callout"><h3>Live, no re-flash</h3><p>The face installs once; HA pushes the two values whenever they change — SoC follows the battery, the rate follows the time-of-use schedule. It's the pattern the GTX2 uses for grid kW, here with two independent channels instead of one.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
       <div class="eyebrow">Context</div>
       <h2>How this differs from the GTX2</h2>
       <div class="callout diff">
-        <h3>Different chip, different face format — but injection still works</h3>
-        <p>The GTX2 is an Actions ATS3085 running Zephyr; we drive its protobuf protocol and push live external values (grid kW) by smuggling them into clock fields. This watch is a <b>Realtek RTL8762-class MoYoung-v2</b> device (Da Fit app). Most face fields render the watch's <b>own</b> state — time, its sensors — so a custom face is largely a <em>design</em> exercise. But two fields <b>are</b> injectable from the CLI, giving the same trick: <code>weather --temp N</code> drives any <code>WEATHER_TEMP</code> field with an arbitrary signed number, and <code>notify</code> / <code>music</code> inject arbitrary text. Design a face with a <code>WEATHER_TEMP</code> field and it becomes a generic numeric readout you drive over Bluetooth. Unlike the GTX2, though, <b>custom firmware isn't reachable</b> — the MoYoung OTA path is Realtek's closed, signed channel.</p>
-      </div>
-      <div class="callout kw" style="border-left-color:var(--amber)">
-        <h3>Inject a value onto the face (verified on-glass)</h3>
-        <p>The control commands are ported from Gadgetbridge's MoYoung coordinator: <code>set-time</code>, <code>weather</code>, <code>notify</code>, <code>music</code>, <code>find</code>, <code>set-goal</code>, plus reads (<code>battery</code>, <code>steps</code>, <code>measure-hr</code>). All ride the same <code>0xFEEA</code> envelope as face upload (a command is <code>FE EA · len · cmdID · payload</code>). Proven live: buzz, notification, weather-temp injection, battery read.</p>
+        <h3>Different chip, different reach</h3>
+        <p>The GTX2 is an Actions ATS3085 running Zephyr; this watch is a <b>Realtek RTL8762-class MoYoung-v2</b> device (Da Fit app). Both let you smuggle live external values onto a custom face (see <em>Control &amp; inject</em> above) — the GTX2 via clock fields, MoYoung via <code>WEATHER_TEMP</code> + <code>STEPS_GOAL</code>. The big difference: unlike the GTX2, <b>custom firmware isn't reachable</b> on MoYoung — its OTA path is Realtek's closed, signed channel. Custom <em>faces</em> and live injection, though, work great — all verified on-glass.</p>
       </div>
       <p class="muted" style="font-size:13px">Watch-face upload protocol from <a href="https://github.com/VicGuy/DaFup">VicGuy/DaFup</a>; face binary format from <a href="https://github.com/david47k/dawft">david47k/dawft</a>; control/sync protocol from <a href="https://gadgetbridge.org/gadgets/wearables/moyoung/">Gadgetbridge</a>'s MoYoung coordinator.</p>
     </div>
   </section>
 </main>
 
-<footer>MoYoung-v2 · MOY-ERJ3 · face capability reference · flashed &amp; verified on hardware 2026-07-16</footer>
+<footer>MoYoung-v2 · MOY-ERJ3 · faces · control · injection · Home Assistant · room tracking · verified on hardware 2026-07-16</footer>
 
 <script>
 // ---- rectangular watch-face preview (240x280, drawn at 2x) ----

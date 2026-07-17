@@ -1,10 +1,11 @@
 # MoYoung Watch dashboard — reference copy of the storage-mode Lovelace dashboard at
-# url_path "moyoung-watch" (created via the Lovelace WS API; see scratch ws_dash.py).
-# Shows live status + room tracking by nearest BLE proxy (sensor.moyoung_watch_location).
+# url_path "moyoung-watch" (created/updated via the Lovelace WS API; see scratch ws_dash*.py).
+# View 1 "Status": live status + room tracking by nearest BLE proxy.
+# View 2 "Solar Faceplate": mirror of the custom solar face (SoC / clock / TOU rate) + operations.
 title: MoYoung Watch
 views:
-  - title: MoYoung Watch
-    path: watch
+  - title: Status
+    path: status
     icon: mdi:watch
     cards:
       - type: markdown
@@ -36,13 +37,11 @@ views:
       - type: history-graph
         title: Room over time (tracking)
         hours_to_show: 24
-        entities:
-          - entity: sensor.moyoung_watch_location
+        entities: [{ entity: sensor.moyoung_watch_location }]
       - type: history-graph
         title: Signal strength
         hours_to_show: 12
-        entities:
-          - entity: sensor.moyoung_watch_rssi
+        entities: [{ entity: sensor.moyoung_watch_rssi }]
       - type: markdown
         title: Proxies hearing the watch
         content: >
@@ -51,6 +50,53 @@ views:
           name.split(' (')[0] }}**: {{ rssi }} dBm
 
           {% endfor %}{% else %}_No proxy currently hears the watch._{% endif %}
+
+  - title: Solar Faceplate
+    path: solar
+    icon: mdi:solar-power-variant
+    cards:
+      - type: markdown
+        content: >
+          ## ☀️ Solar Faceplate
+
+          What the custom watch face shows — **big solar SoC%**, a **clock**, and the **live
+          electricity rate**. HA keeps the two numbers live on the watch (SoC → `WEATHER_TEMP`,
+          rate → `STEPS_GOAL`); no re-flash.
+      - type: grid
+        columns: 2
+        square: false
+        cards:
+          - type: gauge
+            entity: sensor.epever_battery_soc
+            name: Solar SoC
+            min: 0
+            max: 100
+            needle: true
+            severity: { red: 0, yellow: 30, green: 60 }
+          - type: markdown
+            content: >
+              <h1 style='font-size:2.6em;text-align:center;margin:.2em 0'>{{
+              now().strftime('%H:%M') }}</h1>
+              <div style='text-align:center'>clock</div>
+      - type: markdown
+        title: Electricity rate (drives STEPS_GOAL)
+        content: >
+          {% set h = now().hour %}{% if 16 <= h < 21 %}{% set c =
+          states('input_number.pge_peak_cost')|float(0) %}{% set lbl='PEAK' %}{% elif h == 15 or
+          h >= 21 %}{% set c = states('input_number.pge_partial_peak_cost')|float(0) %}{% set
+          lbl='PARTIAL-PEAK' %}{% else %}{% set c =
+          states('input_number.pge_off_peak_cost')|float(0) %}{% set lbl='OFF-PEAK' %}{% endif %}
+          <h1 style='font-size:2.4em;margin:.1em 0'>{{ (c*100)|round|int }} <span
+          style='font-size:.5em'>¢/kWh</span></h1>
+
+          **{{ lbl }}**
+      - type: markdown
+        content: >
+          **On-glass mapping** — solar SoC → the hero `WEATHER_TEMP` number · rate ¢/kWh → the
+          `STEPS_GOAL` number · time → the watch clock. Both numbers are injected live from HA
+          (`moyoung.weather` and `moyoung.set_goal`).
+      - type: markdown
+        content: "### Operations"
       - type: horizontal-stack
         cards:
           - type: button
@@ -58,6 +104,18 @@ views:
             icon: mdi:bell-ring
             tap_action: { action: perform-action, perform_action: moyoung.find, data: {} }
           - type: button
-            name: Sync time
+            name: Sync clock
             icon: mdi:clock-check
             tap_action: { action: perform-action, perform_action: moyoung.set_time, data: {} }
+          - type: button
+            name: Flash solar face
+            icon: mdi:cellphone-arrow-down
+            tap_action:
+              action: perform-action
+              perform_action: moyoung.upload_face
+              data: { path: /config/moyoung/solar-soc.bin }
+      - type: markdown
+        content: >
+          _SoC% and the rate push automatically on change. Parameterised ops (`weather`,
+          `notify`, `music`, `set_goal`) are in **Developer Tools → Actions**. Flash-solar-face
+          needs the built `.bin` at `/config/moyoung/solar-soc.bin`._
