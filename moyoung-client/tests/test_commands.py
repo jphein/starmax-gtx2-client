@@ -107,3 +107,53 @@ def test_goal_steps_big_endian():
 def test_hr_trigger_payload():
     assert c.hr_trigger_payload(True) == b"\x00"
     assert c.hr_trigger_payload(False) == b"\xff"
+
+
+# ------------------------------------------------------------------ new shared builders
+def test_shutdown_and_call_off_hook():
+    assert c.shutdown_payload() == b"\xff"
+    assert c.call_off_hook_payload() == bytes([c.NOTIFY_CALL_OFF_HOOK]) == b"\xff"
+
+
+def test_music_state_payload():
+    assert c.music_state_payload(True) == b"\x01"
+    assert c.music_state_payload(False) == b"\x00"
+
+
+def test_weather_location_payload():
+    assert c.weather_location_payload("Paris") == b"Paris"
+
+
+def test_weather_forecast_layout_and_padding():
+    p = c.weather_forecast_payload(5, 20, [(3, 25, 15)])
+    # today = [cond, temp, temp] then 7 (cond, max, min) triples => 3 + 21 = 24 bytes
+    assert len(p) == 24
+    assert p[:6] == bytes([5, 20, 20, 3, 25, 15])
+    # remaining 6 days padded with (haze=7, -100, -100)
+    assert p[6:9] == bytes([c.WEATHER_CONDITIONS["haze"], (-100) & 0xFF, (-100) & 0xFF])
+
+
+def test_weather_forecast_truncates_to_seven():
+    days = [(0, i, i) for i in range(10)]
+    assert len(c.weather_forecast_payload(5, 10, days)) == 24
+
+
+def test_weather_forecast_rejects_bad_temp():
+    with pytest.raises(ValueError):
+        c.weather_forecast_payload(5, 200)
+
+
+def test_sunrise_sunset_payload():
+    p = c.sunrise_sunset_payload(6, 30, 20, 15, condition=5, temp=18, location="NYC")
+    assert p == bytes([0x00, 5, 18, 0x00, 0x00, 6, 30, 20, 15]) + b"NYC"
+
+
+def test_dfu_payload_values():
+    assert c.dfu_payload(True) == b"\x01"
+    assert c.dfu_payload(False) == b"\x00"
+
+
+def test_new_builders_roundtrip_through_framing():
+    # a settings/health payload must survive the FE EA envelope + reassembly unchanged
+    pkt = c.build_packet(c.CMD_SET_WEATHER_FUTURE, c.weather_forecast_payload(5, 20))
+    assert c.parse_packet(pkt) == (c.CMD_SET_WEATHER_FUTURE, c.weather_forecast_payload(5, 20))
