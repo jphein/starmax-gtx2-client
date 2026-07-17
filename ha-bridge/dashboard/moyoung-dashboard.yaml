@@ -79,17 +79,14 @@ views:
               now().strftime('%H:%M') }}</h1>
               <div style='text-align:center'>clock</div>
       - type: markdown
-        title: Electricity rate (drives STEPS_GOAL)
+        title: Electricity rate (PG&E EV2-A, live)
         content: >
-          {% set h = now().hour %}{% if 16 <= h < 21 %}{% set c =
-          states('input_number.pge_peak_cost')|float(0) %}{% set lbl='PEAK' %}{% elif h == 15 or
-          h >= 21 %}{% set c = states('input_number.pge_partial_peak_cost')|float(0) %}{% set
-          lbl='PARTIAL-PEAK' %}{% else %}{% set c =
-          states('input_number.pge_off_peak_cost')|float(0) %}{% set lbl='OFF-PEAK' %}{% endif %}
+          {% set c = states('sensor.pge_current_price')|float(0) %}{% set lbl =
+          states('select.pge_eva2')|replace('_',' ')|title %}
           <h1 style='font-size:2.4em;margin:.1em 0'>{{ (c*100)|round|int }} <span
           style='font-size:.5em'>¢/kWh</span></h1>
 
-          **{{ lbl }}**
+          **{{ lbl }}** · PG&E EV2-A (authoritative)
       - type: markdown
         content: >
           **On-glass mapping** — solar SoC → the hero `WEATHER_TEMP` number · rate ¢/kWh → the
@@ -113,9 +110,9 @@ views:
             tap_action:
               action: perform-action
               perform_action: moyoung.upload_face
-              data: { path: /config/moyoung/solar-soc.bin }
+              data: { path: /media/moyoung/solar-soc.bin }
       - type: markdown
         content: >
           _SoC% and the rate push automatically on change. Parameterised ops (`weather`,
           `notify`, `music`, `set_goal`) are in **Developer Tools → Actions**. Flash-solar-face
-          needs the built `.bin` at `/config/moyoung/solar-soc.bin`._
+          needs the built `.bin` at `/media/moyoung/solar-soc.bin`._
