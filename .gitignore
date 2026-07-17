@@ -24,7 +24,9 @@ __pycache__/
 
 # Community RE tools (cloned) + downloaded watch-face samples (vendor binaries)
 /tools/
-/watchfaces/
+/watchfaces/*
+# ...except our own authored faces (original source + build recipe, not vendor samples)
+!/watchfaces/solar-soc/
 
 # Agent working files / reproducible decoders (outputs promoted to docs/)
 /scratch/
