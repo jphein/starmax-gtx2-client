@@ -11,7 +11,7 @@ import asyncio
 import logging
 from typing import Dict, List, Optional, Tuple
 
-from . import commands, events, faceupload, health, settings
+from . import commands, events, faceupload, firmware, health, settings
 
 log = logging.getLogger("moyoung_client.transport")
 
@@ -535,12 +535,58 @@ class MoyoungClient:
     async def shutdown(self) -> None:
         await self.send_command(commands.CMD_SHUTDOWN, commands.shutdown_payload())
 
-    async def trigger_dfu(self, *, i_understand_brick_risk: bool = False, enable: bool = True) -> None:
-        """Vendor OTA trigger — refuses to run without the explicit brick-risk acknowledgement."""
-        if not i_understand_brick_risk:
-            raise RuntimeError("CMD_HS_DFU is a firmware-flash trigger with brick risk; "
-                               "pass i_understand_brick_risk=True to proceed")
-        await self.send_command(commands.CMD_HS_DFU, commands.dfu_payload(enable))
+    # -- firmware / DFU / OTA (BRICK RISK — see moyoung_client.firmware) --
+    @staticmethod
+    def _require_brick_ack(ack: bool) -> None:
+        if not ack:
+            raise RuntimeError(
+                "This is a firmware/DFU operation with BRICK RISK; pass "
+                "i_understand_brick_risk=True to proceed (and have a recovery path).")
+
+    async def enable_dfu(self, *, i_understand_brick_risk: bool = False) -> None:
+        """CMD_HS_DFU {1} — put the watch into its OTA/DFU bootloader (RE'd from the vendor app)."""
+        self._require_brick_ack(i_understand_brick_risk)
+        await self.send_command(commands.CMD_HS_DFU, firmware.enable_dfu_payload())
+
+    async def query_dfu_address(self, *, i_understand_brick_risk: bool = False, timeout: float = 8.0):
+        """CMD_HS_DFU {0} — ask for the DFU address; returns a best-effort decode (or None).
+
+        Gadgetbridge never reads this reply, so the format is unknown — the decode is raw bytes
+        plus labelled guesses. Useful precisely for capturing what the watch actually returns.
+        """
+        self._require_brick_ack(i_understand_brick_risk)
+        resp = await self.command_with_response(commands.CMD_HS_DFU,
+                                                firmware.query_dfu_address_payload(), timeout)
+        return firmware.decode_dfu_address(resp) if resp is not None else None
+
+    async def dfu_status(self):
+        """Report DFU capability by inspecting the Model Number String (GB's "packet 19" heuristic)."""
+        model = None
+        try:
+            raw = await self._client.read_gatt_char("00002a24-0000-1000-8000-00805f9b34fb")
+            model = raw.decode("utf-8", "replace").strip("\x00").strip()
+        except Exception:  # noqa: BLE001 — characteristic may be absent
+            pass
+        return firmware.dfu_status_from_model(model)
+
+    async def ota_flash(self, data: bytes, *, i_understand_brick_risk: bool = False,
+                        expected_md5: Optional[str] = None, on_progress=None) -> bool:
+        """Scaffolded firmware flash: real enable/query-address handshake, then the RE gap.
+
+        Runs the honest, testable-on-hardware part (md5 hook + enable-dfu + query-dfu-address) and
+        then calls :func:`firmware.upload_firmware_image`, which raises NotImplementedError until
+        the Realtek OTA transport is reverse-engineered. Returns the upload ack once implemented.
+        """
+        self._require_brick_ack(i_understand_brick_risk)
+        computed = firmware.firmware_md5(data)
+        log.warning("OTA image md5=%s (%d bytes)", computed, len(data))
+        if expected_md5 and not firmware.verify_firmware_md5(data, expected_md5):
+            raise ValueError(f"firmware md5 mismatch: got {computed}, expected {expected_md5}")
+        await self.enable_dfu(i_understand_brick_risk=True)
+        addr = await self.query_dfu_address(i_understand_brick_risk=True)
+        log.warning("DFU address reply: %s", addr)
+        # >>> RE GAP: the image-upload transport is unknown — this raises NotImplementedError <<<
+        return await firmware.upload_firmware_image(self, data, on_progress=on_progress)
 
     # -- incoming events --
     async def listen_events(self, timeout: Optional[float] = None):

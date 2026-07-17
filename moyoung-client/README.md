@@ -86,8 +86,24 @@ moyoung --address <MAC> send-volume 12
 moyoung --address <MAC> listen
 ```
 
-The gated `dfu` subcommand (vendor OTA trigger, **brick risk**) refuses to run without
-`--i-understand-brick-risk` and is wired into no normal flow.
+### Firmware / DFU / OTA (BRICK RISK)
+
+We intend to flash firmware from the CLI too, but ported honestly — the DFU trigger/status are
+real; the image-upload transport is **not** reverse-engineered and is a clearly-marked stub.
+
+```
+moyoung --address <MAC> dfu-status                 # DFU-capable? (model-number-string heuristic)
+moyoung --address <MAC> enable-dfu --i-understand-brick-risk         # CMD_HS_DFU {1}
+moyoung --address <MAC> query-dfu-address --i-understand-brick-risk  # CMD_HS_DFU {0} + decode
+moyoung --address <MAC> ota-flash fw.bin --md5 <hex> --i-understand-brick-risk
+```
+
+`ota-flash` runs the real md5 hook + `enable-dfu` + `query-dfu-address` handshake, then hits a
+`NotImplementedError`: the MoYoung/Da Fit OTA upload transport (suspected Realtek RTL8762 OTA —
+custom service, MPPackTool header + banks + md5, two-bank, maybe AES/secure-boot) has not been
+publicly RE'd. The handshake still runs, which is useful for capturing a real DFU session. See
+`scratch/gb-port/coverage.md` → "Firmware OTA — RE status" for the capture/RE plan. All on-watch
+DFU operations are gated behind `--i-understand-brick-risk`.
 
 **Home Assistant candidates.** The incoming `listen` events (camera-shutter, find-phone,
 media keys) map cleanly to HA triggers; `set-watch-face` to an HA service; and the
