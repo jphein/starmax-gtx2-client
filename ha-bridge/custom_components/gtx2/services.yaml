@@ -266,3 +266,56 @@ media_prev:
 find_my_phone:
   name: Find my phone
   description: Ring the configured phone (notify) + speak a TTS prompt on the configured speaker.
+
+# --- [CFW] generic value slots (opcode 0xA2, starmax_client.slots) — SKELETON -------------------
+# ⚠️ CFW-ONLY: these route to a node `set_slots`/`set_text_slot` ESPHome action that exists only on
+# CFW firmware (design scratch/cfw-fw2/arbitrary-fields-design.md §4.3). On stock firmware they
+# no-op with a warning. Registered by slots_service.py (handler stub — wiring into __init__ left for
+# review). Numeric range/dec mirror slots.CFW_NUM_SLOTS(8) / DEC_MAX(3); text idx 0..1, <=19 ASCII.
+set_slot:
+  name: "[CFW] Set value slot (numeric)"
+  description: >-
+    Push a single numeric value slot to the watch's arbitrary-data store (0xA2). value is a signed
+    int32; decimals (0-3) places the point at render (value=124, decimals=1 -> "12.4"). CFW-only.
+  fields:
+    watch:
+      name: Watch
+      required: true
+      example: spare
+      selector: { select: { options: [daily, spare, watch3] } }
+    index:
+      name: Slot index
+      required: true
+      example: 0
+      selector: { number: { min: 0, max: 7, step: 1, mode: box } }
+    value:
+      name: Value (raw int32)
+      required: true
+      example: 124
+      selector: { number: { min: -2147483648, max: 2147483647, step: 1, mode: box } }
+    decimals:
+      name: Decimal places
+      required: false
+      example: 1
+      selector: { number: { min: 0, max: 3, step: 1, mode: box } }
+
+set_text_slot:
+  name: "[CFW] Set text slot"
+  description: >-
+    Push a short ASCII label to a text slot (0xA2 flag=1). Truncated to 19 bytes. CFW-only.
+  fields:
+    watch:
+      name: Watch
+      required: true
+      example: spare
+      selector: { select: { options: [daily, spare, watch3] } }
+    index:
+      name: Text slot index
+      required: true
+      example: 0
+      selector: { number: { min: 0, max: 1, step: 1, mode: box } }
+    text:
+      name: Text
+      required: true
+      example: "GRID OK"
+      selector: { text: }

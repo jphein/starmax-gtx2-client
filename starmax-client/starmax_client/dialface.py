@@ -55,6 +55,13 @@ DATA_BINDINGS = frozenset({
     "step", "steplist", "heart", "calorie", "distance", "battery", "sport",
     # structural / static
     "background", "other", "calling",
+    # [CFW Tier-2 ONLY] generic value slots — arbitrary-data channel (opcode 0xA2,
+    # starmax_client.slots). These render ONLY under a CFW dial renderer (cfw_dialrender.c,
+    # design §3/§4.1); a STOCK renderer never sees them and shows blanks. Keep them out of any
+    # stock-targeted builder. slotN = signed int32 (fixed-point via the pushed `dec`); textN = short
+    # ASCII string. Numbers/lengths mirror slots.CFW_NUM_SLOTS / CFW_TXT_SLOTS.
+    *(f"slot{i}" for i in range(8)),      # slot0..slot7  (numeric, fixed-point aware)
+    "text0", "text1",                      # short text labels
 })
 
 # When `widget` is omitted, a text-y binding renders as `text`; `background` as `icon`.
@@ -63,6 +70,9 @@ DATA_BINDINGS = frozenset({
 _TEXT_DEFAULT_BINDINGS = frozenset({
     "hour", "min", "second", "hourhi", "hourlo", "minhi", "minlo",
     "date", "day", "month", "step", "heart", "calorie", "distance", "battery", "updategao",
+    # [CFW Tier-2 ONLY] slots default to text widgets (auto 0-9 glyph font, min_numwidth, align) —
+    # exactly like a `day`/`month` text field. A pointer/arc bound to a slot must still be explicit.
+    *(f"slot{i}" for i in range(8)), "text0", "text1",
 })
 
 CANVAS = 466  # all sampled GTX2 dials are 466x466 (the AMOLED). [SCHEMA] doc §1.3

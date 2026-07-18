@@ -805,6 +805,70 @@ def build_grid_live_compact_blob(*, digit_h: int = 52, name: str = "GRIDKW",
     return _cap_blob_assets(blob, max_match)
 
 
+# --- CFW Tier-2 EXAMPLE: multi-metric face over generic value slots (NOT for stock) ---------------
+# ⚠️ [CFW Tier-2 ONLY] This face binds the arbitrary-data value slots (starmax_client.slots, opcode
+# 0xA2) and renders ONLY under a CFW dial renderer (cfw_dialrender.c — design §3/§4.2). Pushed to a
+# STOCK / allowlist watch the slot widgets show blanks, so this builder must NEVER go on the
+# stock-targeted path — it is a contract-first example of what slots unlock, not a shipping face.
+# What it proves: the RTC hijack is gone — real clock/calendar ride 0x02 while THREE live metrics +
+# a text label ride slots, none of which the 2-carrier day/month hijack could do.
+_GSL_CLK_Y, _GSL_DIGIT_H = 96, 84       # clock row
+_GSL_HERO_Y, _GSL_ROW_Y = 210, 300      # slot0 hero row / slot1+slot2 row
+_GSL_TXT_Y = 372                        # text0 label row
+
+
+def render_grid_slots() -> Image.Image:
+    """Background for the CFW multi-slot grid face (value-/time-independent, built once): "GRID"
+    header, clock colon, and the baked "W" / "kW" / "%" unit accents the live slot digits sit beside.
+    The digits themselves are live slot widgets drawn by the CFW renderer (see :func:`_grid_slots_widgets`)."""
+    img = Image.new("RGB", (W, H), _GRID_BG)
+    d = ImageDraw.Draw(img)
+    d.text((_G_CX, 60), "GRID", font=_load_font(24, bold=True), fill=_GKL_HDR, anchor="mm")
+    d.text((_G_CX, _GSL_CLK_Y + _GSL_DIGIT_H // 2 - 4), ":", font=_load_font(72, bold=True),
+           fill=_GRID_WHITE, anchor="mm")                                   # clock colon
+    d.text((_G_CX + 118, _GSL_HERO_Y + 20), "W", font=_load_font(30, bold=True),
+           fill=_GRID_LABEL, anchor="mm")                                   # slot0 unit
+    d.text((_G_CX - 70, _GSL_ROW_Y + 18), "kW", font=_load_font(24, bold=True),
+           fill=_GRID_LABEL, anchor="mm")                                   # slot1 unit
+    d.text((_G_CX + 96, _GSL_ROW_Y + 18), "%", font=_load_font(24, bold=True),
+           fill=_GRID_LABEL, anchor="mm")                                   # slot2 unit
+    return img
+
+
+def _grid_slots_widgets() -> List[dict]:
+    """Widgets for the CFW multi-slot face: real HH:MM clock (RTC via 0x02 — calendar intact) +
+    slot0 (total W, hero) + slot1 (kW, dec=1 pushed) + slot2 (battery SOC) + text0 (status label).
+
+    Slot ``type:`` strings match starmax_client.slots / dialface.DATA_BINDINGS; the CFW renderer
+    resolves ``slotN`` -> slots.num[N] (fixed-point via the pushed ``dec``) and ``text0`` -> slots.txt[0]."""
+    def _txt(binding, cx, y, w, h, *, font, color, nw=1):
+        return {"widget": "text", "type": binding, "x": cx - w // 2, "y": y, "w": w, "h": h,
+                "color": color, "align": "center", "min_numwidth": nw, "font": font}
+    white, red, dim = "#FFFFFF", "#FF3B30", "#7884A0"
+    return [
+        _txt("hour", _G_CX - 60, _GSL_CLK_Y, 96, _GSL_DIGIT_H, font="Clk", color=white, nw=2),
+        _txt("min", _G_CX + 60, _GSL_CLK_Y, 96, _GSL_DIGIT_H, font="Clk", color=white, nw=2),
+        _txt("slot0", _G_CX - 20, _GSL_HERO_Y, 200, 72, font="Big", color=red, nw=1),   # total W
+        _txt("slot1", _G_CX - 130, _GSL_ROW_Y, 96, 52, font="Kw", color=red, nw=1),     # kW (dec=1)
+        _txt("slot2", _G_CX + 40, _GSL_ROW_Y, 96, 52, font="Stat", color=white, nw=1),  # SOC %
+        # a pointer/arc widget can bind a slotN too (e.g. an SOC ring) — text shown here for clarity.
+        {"widget": "text", "type": "text0", "x": _G_CX - 150, "y": _GSL_TXT_Y, "w": 300, "h": 40,
+         "color": dim, "align": "center", "font": "Lbl"},                                # status label
+    ]
+
+
+def build_grid_slots_blob(*, name: str = "GRIDSLOT", preview_size: int = 48,
+                          max_match: int = GRID_STATIC_MAX_MATCH) -> bytes:
+    """[CFW Tier-2 ONLY — NOT for stock] Build the multi-metric slot face container: real clock +
+    slot0 (total W) + slot1 (kW dec=1) + slot2 (SOC) + text0 (label). Values are pushed live via
+    ``starmax_client.slots.build_set_slots`` / ``build_set_text_slot`` (opcode 0xA2) — this blob is
+    built ONCE and never re-pushed for a value change. Renders only under the CFW dial renderer."""
+    from starmax_client import dialface
+    blob = dialface.build_dial_face(render_grid_slots(), _grid_slots_widgets(),
+                                    name=_safe_name(name), dial_type=1, preview_size=preview_size)
+    return _cap_blob_assets(blob, max_match)
+
+
 # =============================================================================
 # DIAGNOSTIC binding-map face  (task #28 — map every display binding on HW)
 # =============================================================================
