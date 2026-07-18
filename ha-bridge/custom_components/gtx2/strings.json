@@ -23,17 +23,13 @@
       },
       "watches": {
         "title": "Watches",
-        "description": "Name + MAC per watch. An empty MAC disables that watch (its entities are not created). MACs stay on the VM — never in YAML or the repo.",
-        "data": {
-          "daily_name": "Daily — name", "daily_mac": "Daily — MAC",
-          "spare_name": "Spare — name", "spare_mac": "Spare — MAC",
-          "watch3_name": "Watch3 — name", "watch3_mac": "Watch3 — MAC"
-        }
+        "description": "One watch per line:  slug = Name = MAC  (e.g.  watch4 = Kitchen = F4:4E:FD:11:22:33). Add a line to add a watch, delete a line to remove one. An empty MAC keeps the watch but disables it (no entities). Entities + services rebuild automatically on save. MACs stay on the VM — never in YAML or the repo.",
+        "data": { "watches": "Watches (slug = Name = MAC, one per line)" }
       },
       "nodes": {
-        "title": "Holder-scan nodes",
-        "description": "One 'prefix=Room' per line (last match wins), e.g. gtx2_office=Office / Laundry.",
-        "data": { "nodes": "Nodes" }
+        "title": "Room nodes",
+        "description": "One node per line:  prefix = Room  (e.g.  gtx2_luna = Luna's Room). Add a line to add a room node — last match wins. Each node gets an online sensor automatically.",
+        "data": { "nodes": "Nodes (prefix = Room, one per line)" }
       },
       "gridwatts": {
         "title": "Grid-watts face",

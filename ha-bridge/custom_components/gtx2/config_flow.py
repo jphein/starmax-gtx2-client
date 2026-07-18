@@ -12,7 +12,7 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector
 
 from .const import (DEFAULT_MAX_W, DEFAULT_WATCHES, DOMAIN, GRIDKW_GATE_DEFAULT,
-                    GRIDWATTS_SOURCE_DEFAULT, NODE_ROOMS, WATCHES, WWW_URL_BASE_DEFAULT)
+                    GRIDWATTS_SOURCE_DEFAULT, NODE_ROOMS, WWW_URL_BASE_DEFAULT)
 
 
 class Gtx2ConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -42,22 +42,42 @@ class Gtx2OptionsFlow(OptionsFlow):
         return self.async_show_menu(step_id="init",
                                     menu_options=["watches", "nodes", "gridwatts", "media"])
 
+    def _watch_slugs(self) -> list[str]:
+        """Slugs of the currently-configured watches (options → const default)."""
+        return list((self._opts.get("watches") or DEFAULT_WATCHES).keys())
+
     # ------------------------------------------------------------------ watches
     async def async_step_watches(self, user_input=None):
+        """FREE-FORM watch list — one watch per line: ``slug = Name = MAC``.
+
+        Add a watch by adding a line; remove one by deleting its line; an empty MAC disables a watch
+        (kept in the list, no entities). Symmetric with the nodes step so growing the fleet never
+        needs a code edit — the hub, entities and services all rebuild from these options on save.
+        """
         cur = self._opts.get("watches") or DEFAULT_WATCHES
         if user_input is not None:
-            watches = {}
-            for slug in WATCHES:
-                watches[slug] = {"name": (user_input.get(f"{slug}_name") or slug.title()).strip(),
-                                 "mac": (user_input.get(f"{slug}_mac") or "").strip()}
-            self._opts["watches"] = watches
+            watches: dict = {}
+            for line in (user_input.get("watches", "") or "").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                parts = [p.strip() for p in line.split("=")]
+                slug = parts[0]
+                if not slug:
+                    continue
+                name = parts[1] if len(parts) > 1 and parts[1] else slug.replace("_", " ").title()
+                mac = parts[2] if len(parts) > 2 else ""
+                watches[slug] = {"name": name, "mac": mac}
+            # never wipe to nothing: fall back to the three defaults if the box was cleared
+            self._opts["watches"] = watches or {k: dict(v) for k, v in DEFAULT_WATCHES.items()}
             return self.async_create_entry(title="", data=self._opts)
-        fields: dict = {}
-        for slug in WATCHES:
-            c = cur.get(slug, {})
-            fields[vol.Optional(f"{slug}_name", default=c.get("name", slug.title()))] = str
-            fields[vol.Optional(f"{slug}_mac", default=c.get("mac", ""))] = str
-        return self.async_show_form(step_id="watches", data_schema=vol.Schema(fields))
+        default_text = "\n".join(f"{slug} = {c.get('name', slug.title())} = {c.get('mac', '')}"
+                                 for slug, c in cur.items())
+        schema = vol.Schema({
+            vol.Optional("watches", default=default_text):
+                selector.TextSelector(selector.TextSelectorConfig(multiline=True)),
+        })
+        return self.async_show_form(step_id="watches", data_schema=schema)
 
     # ------------------------------------------------------------------ nodes
     async def async_step_nodes(self, user_input=None):
@@ -98,13 +118,13 @@ class Gtx2OptionsFlow(OptionsFlow):
             vol.Optional("max_w", default=gw.get("max_w", DEFAULT_MAX_W)):
                 vol.All(vol.Coerce(int), vol.Range(min=1000, max=50000)),
             vol.Optional("target", default=gw.get("target", "daily")):
-                selector.SelectSelector(selector.SelectSelectorConfig(options=list(WATCHES))),
+                selector.SelectSelector(selector.SelectSelectorConfig(options=self._watch_slugs())),
             vol.Optional("www_url_base", default=gw.get("www_url_base", WWW_URL_BASE_DEFAULT)): str,
             # Live-kW RTC feature: while `gridkw_gate` is on, the scheduler leaves `gridkw_target`'s
             # clock/date/face to luna's automation (sole RTC writer). Defaults to the gauge target.
             vol.Optional("gridkw_gate", default=gw.get("gridkw_gate", GRIDKW_GATE_DEFAULT)): str,
             vol.Optional("gridkw_target", default=gw.get("gridkw_target", gw.get("target", "daily"))):
-                selector.SelectSelector(selector.SelectSelectorConfig(options=list(WATCHES))),
+                selector.SelectSelector(selector.SelectSelectorConfig(options=self._watch_slugs())),
         })
         return self.async_show_form(step_id="gridwatts", data_schema=schema)
 
