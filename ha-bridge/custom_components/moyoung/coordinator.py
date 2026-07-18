@@ -73,11 +73,13 @@ class MoyoungCoordinator(DataUpdateCoordinator):
         # press arriving at idle would otherwise be dropped. This one sees every fragment.
         self._cam_reasm = commands.PacketReassembler()
         self._last_shutter = 0.0  # loop-clock timestamp of the last accepted shutter (de-bounce)
+        self._conn_proxy: Optional[str] = None  # proxy NAME we're connected through (room signal while connected+silent)
 
     # ---------------------------------------------------------------- connection
     def _on_disconnect(self, _client: BleakClient) -> None:
         self._notifying = False
         self._client = None
+        self._conn_proxy = None
         self._cam_reasm = commands.PacketReassembler()  # drop any partial packet across reconnects
 
     def _on_notify(self, _char, data: bytearray) -> None:
@@ -113,6 +115,16 @@ class MoyoungCoordinator(DataUpdateCoordinator):
         await client.start_notify(NOTIFY_CHAR, self._on_notify)
         self._client = client
         self._notifying = True
+        # Remember which proxy we connected THROUGH. Once connected the watch goes silent and
+        # async_ble_device_from_address returns nothing, so this captured NAME is our room signal
+        # for the whole connection (resolved now, while the device is still in the scanner list).
+        src = ble_device.details.get("source") if isinstance(ble_device.details, dict) else None
+        self._conn_proxy = None
+        if src:
+            for sd in bluetooth.async_scanner_devices_by_address(self.hass, self.address, True):
+                if sd.scanner.source == src:
+                    self._conn_proxy = sd.scanner.name or sd.scanner.source
+                    break
 
     async def async_disconnect(self) -> None:
         if self._client is not None and self._client.is_connected:
@@ -330,21 +342,15 @@ class MoyoungCoordinator(DataUpdateCoordinator):
                 if rssi is not None and (advert_rssi is None or rssi > advert_rssi):
                     advert_rssi, advert_name = rssi, name
 
-        # the proxy HA would reach the watch through right now (its connection source)
-        conn_name: Optional[str] = None
-        conn_dev = bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True)
-        conn_source = conn_dev.details.get("source") if (
-            conn_dev is not None and isinstance(conn_dev.details, dict)) else None
-        if conn_source:
-            for connectable in (True, False):
-                for sd in bluetooth.async_scanner_devices_by_address(self.hass, self.address, connectable):
-                    if sd.scanner.source == conn_source:
-                        conn_name = sd.scanner.name or sd.scanner.source
-                        break
-                if conn_name is not None:
-                    break
+        # The proxy we're connected THROUGH, captured at connect time in _ensure_connected
+        # (async_ble_device_from_address returns nothing once connected, so we can't re-derive it
+        # here — that bug made a connected-but-silent watch resolve to "away").
+        connected = self._client is not None and self._client.is_connected
+        conn_name = self._conn_proxy if connected else None
 
-        nearest_name = conn_name or advert_name or (next(iter(proxies)) if proxies else None)
+        nearest_name = conn_name or advert_name
+        if nearest_name is None and not connected and proxies:
+            nearest_name = next(iter(proxies))  # disconnected: any reachable proxy beats nothing
         # Hysteresis only matters on the noisy advert-fallback path; the connection source is stable.
         if conn_name is None and advert_name is not None:
             prev = (self.data or {}).get("nearest_proxy")
@@ -352,10 +358,16 @@ class MoyoungCoordinator(DataUpdateCoordinator):
                     and proxies.get(nearest_name) is not None and proxies.get(prev) is not None
                     and proxies[nearest_name] - proxies[prev] < 6):
                 nearest_name = prev
-        _LOGGER.debug("moyoung location: conn=%s advert=%s(%s) chosen=%s",
-                      conn_name, advert_name, advert_rssi, nearest_name)
+        room = proxy_to_room(nearest_name)
+        if room is None and connected:
+            # Connected but no proxy name resolved — the watch is demonstrably in range of SOME
+            # proxy (it's connected), so keep the last known room rather than flapping to "away".
+            room = (self.data or {}).get("room")
+            nearest_name = nearest_name or (self.data or {}).get("nearest_proxy")
+        _LOGGER.debug("moyoung location: conn=%s advert=%s(%s) chosen=%s room=%s",
+                      conn_name, advert_name, advert_rssi, nearest_name, room)
         data["nearest_proxy"] = nearest_name
-        data["room"] = proxy_to_room(nearest_name) or "away"
+        data["room"] = room or "away"
         data["nearest_rssi"] = proxies.get(nearest_name)
         data["proxies"] = proxies
 
