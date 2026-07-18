@@ -310,37 +310,53 @@ class MoyoungCoordinator(DataUpdateCoordinator):
         data = dict(self.data or {})
 
         # --- location: which proxy the watch is at ---
-        # First prefer proxies actively HEARING adverts (they carry an RSSI). MoYoung watches
-        # broadcast very sparsely, so when none are advertising we fall back to the CONNECTABLE
-        # proxies HA can reach it through (the same path `find`/flash use) — no RSSI, but still a
-        # real room fix so follow-me keeps tracking a watch that isn't broadcasting.
-        nearest_name: Optional[str] = None
-        nearest_rssi: Optional[int] = None
+        # This watch is a SINGLE-CONNECTION peripheral: once a proxy connects to it, it goes
+        # (nearly) silent on the advertising channel. The coordinator holds a persistent connection
+        # almost all the time, so the advert channel is starved — an advert-first resolver ends up
+        # trusting a stale/rare advert on some far proxy (or an arbitrary reachable one), which is
+        # what made the room "grab". Instead, prefer the proxy HA actually reaches the watch
+        # THROUGH: the connectable "connection source" is a real, near-the-watch signal even while
+        # the watch isn't broadcasting (it's the proxy relaying the GATT link the camera shutter
+        # rides in on). Fall back to advert RSSI (with hysteresis) only when there's no such path.
         proxies: dict = {}
-        for connectable in (False, True):
+        advert_name: Optional[str] = None
+        advert_rssi: Optional[int] = None
+        for connectable in (True, False):
             for sd in bluetooth.async_scanner_devices_by_address(self.hass, self.address, connectable):
                 adv = sd.advertisement
                 rssi = adv.rssi if adv is not None else None
                 name = sd.scanner.name or sd.scanner.source
                 proxies.setdefault(name, rssi)
-                if rssi is not None and (nearest_rssi is None or rssi > nearest_rssi):
-                    nearest_rssi, nearest_name = rssi, name
-            if nearest_name is not None:
-                break  # got an RSSI fix from adverts — no need for the connectable fallback
-        if nearest_name is None and proxies:
-            nearest_name = next(iter(proxies))  # connectable-only (no RSSI): pick a reachable proxy
-        # Hysteresis: don't flip rooms on a single noisy read. Stick with the current proxy unless
-        # a different one beats it by a clear margin (>=6 dB) — or the current one has dropped out
-        # of range entirely (then we accept whatever we found). Keeps a marginally-stronger far
-        # proxy from "grabbing" the watch while it's really in another room.
-        prev = (self.data or {}).get("nearest_proxy")
-        if (prev and prev in proxies and nearest_name and nearest_name != prev
-                and nearest_rssi is not None and proxies.get(prev) is not None
-                and nearest_rssi - proxies[prev] < 6):
-            nearest_name, nearest_rssi = prev, proxies[prev]
+                if rssi is not None and (advert_rssi is None or rssi > advert_rssi):
+                    advert_rssi, advert_name = rssi, name
+
+        # the proxy HA would reach the watch through right now (its connection source)
+        conn_name: Optional[str] = None
+        conn_dev = bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True)
+        conn_source = conn_dev.details.get("source") if (
+            conn_dev is not None and isinstance(conn_dev.details, dict)) else None
+        if conn_source:
+            for connectable in (True, False):
+                for sd in bluetooth.async_scanner_devices_by_address(self.hass, self.address, connectable):
+                    if sd.scanner.source == conn_source:
+                        conn_name = sd.scanner.name or sd.scanner.source
+                        break
+                if conn_name is not None:
+                    break
+
+        nearest_name = conn_name or advert_name or (next(iter(proxies)) if proxies else None)
+        # Hysteresis only matters on the noisy advert-fallback path; the connection source is stable.
+        if conn_name is None and advert_name is not None:
+            prev = (self.data or {}).get("nearest_proxy")
+            if (prev and prev in proxies and nearest_name != prev
+                    and proxies.get(nearest_name) is not None and proxies.get(prev) is not None
+                    and proxies[nearest_name] - proxies[prev] < 6):
+                nearest_name = prev
+        _LOGGER.debug("moyoung location: conn=%s advert=%s(%s) chosen=%s",
+                      conn_name, advert_name, advert_rssi, nearest_name)
         data["nearest_proxy"] = nearest_name
         data["room"] = proxy_to_room(nearest_name) or "away"
-        data["nearest_rssi"] = nearest_rssi
+        data["nearest_rssi"] = proxies.get(nearest_name)
         data["proxies"] = proxies
 
         # --- battery/steps: needs a connection; keep retrying until we have a reading, then
