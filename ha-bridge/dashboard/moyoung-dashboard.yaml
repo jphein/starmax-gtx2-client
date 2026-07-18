@@ -94,6 +94,67 @@ views:
         filter:
           include: [{ entity_id: "sensor.moyoung_watch_rssi*" }]
 
+  # ============================================================ FACES (TOU-aware + flash + toggles)
+  - title: Faces
+    path: faces
+    icon: mdi:watch-variant
+    cards:
+      - type: markdown
+        content: |
+          ## 🎨 Watch faces — TOU-aware
+          Flash any face to the **target watch** (set below / on the Watches tab). The TOU
+          auto-switch keeps each watch's face matched to the live PG&E period; toggle it here.
+      - type: entities
+        title: "⚙️ Integration & target"
+        entities:
+          - entity: input_select.moyoung_target
+            name: Target watch (flash goes here)
+          - type: divider
+          - entity: automation.moyoung_switch_face_on_tou_period_change
+            name: TOU auto-switch faces
+          - entity: automation.moyoung_push_solar_soc_to_watch_face
+            name: Push solar SoC% to face
+          - entity: automation.watch_followme_lighting
+            name: Follow-me lighting
+          - type: divider
+          - entity: sensor.pge_tou_tier
+            name: Live TOU period
+          - entity: input_text.moyoung_displayed_tou
+            name: Face currently showing
+      - type: grid
+        columns: 3
+        square: false
+        cards:
+          - type: vertical-stack
+            cards:
+              - type: picture
+                image: /local/moyoung/preview-offpeak.png
+              - type: button
+                name: "Off-peak (green) → flash"
+                icon: mdi:leaf
+                tap_action: { action: perform-action, perform_action: script.moyoung_flash_face, data: { face_path: /media/moyoung/solar-offpeak.bin } }
+          - type: vertical-stack
+            cards:
+              - type: picture
+                image: /local/moyoung/preview-partial.png
+              - type: button
+                name: "Partial (amber) → flash"
+                icon: mdi:weather-sunset
+                tap_action: { action: perform-action, perform_action: script.moyoung_flash_face, data: { face_path: /media/moyoung/solar-partial.bin } }
+          - type: vertical-stack
+            cards:
+              - type: picture
+                image: /local/moyoung/preview-peak.png
+              - type: button
+                name: "Peak (red) → flash"
+                icon: mdi:fire
+                tap_action: { action: perform-action, perform_action: script.moyoung_flash_face, data: { face_path: /media/moyoung/solar-peak.bin } }
+      - type: markdown
+        content: >
+          _A ~2-min flash needs the target watch awake + in range. The **TOU auto-switch** above
+          flashes the matching period face automatically (per watch) — manual flashing is for
+          testing or overriding. Previews are representative renders._
+
   # ============================================================ LIGHTING (shared, per-room)
   - title: Lighting
     path: lighting

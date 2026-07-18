@@ -40,14 +40,27 @@ automation:
       # clamp into the signed-byte range the protocol accepts (SoC is 0..100, so a no-op guard)
       - variables:
           soc: "{{ [[ states(source) | float(0) | round(0) | int, 127 ] | min, -128 ] | max }}"
-      - service: moyoung.weather
-        data:
-          temp: "{{ soc }}"
-          condition: sunny
-          city: "SoC"
-      # on the periodic/startup passes, also re-sync the clock (cheap, keeps HH:MM accurate)
-      - choose:
-          - conditions: "{{ trigger.id in ['refresh', 'ha_start'] }}"
-            sequence:
-              - service: moyoung.set_time
-                data: {}
+          watches: >-
+            {{ integration_entities('moyoung') | map('device_id') | reject('none') | unique | list }}
+      # MULTI-WATCH: push SoC (+ clock on refresh/start) to EVERY reachable moyoung watch.
+      - repeat:
+          for_each: "{{ watches }}"
+          sequence:
+            - variables:
+                batt: "{{ device_entities(repeat.item) | select('search', '_battery') | first | default('') }}"
+            - if:
+                - condition: template
+                  value_template: "{{ batt != '' and states(batt) not in ['unavailable', 'unknown'] }}"
+              then:
+                - action: moyoung.weather
+                  data:
+                    device_id: "{{ repeat.item }}"
+                    temp: "{{ soc }}"
+                    condition: sunny
+                    city: "SoC"
+                - if:
+                    - condition: template
+                      value_template: "{{ trigger.id in ['refresh', 'ha_start'] }}"
+                  then:
+                    - action: moyoung.set_time
+                      data: { device_id: "{{ repeat.item }}" }

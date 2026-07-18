@@ -60,6 +60,19 @@ script:
         value_template: "{{ dev not in [none, '', 'unknown'] }}"
       - action: moyoung.notify
         data: { device_id: "{{ dev }}", title: "{{ states('input_text.moyoung_notify_msg') }}" }
+  # flash a specific face (path passed by the dashboard button) to the target watch
+  moyoung_flash_face:
+    alias: "MoYoung: flash a face (to target)"
+    fields:
+      face_path:
+        description: "Path to the .bin face on the HA host"
+        example: /media/moyoung/solar-peak.bin
+    sequence:
+      - variables: { dev: "{{ device_id(states('input_select.moyoung_target')) }}" }
+      - condition: template
+        value_template: "{{ dev not in [none, '', 'unknown'] and (face_path | default('')) != '' }}"
+      - action: moyoung.upload_face
+        data: { device_id: "{{ dev }}", path: "{{ face_path }}" }
 
 automation:
   # Keep the target picker's options == the current moyoung watch names (auto-adds new watches).
