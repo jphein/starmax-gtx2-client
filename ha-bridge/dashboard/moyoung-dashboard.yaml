@@ -109,9 +109,11 @@ views:
         content: >
           ## ☀️ Solar Faceplate
 
-          What the custom watch face shows — **big solar SoC%**, a **clock**, and the **live
-          electricity rate**. HA keeps the two numbers live on the watch (SoC → `WEATHER_TEMP`,
-          rate → `STEPS_GOAL`); no re-flash.
+          What the custom watch face shows — a **big solar SoC%** and a **clock**. HA keeps the
+          SoC live on the watch face (SoC → `WEATHER_TEMP` via `moyoung.weather`); no re-flash.
+          The **live electricity rate** is shown here on the dashboard — the watch's second
+          injectable slot (`STEPS_GOAL`) renders as corrupted pixels on this firmware, so the
+          rate stays dashboard-only.
       - type: grid
         columns: 2
         square: false
@@ -131,17 +133,19 @@ views:
       - type: markdown
         title: Electricity rate (PG&E EV2-A, live)
         content: >
-          {% set c = states('sensor.pge_current_price')|float(0) %}{% set lbl =
-          states('select.pge_eva2')|replace('_',' ')|title %}
-          <h1 style='font-size:2.4em;margin:.1em 0'>{{ (c*100)|round|int }} <span
+          {% set cents = states('sensor.moyoung_rate_cents') %}{% set lbl =
+          state_attr('sensor.moyoung_rate_cents','period') or
+          states('sensor.pge_tou_tier')|replace('_',' ')|title %}
+          <h1 style='font-size:2.4em;margin:.1em 0'>{{ cents }} <span
           style='font-size:.5em'>¢/kWh</span></h1>
 
           **{{ lbl }}** · PG&E EV2-A (authoritative)
       - type: markdown
         content: >
-          **On-glass mapping** — solar SoC → the hero `WEATHER_TEMP` number · rate ¢/kWh → the
-          `STEPS_GOAL` number · time → the watch clock. Both numbers are injected live from HA
-          (`moyoung.weather` and `moyoung.set_goal`).
+          **On-glass mapping** — solar SoC → the hero `WEATHER_TEMP` number (injected live via
+          `moyoung.weather`) · time → the watch clock (kept synced via `moyoung.set_time`). The
+          rate is **not** pushed to the watch on this firmware (see above); it lives on this
+          dashboard only.
       - type: markdown
         content: "### Operations"
       - type: horizontal-stack
@@ -160,9 +164,11 @@ views:
             tap_action:
               action: perform-action
               perform_action: moyoung.upload_face
-              data: { path: /media/moyoung/solar-soc.bin }
+              data: { path: /media/moyoung/solar-hero5.bin }
       - type: markdown
         content: >
-          _SoC% and the rate push automatically on change. Parameterised ops (`weather`,
-          `notify`, `music`, `set_goal`) are in **Developer Tools → Actions**. Flash-solar-face
-          needs the built `.bin` at `/media/moyoung/solar-soc.bin`._
+          _SoC% pushes automatically on change (the rate is dashboard-only on this firmware).
+          Parameterised ops (`weather`, `notify`, `music`, `set_goal`) are in **Developer Tools
+          → Actions**. Flash-solar-face needs a built `.bin` copied to the path above on the HA
+          host (see `watchfaces/`); TOU-period auto-switching faces are handled by the
+          `moyoung_tou_faces` package._
