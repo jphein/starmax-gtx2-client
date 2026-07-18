@@ -34,6 +34,7 @@ CMD_SET_WEATHER_TODAY = 67        # [pm25?][conditionId][temp][lunar 8B][city 8B
 CMD_SET_MUSIC_INFO = 68           # [is_artist] + utf8 text
 CMD_SET_MUSIC_STATE = 123
 CMD_FIND_MY_WATCH = 97            # empty payload -> buzz
+CMD_SWITCH_CAMERA_VIEW = 102      # 0x66 {} — OUT: open watch camera screen; IN: shutter/take-photo
 CMD_SHUTDOWN = 81                 # {0xFF}
 CMD_TRIGGER_MEASURE_HEARTRATE = 109   # {0} start / {0xFF} stop -> responds {bpm}
 

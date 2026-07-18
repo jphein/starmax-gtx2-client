@@ -50,6 +50,56 @@ views:
           name.split(' (')[0] }}**: {{ rssi }} dBm
 
           {% endfor %}{% else %}_No proxy currently hears the watch._{% endif %}
+      # Follow-me lighting toggles (package: moyoung_follow.yaml). Master + per-room; a room
+      # follows the watch only when both the master and that room's toggle are on.
+      - type: entities
+        title: "⌚ Follow-me lighting"
+        show_header_toggle: false
+        entities:
+          - entity: sensor.moyoung_watch_location
+            name: Watch is in
+            icon: mdi:map-marker
+          - type: divider
+          - entity: input_boolean.watch_follow_lights
+            name: Follow-me (master)
+          - entity: input_boolean.watch_follow_laundry
+            name: Laundry
+          - entity: input_boolean.watch_follow_kitchen
+            name: Kitchen
+          - entity: input_boolean.watch_follow_bedroom
+            name: Bedroom
+          - entity: input_boolean.watch_follow_luna_s_room
+            name: Luna's Room
+          - entity: input_boolean.watch_follow_shed
+            name: Shed
+      # Camera-shutter light TOGGLE (package: moyoung_camera_lights.yaml). Press the watch's
+      # camera-remote shutter -> toggle the lights in whatever room the watch is in. A room's
+      # shutter acts only when both the master and that room's toggle are on. The "Last shutter
+      # press" event entity is provided by the integration's event platform (needs the integration
+      # deploy + restart to appear; shows unavailable until then).
+      - type: entities
+        title: "📸 Camera-shutter lights"
+        show_header_toggle: false
+        entities:
+          - entity: sensor.moyoung_watch_location
+            name: Watch is in
+            icon: mdi:map-marker
+          - entity: event.moyoung_watch_camera_shutter
+            name: Last shutter press
+            icon: mdi:camera-iris
+          - type: divider
+          - entity: input_boolean.watch_camera_lights
+            name: Shutter toggle (master)
+          - entity: input_boolean.watch_camera_laundry
+            name: Laundry
+          - entity: input_boolean.watch_camera_kitchen
+            name: Kitchen
+          - entity: input_boolean.watch_camera_bedroom
+            name: Bedroom
+          - entity: input_boolean.watch_camera_luna_s_room
+            name: Luna's Room
+          - entity: input_boolean.watch_camera_shed
+            name: Shed
 
   - title: Solar Faceplate
     path: solar

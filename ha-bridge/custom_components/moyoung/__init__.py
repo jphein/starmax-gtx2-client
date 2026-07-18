@@ -17,14 +17,14 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 
-from .const import (DOMAIN, EVENT_FACE_ACTIVATED, SERVICE_FIND, SERVICE_GET_WATCH_FACES,
-                    SERVICE_MUSIC, SERVICE_NOTIFY, SERVICE_SET_GOAL, SERVICE_SET_TIME,
-                    SERVICE_SET_WATCH_FACE, SERVICE_UPLOAD_FACE, SERVICE_WEATHER)
+from .const import (DOMAIN, EVENT_FACE_ACTIVATED, SERVICE_CAMERA, SERVICE_FIND,
+                    SERVICE_GET_WATCH_FACES, SERVICE_MUSIC, SERVICE_NOTIFY, SERVICE_SET_GOAL,
+                    SERVICE_SET_TIME, SERVICE_SET_WATCH_FACE, SERVICE_UPLOAD_FACE, SERVICE_WEATHER)
 from .coordinator import MoyoungCoordinator, MoyoungError
 from .proto import commands
 
 _LOGGER = logging.getLogger(__name__)
-PLATFORMS = [Platform.SENSOR]
+PLATFORMS = [Platform.SENSOR, Platform.EVENT]
 
 # Optional device target on every service; if omitted and only one watch is configured, it's used.
 _TARGET = {vol.Optional("device_id"): cv.string}
@@ -66,7 +66,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if not hass.data[DOMAIN]:
             for svc in (SERVICE_SET_TIME, SERVICE_WEATHER, SERVICE_NOTIFY, SERVICE_MUSIC,
                         SERVICE_FIND, SERVICE_SET_GOAL, SERVICE_UPLOAD_FACE,
-                        SERVICE_SET_WATCH_FACE, SERVICE_GET_WATCH_FACES):
+                        SERVICE_SET_WATCH_FACE, SERVICE_GET_WATCH_FACES, SERVICE_CAMERA):
                 hass.services.async_remove(DOMAIN, svc)
     return unloaded
 
@@ -99,6 +99,11 @@ def _register_services(hass: HomeAssistant) -> None:
 
     async def find(call: ServiceCall) -> None:
         await _guard(_resolve(hass, call).find())
+
+    async def camera(call: ServiceCall) -> None:
+        # Manual convenience: open the watch's camera-remote screen. Not required for the
+        # shutter->lights automation (that only LISTENS for the inbound shutter opcode).
+        await _guard(_resolve(hass, call).enter_camera_mode())
 
     async def set_goal(call: ServiceCall) -> None:
         await _guard(_resolve(hass, call).set_goal(call.data["steps"]))
@@ -155,6 +160,7 @@ def _register_services(hass: HomeAssistant) -> None:
         **_TARGET, vol.Optional("track"): cv.string, vol.Optional("artist"): cv.string,
     }))
     reg(DOMAIN, SERVICE_FIND, find, schema=vol.Schema(_TARGET))
+    reg(DOMAIN, SERVICE_CAMERA, camera, schema=vol.Schema(_TARGET))
     reg(DOMAIN, SERVICE_SET_GOAL, set_goal, schema=vol.Schema({
         **_TARGET, vol.Required("steps"): vol.All(vol.Coerce(int), vol.Range(min=0)),
     }))
