@@ -46,62 +46,43 @@ views:
               options: { type: tile, icon: mdi:camera-iris }
         sort: { method: friendly_name }
 
-      # ---- per-watch controls (route by device_id) ----
+      # ---- AUTO-ADDING controls: pick the target watch, then act. The picker auto-populates from
+      #      the moyoung device names; scripts resolve name -> device_id. A new watch just appears. ----
       - type: markdown
-        content: "### 🎛️ Controls"
-      - type: horizontal-stack
-        cards:
-          - type: button
-            name: "Oberon · Find"
-            icon: mdi:bell-ring
-            tap_action: { action: perform-action, perform_action: moyoung.find, data: { device_id: "26ca7147261e52b52384172a523c1b87" } }
-          - type: button
-            name: "Oberon · Sync"
-            icon: mdi:clock-check
-            tap_action: { action: perform-action, perform_action: moyoung.set_time, data: { device_id: "26ca7147261e52b52384172a523c1b87" } }
-          - type: button
-            name: "Oberon · Face"
-            icon: mdi:cellphone-arrow-down
-            tap_action: { action: perform-action, perform_action: moyoung.upload_face, data: { device_id: "26ca7147261e52b52384172a523c1b87", path: /media/moyoung/solar-hero5.bin } }
-          - type: button
-            name: "Oberon · ID"
-            icon: mdi:card-account-details-star
-            tap_action: { action: perform-action, perform_action: script.moyoung_identify_oberon }
-      - type: horizontal-stack
-        cards:
-          - type: button
-            name: "Puck · Find"
-            icon: mdi:bell-ring
-            tap_action: { action: perform-action, perform_action: moyoung.find, data: { device_id: "98a7103d399c38f391c648ac3631988f" } }
-          - type: button
-            name: "Puck · Sync"
-            icon: mdi:clock-check
-            tap_action: { action: perform-action, perform_action: moyoung.set_time, data: { device_id: "98a7103d399c38f391c648ac3631988f" } }
-          - type: button
-            name: "Puck · Face"
-            icon: mdi:cellphone-arrow-down
-            tap_action: { action: perform-action, perform_action: moyoung.upload_face, data: { device_id: "98a7103d399c38f391c648ac3631988f", path: /media/moyoung/solar-hero5.bin } }
-          - type: button
-            name: "Puck · ID"
-            icon: mdi:card-account-details-star
-            tap_action: { action: perform-action, perform_action: script.moyoung_identify_puck }
-
-      # ---- notifications (compose + send; works without classic BT) ----
+        content: "### 🎛️ Controls — pick a watch, then act _(new watches auto-appear in the picker)_"
       - type: entities
-        title: "📣 Send a notification"
+        entities:
+          - entity: input_select.moyoung_target
+            name: Target watch
+      - type: horizontal-stack
+        cards:
+          - type: button
+            name: Find
+            icon: mdi:bell-ring
+            tap_action: { action: perform-action, perform_action: script.moyoung_ctl_find }
+          - type: button
+            name: Sync clock
+            icon: mdi:clock-check
+            tap_action: { action: perform-action, perform_action: script.moyoung_ctl_sync }
+          - type: button
+            name: Flash face
+            icon: mdi:cellphone-arrow-down
+            tap_action: { action: perform-action, perform_action: script.moyoung_ctl_flash }
+          - type: button
+            name: Identify
+            icon: mdi:card-account-details-star
+            tap_action: { action: perform-action, perform_action: script.moyoung_ctl_identify }
+
+      # ---- notifications (compose + send to the target watch; works without classic BT) ----
+      - type: entities
+        title: "📣 Send a notification (to the target watch)"
         entities:
           - entity: input_text.moyoung_notify_msg
             name: Message
-      - type: horizontal-stack
-        cards:
-          - type: button
-            name: "Send → Oberon"
-            icon: mdi:send
-            tap_action: { action: perform-action, perform_action: script.moyoung_notify_oberon }
-          - type: button
-            name: "Send → Puck"
-            icon: mdi:send
-            tap_action: { action: perform-action, perform_action: script.moyoung_notify_puck }
+      - type: button
+        name: "Send notification → target"
+        icon: mdi:send
+        tap_action: { action: perform-action, perform_action: script.moyoung_ctl_notify }
 
       # ---- history (auto-adds new watches) ----
       - type: custom:auto-entities
@@ -197,17 +178,11 @@ views:
 
           **{{ lbl }}** · PG&E EV2-A (authoritative)
       - type: markdown
-        content: "### Flash the solar face"
-      - type: horizontal-stack
-        cards:
-          - type: button
-            name: "Flash → Oberon"
-            icon: mdi:cellphone-arrow-down
-            tap_action: { action: perform-action, perform_action: moyoung.upload_face, data: { device_id: "26ca7147261e52b52384172a523c1b87", path: /media/moyoung/solar-hero5.bin } }
-          - type: button
-            name: "Flash → Puck"
-            icon: mdi:cellphone-arrow-down
-            tap_action: { action: perform-action, perform_action: moyoung.upload_face, data: { device_id: "98a7103d399c38f391c648ac3631988f", path: /media/moyoung/solar-hero5.bin } }
+        content: "### Flash the solar face — to the target watch _(pick it on the Watches tab)_"
+      - type: button
+        name: "Flash solar face → target"
+        icon: mdi:cellphone-arrow-down
+        tap_action: { action: perform-action, perform_action: script.moyoung_ctl_flash }
       - type: markdown
         content: >
           _SoC% pushes automatically on change (rate is dashboard-only on this firmware).
