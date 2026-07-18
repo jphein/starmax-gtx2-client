@@ -1,0 +1,42 @@
+# MoYoung watch — auto-switch the watch face to match the PG&E TOU period.
+# The watch holds only ONE custom face slot (uploads overwrite it), so "switching" = re-flashing
+# the matching themed face when select.pge_eva2 changes. Each of the 3 faces is the same layout
+# (SoC hero + clock + date + watch battery), retinted + labelled per period:
+#   off peak -> green   ·   partial peak -> amber   ·   peak -> red
+# After the ~2-min re-flash the face auto-activates (integration handles it); we then re-assert
+# the clock + live SoC. Best-effort: if the watch is out of range/asleep at the transition the
+# upload errors and is retried on the next trigger (or run the script manually from the dashboard).
+
+script:
+  moyoung_apply_tou_face:
+    alias: "MoYoung: apply the TOU-period face"
+    mode: single
+    sequence:
+      - variables:
+          face_map:
+            "off peak": /media/moyoung/solar-offpeak.bin
+            "partial peak": /media/moyoung/solar-partial.bin
+            "peak": /media/moyoung/solar-peak.bin
+          period: "{{ states('select.pge_eva2') }}"
+      - condition: template
+        value_template: "{{ period in face_map }}"
+      - action: moyoung.upload_face
+        data:
+          path: "{{ face_map[period] }}"
+      - delay: "00:00:03"
+      - action: moyoung.set_time
+        data: {}
+      - action: moyoung.weather
+        data:
+          temp: "{{ [[ states('sensor.epever_battery_soc') | float(85) | round | int, 0 ] | max, 100 ] | min }}"
+
+automation:
+  - id: moyoung_tou_face_switch
+    alias: "MoYoung: switch face on TOU period change"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: select.pge_eva2
+        to: ["off peak", "partial peak", "peak"]
+    actions:
+      - action: script.moyoung_apply_tou_face
