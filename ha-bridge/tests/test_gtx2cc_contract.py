@@ -86,6 +86,10 @@ PROTECTED_REFS = frozenset({
     # CFW flash-handoff card scripts (gtx2_spare_flash.yaml — survives retirement)
     "script.gtx2_spare_free_for_flash",
     "script.gtx2_spare_free_for_flash_stop",
+    # Live-kW feed helpers — DEFINED and owned by ha-packages/gtx2_gridkw_live.yaml (a shipped
+    # feature package, NOT retired). The dashboard's Live grid-kW card binds them legitimately.
+    "input_boolean.gtx2_gridkw_live",
+    "input_datetime.gtx2_gridkw_last_push",
 })
 
 # Retired package surface — must not appear ANYWHERE (bindings, Jinja, or comments).
