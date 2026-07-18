@@ -266,19 +266,26 @@ class MoyoungCoordinator(DataUpdateCoordinator):
         (which need a connection) are refreshed only every BATTERY_POLL_EVERY ticks."""
         data = dict(self.data or {})
 
-        # --- location: which proxy hears the watch, and how strongly ---
+        # --- location: which proxy the watch is at ---
+        # First prefer proxies actively HEARING adverts (they carry an RSSI). MoYoung watches
+        # broadcast very sparsely, so when none are advertising we fall back to the CONNECTABLE
+        # proxies HA can reach it through (the same path `find`/flash use) — no RSSI, but still a
+        # real room fix so follow-me keeps tracking a watch that isn't broadcasting.
         nearest_name: Optional[str] = None
         nearest_rssi: Optional[int] = None
         proxies: dict = {}
-        for sd in bluetooth.async_scanner_devices_by_address(self.hass, self.address, False):
-            adv = sd.advertisement
-            rssi = adv.rssi if adv is not None else None
-            if rssi is None:
-                continue
-            name = sd.scanner.name or sd.scanner.source
-            proxies[name] = rssi
-            if nearest_rssi is None or rssi > nearest_rssi:
-                nearest_rssi, nearest_name = rssi, name
+        for connectable in (False, True):
+            for sd in bluetooth.async_scanner_devices_by_address(self.hass, self.address, connectable):
+                adv = sd.advertisement
+                rssi = adv.rssi if adv is not None else None
+                name = sd.scanner.name or sd.scanner.source
+                proxies.setdefault(name, rssi)
+                if rssi is not None and (nearest_rssi is None or rssi > nearest_rssi):
+                    nearest_rssi, nearest_name = rssi, name
+            if nearest_name is not None:
+                break  # got an RSSI fix from adverts — no need for the connectable fallback
+        if nearest_name is None and proxies:
+            nearest_name = next(iter(proxies))  # connectable-only (no RSSI): pick a reachable proxy
         data["nearest_proxy"] = nearest_name
         data["room"] = proxy_to_room(nearest_name) or "away"
         data["nearest_rssi"] = nearest_rssi
