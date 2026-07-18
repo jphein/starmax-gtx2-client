@@ -18,9 +18,10 @@ from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import (BATTERY_CHAR, BATTERY_POLL_EVERY, CTRL_CHAR, DATA_CHAR, DOMAIN,
-                    MANUFACTURER_CHAR, MANUFACTURER_NAME, NOTIFY_CHAR, PROXY_ROOM_OVERRIDES,
-                    SAFE_CHUNK, STEPS_CHAR, UPDATE_INTERVAL_SECONDS)
+from .const import (BATTERY_CHAR, BATTERY_POLL_EVERY, CAMERA_SHUTTER_DEBOUNCE_S, CTRL_CHAR,
+                    DATA_CHAR, DOMAIN, EVENT_CAMERA_SHUTTER, MANUFACTURER_CHAR, MANUFACTURER_NAME,
+                    NOTIFY_CHAR, PROXY_ROOM_OVERRIDES, SAFE_CHUNK, STEPS_CHAR,
+                    UPDATE_INTERVAL_SECONDS)
 from .proto import commands, faceupload
 
 _LOGGER = logging.getLogger(__name__)
@@ -66,16 +67,28 @@ class MoyoungCoordinator(DataUpdateCoordinator):
         self._last_notify = b""
         self._notifying = False
         self._poll_count = 0
+        # A SECOND, standalone reassembler that watches the whole inbound notification stream for
+        # unsolicited watch->phone events (the camera shutter). Independent of the command/ACK
+        # path above: those consume ``_notifies`` only while a command is in flight, so a shutter
+        # press arriving at idle would otherwise be dropped. This one sees every fragment.
+        self._cam_reasm = commands.PacketReassembler()
+        self._last_shutter = 0.0  # loop-clock timestamp of the last accepted shutter (de-bounce)
 
     # ---------------------------------------------------------------- connection
     def _on_disconnect(self, _client: BleakClient) -> None:
         self._notifying = False
         self._client = None
+        self._cam_reasm = commands.PacketReassembler()  # drop any partial packet across reconnects
 
     def _on_notify(self, _char, data: bytearray) -> None:
         b = bytes(data)
         self._last_notify = b
         self._notifies.put_nowait(b)
+        # Watch for the inbound camera-shutter opcode on the same stream (ignores every other
+        # packet type). Runs in the HA event loop — same context as the put_nowait above.
+        for cmd_type, _payload in self._cam_reasm.feed(b):
+            if cmd_type == commands.CMD_SWITCH_CAMERA_VIEW:
+                self._handle_camera_shutter()
 
     async def _ensure_connected(self) -> None:
         if self._client is not None and self._client.is_connected:
@@ -187,6 +200,36 @@ class MoyoungCoordinator(DataUpdateCoordinator):
         async with self._lock:
             await self._ensure_connected()
             await self._send_command(commands.CMD_FIND_MY_WATCH, b"")
+
+    # ---------------------------------------------------------------- camera remote
+    def _handle_camera_shutter(self) -> None:
+        """Inbound CMD_SWITCH_CAMERA_VIEW: a camera-screen interaction on the watch (open/shutter).
+
+        De-bounced, then re-broadcast as an HA event carrying the watch's CURRENT room so an
+        automation can act on it (e.g. toggle that room's lights). Runs in the event loop.
+        """
+        now = self.hass.loop.time()
+        if now - self._last_shutter < CAMERA_SHUTTER_DEBOUNCE_S:
+            return
+        self._last_shutter = now
+        data = self.data or {}
+        self.hass.bus.async_fire(EVENT_CAMERA_SHUTTER, {
+            "address": self.address,
+            "room": data.get("room"),
+            "proxy": data.get("nearest_proxy"),
+        })
+        _LOGGER.info("moyoung camera shutter -> room=%s", data.get("room"))
+
+    async def enter_camera_mode(self) -> None:
+        """Ask the watch to OPEN its camera-remote screen (outbound CMD_SWITCH_CAMERA_VIEW).
+
+        Optional: the user can also just open the camera app on the watch itself. Inbound shutter
+        taps arrive as the same opcode regardless of who opened the screen, so the light-toggle
+        feature does not require this — it is offered as a manual convenience service only.
+        """
+        async with self._lock:
+            await self._ensure_connected()
+            await self._send_command(commands.CMD_SWITCH_CAMERA_VIEW, b"")
 
     async def set_goal(self, steps: int) -> None:
         async with self._lock:

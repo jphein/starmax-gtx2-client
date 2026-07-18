@@ -98,6 +98,19 @@ find:
         device:
           integration: moyoung
 
+camera:
+  name: Open camera remote
+  description: >-
+    Ask the watch to open its camera-remote screen (CMD_SWITCH_CAMERA_VIEW, 0x66). Optional and
+    manual — the shutter->lights automation does NOT need this; it only listens for the inbound
+    shutter opcode, which fires whether you open the camera screen here or on the watch itself.
+  fields:
+    device_id:
+      name: Watch
+      selector:
+        device:
+          integration: moyoung
+
 set_goal:
   name: Set step goal
   description: Set the daily step goal.

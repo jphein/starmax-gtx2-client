@@ -40,6 +40,22 @@ SERVICE_SET_GOAL = "set_goal"
 SERVICE_UPLOAD_FACE = "upload_face"
 SERVICE_SET_WATCH_FACE = "set_watch_face"
 SERVICE_GET_WATCH_FACES = "get_watch_faces"
+SERVICE_CAMERA = "camera"
 
 # Fired after upload_face with the activation diagnostics (count/current/target/verified).
 EVENT_FACE_ACTIVATED = "moyoung_face_activated"
+
+# Camera-remote / shutter button. The watch's camera-remote screen speaks the SAME opcode in
+# both directions — Gadgetbridge's ``MoyoungConstants.CMD_SWITCH_CAMERA_VIEW = 102`` (0x66):
+# OUTBOUND (phone->watch) opens the watch's camera screen; INBOUND (watch->phone) is emitted on
+# every interaction with that screen (the open + each shutter tap). We surface the INBOUND opcode
+# as an HA event so automations can react — e.g. toggle the lights in the watch's current room.
+# This is the confirmed wire opcode (same clean-room source the rest of proto/commands.py is
+# built from), NOT the starmax-client's --force-gated 0x1d camera placeholder (a DIFFERENT watch;
+# see docs/command-audit.md). Fired with {address, room, proxy}.
+EVENT_CAMERA_SHUTTER = "moyoung_camera_shutter"
+
+# De-bounce inbound shutter notifications: ignore repeats within this many seconds. Collapses a
+# single physical press that may emit a short burst, and the open+first-tap pair. Tunable; the
+# real burst cadence still wants an on-watch capture (see the coordinator + findings).
+CAMERA_SHUTTER_DEBOUNCE_S = 1.2
