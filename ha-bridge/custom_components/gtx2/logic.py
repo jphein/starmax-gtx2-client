@@ -119,16 +119,23 @@ def gridwatts_should_push(last_w: float, new_w: float, last_push_ts: float, now_
     return abs(new_w - last_w) >= GRIDWATTS_DEADBAND_W and elapsed >= GRIDWATTS_MIN_INTERVAL_S
 
 
-def gridkw_owns_rtc(watch: str, gridkw_enabled: bool, gridkw_target) -> bool:
+def gridkw_owns_rtc(watch: str, gridkw_enabled: bool, gridkw_targets) -> bool:
     """True when the live-kW writer owns `watch`'s RTC — the scheduler must then NOT sync_time or
     push_weather to it, and must not push the chunked gauge over it.
 
     The live-kW face encodes the value into the RTC (real hour/minute + day-of-month = round(kW),
-    second = tenths). A scheduler sync_time (real date) or push_weather would OVERWRITE day=kW with
-    the real day-of-month (JP saw "16" instead of the kW). While gridkw_live is enabled, its
-    automation is the SOLE RTC writer for the target watch — everyone else must leave it alone.
+    second/month = tenths). A scheduler sync_time (real date) or push_weather would OVERWRITE day=kW
+    with the real day-of-month (JP saw "16" instead of the kW). While gridkw_live is enabled, its
+    automation is the SOLE RTC writer for its target watches — everyone else must leave them alone.
+
+    `gridkw_targets` may be a single slug OR a collection (set/list/tuple): the live-kW system is
+    MULTI-TARGET (watch3 durably mirrors daily), so ALL configured targets are protected.
     """
-    return bool(gridkw_enabled and gridkw_target is not None and watch == gridkw_target)
+    if not gridkw_enabled or gridkw_targets is None:
+        return False
+    if isinstance(gridkw_targets, str):
+        return watch == gridkw_targets
+    return watch in gridkw_targets
 
 
 # --- install-confirm gate (chunked-push verification contract, morpheus-transport) -----------

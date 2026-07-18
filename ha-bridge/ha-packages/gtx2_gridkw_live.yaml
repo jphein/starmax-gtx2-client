@@ -17,10 +17,12 @@
 #   week   = now().weekday()               # firmware DERIVES weekday from the date — not a carrier
 #   → set_time_multi(hour, minute, second=0, day, month, week)
 #
-# DEPLOY: /homeassistant/packages/ (`ha core check` + reload_all). Calls the DIRECT node service
-# esphome.gtx2_office_daily_set_time_multi (6-arg setter flashed 2026-07-16; daily lives on the office node).
-# ⚠️ node-specific / NOT roam-safe — a routed wrapper is a later enhancement. Daily-focused per JP's
-# watch; clone the block for spare if wanted.
+# DEPLOY: /homeassistant/packages/ (`ha core check` + reload_all). MULTI-TARGET: pushes BOTH the
+# daily (esphome.gtx2_office_daily_set_time_multi — office node) AND watch3 (luna's watch,
+# esphome.gtx2_luna_watch3_set_time_multi — luna node), same decimal encoding, each guarded on its own
+# connected sensor. The scheduler (gtx2 integration) excludes BOTH from the /30 sync_time+weather+gauge
+# (logic.gridkw_owns_rtc over the {daily, watch3} set) so neither reverts to the real date.
+# ⚠️ node-specific / NOT roam-safe (daily=office, watch3=luna) — a routed wrapper is a later enhancement.
 #
 # DELIVERY: the live-kW FACE (gtx2_gridkw_live.bin, 33 KB w/ bundled fonts) is too big for /local/
 # (~11 KB ceiling) → installs via the chunked D-plane (push_dial_chunk). Chunked IS DURABLE: it and
@@ -32,7 +34,7 @@
 
 input_boolean:
   gtx2_gridkw_live:
-    name: "GTX2 live-kW face (daily)"
+    name: "GTX2 live-kW face (daily + watch3)"
     icon: mdi:transmission-tower
 
 input_number:
@@ -81,10 +83,12 @@ automation:
       - condition: state
         entity_id: input_boolean.gtx2_gridkw_live
         state: "on"
-      # Only drive a watch that's actually linked (rollup = OR of that watch's node links).
-      - condition: state
-        entity_id: binary_sensor.gtx2_daily_connected
-        state: "on"
+      # MULTI-TARGET (daily + watch3 mirror): proceed if EITHER watch is linked; each push below is
+      # then individually gated on its own connected sensor. (rollup = OR of that watch's node links.)
+      - condition: template
+        value_template: >-
+          {{ is_state('binary_sensor.gtx2_daily_connected','on')
+             or is_state('binary_sensor.gtx2_watch3_connected','on') }}
       # Valid reading, and (change trigger) push ONLY when the DISPLAYED value changes — i.e. the
       # deci-kW ("X.X") differs from the last-pushed one — AND >=3 s since the last push (caps flip-
       # flop spam at a rounding boundary). drift/enable always fire. This is maximally responsive
@@ -112,17 +116,39 @@ automation:
       kw_day: "{{ [1, (dkw // 10)] | max }}"
       kw_tenths: "{{ dkw % 10 }}"
     action:
-      # DIRECT node service (team-lead flashed it on the office node; daily lives there). ⚠️ NOT
-      # roam-safe — if daily moves off the office node this won't reach it; a routed wrapper
-      # (script.gtx2_daily_set_time_custom → cmd_route) is a later enhancement, swap the action then.
-      - action: esphome.gtx2_office_daily_set_time_multi
-        data:
-          hour: "{{ now().hour }}"
-          minute: "{{ now().minute }}"
-          second: 0
-          day: "{{ kw_day | int }}"           # integer kW → `day` widget
-          month: "{{ kw_tenths | int }}"      # tenths kW → `month` widget (0-9; month=0 renders "0")
-          week: "{{ now().weekday() }}"        # real weekday (firmware derives it anyway; not a carrier)
+      # DAILY (office node) — guarded on the daily link. DIRECT node service (flashed on the office
+      # node; daily lives there). ⚠️ NOT roam-safe — if daily moves off the office node this won't
+      # reach it; a routed wrapper is a later enhancement.
+      - if:
+          - condition: state
+            entity_id: binary_sensor.gtx2_daily_connected
+            state: "on"
+        then:
+          - action: esphome.gtx2_office_daily_set_time_multi
+            data:
+              hour: "{{ now().hour }}"
+              minute: "{{ now().minute }}"
+              second: 0
+              day: "{{ kw_day | int }}"           # integer kW → `day` widget
+              month: "{{ kw_tenths | int }}"      # tenths kW → `month` widget (0-9; month=0 renders "0")
+              week: "{{ now().weekday() }}"        # real weekday (firmware derives it anyway; not a carrier)
+      # WATCH3 (luna node) — MIRRORS the daily live-kW. SAME decimal encoding (day=int kW, month=tenths)
+      # so the decimal face (gtx2_gridkw_decimal.bin, sha 874e3e37) renders identically. Guarded on the
+      # watch3 link. ⚠️ NOT roam-safe — watch3 currently lives on the luna node; if it roams this won't
+      # reach it (mirror of the daily caveat; a routed wrapper is the later enhancement for both).
+      - if:
+          - condition: state
+            entity_id: binary_sensor.gtx2_watch3_connected
+            state: "on"
+        then:
+          - action: esphome.gtx2_luna_watch3_set_time_multi
+            data:
+              hour: "{{ now().hour }}"
+              minute: "{{ now().minute }}"
+              second: 0
+              day: "{{ kw_day | int }}"           # integer kW → `day` widget (same as daily)
+              month: "{{ kw_tenths | int }}"      # tenths kW → `month` widget (same as daily)
+              week: "{{ now().weekday() }}"        # real weekday
       # Record what we pushed so the deadband measures from it.
       - action: input_number.set_value
         target: { entity_id: input_number.gtx2_gridkw_last_w }

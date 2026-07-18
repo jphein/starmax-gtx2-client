@@ -340,3 +340,17 @@ def test_gridkw_owns_rtc():
     assert logic.gridkw_owns_rtc("spare", True, "daily") is False
     # no target configured -> not owned
     assert logic.gridkw_owns_rtc("daily", True, None) is False
+    # single-string path: exact match only (no substring false-positive)
+    assert logic.gridkw_owns_rtc("d", True, "daily") is False
+
+
+def test_gridkw_owns_rtc_multi_target():
+    from custom_components.gtx2 import logic
+    # MULTI-TARGET (watch3 mirrors daily): a collection protects EVERY member
+    targets = {"daily", "watch3"}
+    assert logic.gridkw_owns_rtc("daily", True, targets) is True
+    assert logic.gridkw_owns_rtc("watch3", True, targets) is True   # watch3 now protected too
+    assert logic.gridkw_owns_rtc("spare", True, targets) is False   # non-target untouched
+    assert logic.gridkw_owns_rtc("daily", False, targets) is False  # gate off -> normal sync
+    assert logic.gridkw_owns_rtc("daily", True, ()) is False        # empty collection -> nobody owned
+    assert logic.gridkw_owns_rtc("watch3", True, ["daily", "watch3"]) is True  # list works too

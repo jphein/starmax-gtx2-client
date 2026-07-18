@@ -91,13 +91,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     watches = list(hub.watches)
     grid_target = _gw(entry, "target", "daily" if "daily" in watches else (watches[0] if watches else "daily"))
+    # Live-kW is MULTI-TARGET (watch3 durably mirrors the daily). Build the protected set from the
+    # configured gridkw_target (str or comma/space list), keep only real watch slugs, and always add
+    # watch3 when it's configured — so the /30 sync never clobbers watch3's day=kW ("16" flicker).
+    _gkw_opt = _gw(entry, "gridkw_target", grid_target)
+    _gkw_raw = (_gkw_opt if isinstance(_gkw_opt, (list, set, tuple))
+                else str(_gkw_opt).replace(",", " ").split())
+    gridkw_targets = {t for t in _gkw_raw if t in watches}
+    if "watch3" in watches:
+        gridkw_targets.add("watch3")
+    if not gridkw_targets:
+        gridkw_targets = {grid_target}
     hub._scheduler = Gtx2Scheduler(
         hass, hub, weather_entity=WEATHER_ENTITY,
         grid_source=_gw(entry, "source_entity", GRIDWATTS_SOURCE_DEFAULT),
         grid_target=grid_target,
         grid_max_w=int(_gw(entry, "max_w", DEFAULT_MAX_W)),
         gridkw_gate=_gw(entry, "gridkw_gate", GRIDKW_GATE_DEFAULT),
-        gridkw_target=_gw(entry, "gridkw_target", grid_target))
+        gridkw_targets=gridkw_targets)
     await hub._scheduler.async_start()
 
     hub._media = MediaController(hass, hub, entry)
