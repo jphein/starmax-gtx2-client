@@ -286,6 +286,15 @@ class MoyoungCoordinator(DataUpdateCoordinator):
                 break  # got an RSSI fix from adverts — no need for the connectable fallback
         if nearest_name is None and proxies:
             nearest_name = next(iter(proxies))  # connectable-only (no RSSI): pick a reachable proxy
+        # Hysteresis: don't flip rooms on a single noisy read. Stick with the current proxy unless
+        # a different one beats it by a clear margin (>=6 dB) — or the current one has dropped out
+        # of range entirely (then we accept whatever we found). Keeps a marginally-stronger far
+        # proxy from "grabbing" the watch while it's really in another room.
+        prev = (self.data or {}).get("nearest_proxy")
+        if (prev and prev in proxies and nearest_name and nearest_name != prev
+                and nearest_rssi is not None and proxies.get(prev) is not None
+                and nearest_rssi - proxies[prev] < 6):
+            nearest_name, nearest_rssi = prev, proxies[prev]
         data["nearest_proxy"] = nearest_name
         data["room"] = proxy_to_room(nearest_name) or "away"
         data["nearest_rssi"] = nearest_rssi
