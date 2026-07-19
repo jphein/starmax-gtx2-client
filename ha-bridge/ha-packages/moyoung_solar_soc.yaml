@@ -29,14 +29,6 @@ input_number:
     unit_of_measurement: s
     icon: mdi:timer-sync
     mode: slider
-  # Internal: last watts value pushed, so the /5s heartbeat only pushes on change (not every tick).
-  moyoung_watts_last:
-    name: "MoYoung last watts pushed"
-    min: 0
-    max: 100000
-    step: 1
-    icon: mdi:history
-    mode: box
 
 input_boolean:
   # BLE serialization lock. A flash (upload_face) holds the watch connection for minutes; the
@@ -152,30 +144,28 @@ automation:
                     - action: moyoung.set_time
                       data: { device_id: "{{ repeat.item }}" }
 
-  # ── LIVE grid WATTS — /5s heartbeat, push on change, throttled to the configurable interval ──────
+  # ── LIVE grid WATTS — EVENT-DRIVEN (fires on watts change, not a poll) ──────────────────────────
   - id: moyoung_push_grid_watts
     alias: "MoYoung: push live grid WATTS to watch face"
     description: >-
-      Read the picked power sensor (input_select.moyoung_watts_source) every 5s and push it to
-      STEPS_GOAL (0x76) ONLY when the value changed; then hold for input_number.moyoung_watts_interval
-      seconds (mode:single trailing delay drops ticks) so it tracks the grid near-live without
-      flooding the BLE-fragile watch. Pushes only the watts (one command).
+      Push the picked power sensor -> STEPS_GOAL (0x76) whenever it CHANGES. Triggered by the
+      sensor.moyoung_watts_source_value template (which follows the picker and is ALREADY rounded to
+      whole watts, so it fires only on a real change — no /5s polling, light on the 3-core VM).
+      mode:single + a trailing delay throttles rapid changes to the configured interval; the BLE
+      lock pauses it during a flash. Pushes only the watts (one command).
     mode: single
     max_exceeded: silent
     trigger:
-      - platform: time_pattern
-        seconds: "/5"
+      - platform: state
+        entity_id: sensor.moyoung_watts_source_value
+    condition:
+      - condition: template
+        value_template: "{{ is_state('input_boolean.moyoung_busy', 'off') and states('sensor.moyoung_watts_source_value') not in ['unknown','unavailable','none',''] }}"
     action:
       - variables:
-          source: "{{ states('input_select.moyoung_watts_source') }}"
-          watts: "{{ [[ states(source) | float(0) | round(0) | int, 0 ] | max, 100000 ] | min }}"
-          last: "{{ states('input_number.moyoung_watts_last') | int(-1) }}"
+          watts: "{{ [[ states('sensor.moyoung_watts_source_value') | float(0) | round(0) | int, 0 ] | max, 100000 ] | min }}"
           watches: >-
             {{ integration_entities('moyoung') | map('device_id') | reject('none') | unique | list }}
-      # gate: NOT flashing (BLE lock) AND valid source AND value changed since last push
-      # (else re-check in 5s, no delay). The lock stops the /5s push contending with a flash.
-      - condition: template
-        value_template: "{{ is_state('input_boolean.moyoung_busy', 'off') and source not in ['unknown','unavailable','none',''] and states(source) not in ['unknown','unavailable','none',''] and watts != last }}"
       - repeat:
           for_each: "{{ watches }}"
           sequence:
@@ -187,10 +177,8 @@ automation:
               then:
                 - action: moyoung.set_goal
                   data: { device_id: "{{ repeat.item }}", steps: "{{ watts }}" }
-      - action: input_number.set_value
-        target: { entity_id: input_number.moyoung_watts_last }
-        data: { value: "{{ watts }}" }
-      # THROTTLE: hold the slot for the configured interval (read live -> slider changes apply at once)
+      # THROTTLE: hold for the configured interval so rapid changes don't flood (mode:single drops
+      # changes during the hold; the next change after it re-fires). Slider changes apply live.
       - delay:
           seconds: "{{ states('input_number.moyoung_watts_interval') | int(5) }}"
 
