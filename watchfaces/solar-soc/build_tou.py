@@ -80,8 +80,10 @@ SPARK_X, SPARK_Y, SPARK_W, SPARK_H = 105, 22, 30, 120
 # renders clean uncompressed). At the very BOTTOM, below the panel; digits left-aligned, "W" baked
 # to the right. Non-spark only: glyphs repurpose the old preview slot (102..111); preview -> 112.
 GOAL_BASE = 102                               # 10 watts-digit glyphs 102..111 (repurpose old preview slot)
-GOAL_X, GOAL_Y, GOAL_DW, GOAL_H, GOAL_FONT = 70, 264, 14, 17, 15   # EVEN width (stride-safe NONE, per the
-                                              # date-digit alignment fix); left-aligned digits grow right
+# EXACT date-digit geometry (12x16): every value glyph proven clean on this firmware is EVEN x EVEN
+# (date 12x16, battery 10x14, hero 24x36, weekday 40x16). An odd DIMENSION (the first try was 14x17)
+# mis-aligns the raw/NONE blit -> garbled digits. 12x16 is vendor-proven on this same glyph_tile path.
+GOAL_X, GOAL_Y, GOAL_DW, GOAL_H, GOAL_FONT = 74, 266, 12, 16, 15   # left-aligned digits grow right
 WATT_LBL_X = 158                              # baked "W" unit, clear of the digits (≤5 digits) and blank metrics
 FACE_CX, FACE_CY = 120, 142
 
@@ -308,18 +310,17 @@ def write_watchface(build_dir, facenum, datacount, blobcount, spark, preview_idx
                 out.append(f"faceData        0xF3    {SPARK_IDX:03d}    {SPARK_X}   {SPARK_Y}   {SPARK_W}  {SPARK_H}          # HAND_SEC (EXPLORATORY spark; pivot=face-centre {FACE_CX},{FACE_CY})")
             else:
                 out.append(f"faceData        0x76    {GOAL_BASE:03d}     {GOAL_X}  {GOAL_Y}   {GOAL_DW}   {GOAL_H}          # STEPS_GOAL -> live grid WATTS (moyoung.set_goal); left-aligned, baked 'W'")
-        elif tk[:1] == ["blobCompression"] and tk[1] in ("092", "102"):
-            continue                          # drop seed's 092 + 102 (old preview) lines; re-emitted below
+        elif tk[:1] == ["blobCompression"]:
+            continue                          # drop ALL seed compression lines; re-emitted uniformly below
         else:
             out.append(ln)
-    # append new blob compression lines (ascending), preview LAST. H1 set is 092-101 always; the
-    # non-spark path also carries the GOAL watts glyphs 102-111 (spark reuses 102 for HAND_SEC).
-    hi = 102 if spark else GOAL_BASE + 10      # non-spark: 92..111 (H1 + watts); spark: 92..101 (H1 only)
-    for i in range(92, hi):
-        out.append(f"blobCompression {i:03d}  NONE")           # even-width value glyphs -> NONE (stride-safe)
-    if spark:
-        out.append(f"blobCompression {SPARK_IDX:03d}  RLE_LINE")  # spark: mostly-black flat rows crush under RLE
-    out.append(f"blobCompression {preview_idx:03d}  RLE_LINE") # preview (last blob)
+    # COMPRESSION RECIPE (JP directive 2026-07-18, TG38/Puck): ONLY the background (000) is
+    # compressed; EVERYTHING else is uncompressed (NONE) — including the clock (was RLE), the value
+    # glyphs, the H1 set, the watts, and the preview. Mixing RLE + NONE blobs corrupted this
+    # firmware's render; a uniform non-background NONE layer is the state to test.
+    out.append("blobCompression 000  RLE_LINE")               # background only
+    for i in range(1, blobcount):
+        out.append(f"blobCompression {i:03d}  NONE")           # everything else uncompressed
     open(os.path.join(build_dir, "watchface.txt"), "w").write("\n".join(out) + "\n")
 
 
