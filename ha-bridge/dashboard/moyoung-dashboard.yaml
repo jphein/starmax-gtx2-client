@@ -149,6 +149,15 @@ views:
                 name: "Peak (red) → flash"
                 icon: mdi:fire
                 tap_action: { action: perform-action, perform_action: script.moyoung_flash_face, data: { face_path: /media/moyoung/solar-peak.bin } }
+      - type: button
+        name: "🐞 Flash DEBUG face → target (binding map)"
+        icon: mdi:bug-check
+        tap_action: { action: perform-action, perform_action: script.moyoung_flash_face, data: { face_path: /media/moyoung/solar-debug.bin } }
+      - type: markdown
+        content: >
+          _The **DEBUG face** maps every field type (clock/date/steps/HR/kcal/dist/batt +
+          the injectables WTEMP & GOAL) so you can see which render on-glass. Push test values from
+          Developer Tools → Actions: `moyoung.weather` (temp → WTEMP), `moyoung.set_goal` (steps → GOAL)._
       - type: markdown
         content: >
           _A ~2-min flash needs the target watch awake + in range. The **TOU auto-switch** above
