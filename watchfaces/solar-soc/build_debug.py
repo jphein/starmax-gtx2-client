@@ -22,7 +22,7 @@ Rows (baked label left, live field right):
 
 * = injectable. faceNumber 60099. Writes ./debug-glyphs/ then packs ./solar-debug.bin via dawft.
 """
-import os, subprocess
+import os, subprocess, shutil
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -34,7 +34,9 @@ F_BOLD = os.path.join(FDIR, "DejaVuSans-Bold.ttf")
 F_LBL = os.path.join(FDIR, "DejaVuSansCondensed-Bold.ttf")
 
 W, H = 240, 284
-BG_TOP, BG_BOT = (14, 20, 34), (6, 9, 16)
+# PLAIN BLACK background (no scene/gradient) per JP — a clean probe substrate. Everything stays
+# uncompressed (NONE). Solid black is stride-safe at 240px wide and renders clean.
+BG_TOP, BG_BOT = (0, 0, 0), (0, 0, 0)
 DIG, INJ, LBL, STAR = (226, 236, 248), (255, 201, 74), (120, 150, 190), (255, 150, 90)
 POSTERIZE = 8
 ROW_Y0, ROW_H, ROW_GAP = 6, 20, 2      # 12 rows -> 6 + 12*22 = 270 < 284
@@ -52,12 +54,14 @@ def tile(text, w, h, y0, color, size=FONT):
     bb = dm.textbbox((0, 0), text, font=bf)
     dm.text(((w * S - (bb[2] - bb[0])) / 2 - bb[0], (h * S - (bb[3] - bb[1])) / 2 - bb[1]), text, font=bf, fill=255)
     mask = mb.resize((w, h), Image.LANCZOS); mpx = mask.load()
-    out = Image.new("RGB", (w, h)); opx = out.load(); step = 255.0 / (POSTERIZE - 1)
+    # CRISP 2-color uncompressed SIGIL: hard threshold, no anti-aliasing / posterise blend. Solid
+    # `color` on the (black) background — an image/icon field (e.g. 0xd6) blits this cleanly, whereas
+    # soft multi-colour glyphs came out as garbled pixels.
+    out = Image.new("RGB", (w, h)); opx = out.load()
     for j in range(h):
         bg = bg_col(y0 + j)
         for i in range(w):
-            a = int(round(round(mpx[i, j] / step) * step))
-            opx[i, j] = bg if a <= 0 else color if a >= 255 else tuple(bg[k] + (color[k] - bg[k]) * a // 255 for k in range(3))
+            opx[i, j] = color if mpx[i, j] >= 110 else bg
     return out
 
 D = [str(n) for n in range(10)]
@@ -113,44 +117,56 @@ ROWS_C = [
     ("WTEMP", [(0xd7, DIGW, WT)], INJ, True),                # known injectable (weather temp)
     ("GOAL",  [(0x76, DIGW, D)], INJ, True),                 # known injectable (set_goal)
 ]
+# PAGE D — SWEEP for MORE injectables. dawft's field list is INCOMPLETE (we already found 0xd6,
+# 0x47, 0x48 beyond it), and our weather command ALREADY transmits city + lunar (and can send pm2.5
+# + a 7-day forecast). So there are likely fields for those we haven't found. Probe the unknown
+# codes near the weather/batt cluster; each gets a 10-digit strip. Inject DISTINCT values so a
+# rendered field reveals its source: temp=41, goal=72, city="63", lunar="54", condition=sunny(5).
+# faceNumber 60096.
+# SWEEP for digit-type injectables. WTEMP = sanity (shows 41). 0xd5 confirmed real (showed 0);
+# add a couple more unknown codes. DROP the 0xd6 icon field — it's an image slot (needs 19x19 art,
+# not digit tiles) so it always garbles here; it's already confirmed as the condition injectable.
+SWEEP = [0xd5, 0xdb, 0xe0]
+ROWS_D = [("WTEMP", [(0xd7, DIGW, WT)], INJ, True)]              # sanity: shows 41
+ROWS_D += [(f"c{code:02x}", [(code, DIGW, D)], STAR, True) for code in SWEEP]
 import sys
 PAGE = (sys.argv[1] if len(sys.argv) > 1 else "A").upper()
-ROWS = {"A": ROWS_A, "B": ROWS_B, "C": ROWS_C}[PAGE]
-FACENUM = {"A": 60099, "B": 60098, "C": 60097}[PAGE]
-OUT_BIN = os.path.join(HERE, {"A": "solar-debug.bin", "B": "solar-debug-b.bin", "C": "solar-probe-c.bin"}[PAGE])
+ROWS = {"A": ROWS_A, "B": ROWS_B, "C": ROWS_C, "D": ROWS_D}[PAGE]
+FACENUM = {"A": 60099, "B": 60098, "C": 60097, "D": 60096}[PAGE]
+OUT_BIN = os.path.join(HERE, {"A": "solar-debug.bin", "B": "solar-debug-b.bin", "C": "solar-probe-c.bin", "D": "solar-probe-d.bin"}[PAGE])
 
+# The watch REQUIRES a 0x01 background field or it won't activate the face ("didn't flash"). So use
+# a PLAIN BLACK background (visually "no background") — uncompressed (NONE), like every other blob.
 def build():
-    bg = Image.new("RGB", (W, H)); px = bg.load()
-    for y in range(H):
-        c = bg_col(y)
-        for x in range(W): px[x, y] = c
-    d = ImageDraw.Draw(bg); lf = ImageFont.truetype(F_LBL, 13)
-    for i, (label, fields, color, inj) in enumerate(ROWS):
+    shutil.rmtree(OUT, ignore_errors=True); os.makedirs(OUT)   # WIPE stale glyphs — dawft globs the
+    # folder, so leftovers from prior builds corrupt blob assembly (empty/garbled blobs). MUST clean.
+    bg = Image.new("RGB", (W, H))          # solid black (BG_TOP/BG_BOT are black)
+    d = ImageDraw.Draw(bg); lf = ImageFont.truetype(F_LBL, 12)
+    for i, (label, fields, color, inj) in enumerate(ROWS):     # tiny labels so the probe is readable
         y = ROW_Y0 + i * (ROW_H + ROW_GAP)
-        d.text((5, y + ROW_H / 2 - 7), label, font=lf, fill=(STAR if inj else LBL))
-        if inj: d.text((80, y + ROW_H / 2 - 7), "*", font=lf, fill=STAR)
-    d.text((FIELD_X + 2 * DIGW, ROW_Y0 + ROW_H / 2 - 8), ":", font=ImageFont.truetype(F_BOLD, 15), fill=DIG)  # clock colon
-    bg.save(os.path.join(OUT, "bg000.bmp"))
+        d.text((4, y + ROW_H / 2 - 7), label, font=lf, fill=(STAR if inj else LBL))
+    bg.save(os.path.join(OUT, "000.bmp"))      # bg = blob 000, INDEX-named
 
-    blobs, fi = 1, 0
+    # INDEX-based blobs + faceData WITHOUT per-field filenames (like the seed / build_tou). dawft
+    # then packs blob N from {N}.bmp regardless of field type — so UNKNOWN codes get ALL their frames
+    # (the filename+auto-increment mode only packed frame 0 for unknown codes -> empty blobs -> garble).
+    blobs = 1
     face = ["fileType       C", "fileID         0x81", "", f"faceNumber     {FACENUM}", "",
-            "#              TYPE  INDEX      X    Y    W    H    FILENAME",
-            "faceData       0x01    000      0    0  240  284    bg000.bmp   # BACKGROUND"]
+            "#              TYPE  INDEX      X    Y    W    H",
+            "faceData       0x01    000      0    0  240  284          # BACKGROUND (plain black)"]
     for i, (label, fields, color, inj) in enumerate(ROWS):
         y = ROW_Y0 + i * (ROW_H + ROW_GAP)
         fx = FIELD_X
         for (ftype, bw, texts) in fields:
             oidx = blobs
-            base = "z" + chr(ord('a') + fi) + chr(ord('a') + fi)   # zaa, zbb, … clean letter base
-            for k, t in enumerate(texts):
-                tile(t, bw, ROW_H, y, color).save(os.path.join(OUT, f"{base}{k:03d}.bmp"))
-            face.append(f"faceData       0x{ftype:02x}    {oidx:03d}    {fx:>3}  {y:>3}   {bw}   {ROW_H}    {base}000.bmp   # {label}")
-            blobs += len(texts); fx += bw + 3
-            if ftype == 0x41: fx += 8            # gap for the baked clock colon
-            fi += 1
+            for t in texts:
+                tile(t, bw, ROW_H, y, color).save(os.path.join(OUT, f"{blobs:03d}.bmp"))   # INDEX-named
+                blobs += 1
+            face.append(f"faceData       0x{ftype:02x}    {oidx:03d}    {fx:>3}  {y:>3}   {bw}   {ROW_H}          # {label}")
+            fx += bw + 3
     face += ["", "#             INDEX  CTYPE"]
-    face += [f"blobCompression {j:03d}  NONE" for j in range(blobs)]   # ALL uncompressed
-    ndata = sum(len(f[1]) for f in ROWS) + 1
+    face += [f"blobCompression {j:03d}  NONE" for j in range(blobs)]   # ALL uncompressed (incl. black bg)
+    ndata = sum(len(f[1]) for f in ROWS) + 1   # +1 for the 0x01 background field
     face.insert(2, f"dataCount      {ndata}")
     face.insert(3, f"blobCount      {blobs}")
     with open(os.path.join(OUT, "watchface.txt"), "w") as f:
