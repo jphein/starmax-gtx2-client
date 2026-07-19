@@ -61,10 +61,12 @@ def tile(text, w, h, y0, color, size=FONT):
     return out
 
 D = [str(n) for n in range(10)]
+WT = D + ["-", "°", "°"]               # WEATHER_TEMP glyph set (0-9, minus, 2 unit slots)
 WEEK = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
 MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
 # (label, [(type, box_w, glyph_texts)], color, injectable)
-ROWS = [
+# PAGE A — core value fields (all confirmed to render clean, uncompressed).
+ROWS_A = [
     ("TIME",  [(0x40, DIGW, D), (0x41, DIGW, D), (0x43, DIGW, D), (0x44, DIGW, D)], DIG, False),
     ("AM/PM", [(0x45, 34, ["AM"]), (0x46, 34, ["PM"])], DIG, False),
     ("D/M/Y", [(0x30, DIGW, D), (0x11, DIGW, D), (0x12, DIGW, D)], DIG, False),
@@ -75,9 +77,36 @@ ROWS = [
     ("KCAL",  [(0x68, DIGW, D)], DIG, False),
     ("DIST",  [(0xA2, DIGW, D)], DIG, False),
     ("BATT",  [(0xD2, DIGW, D)], DIG, False),
-    ("WTEMP", [(0xD7, DIGW, D + ["-", "°", "°"])], INJ, True),
+    ("WTEMP", [(0xD7, DIGW, WT)], INJ, True),
     ("GOAL",  [(0x76, DIGW, D)], INJ, True),
 ]
+# PAGE B — the OTHER text/glyph field types (alignment variants CA/RA, alt-glyph B sets, alt
+# date glyphs, units, separator, weather-temp variants). No bespoke art needed. faceNumber 60098.
+ROWS_B = [
+    ("SEP",     [(0xF0, DIGW, [":"])], DIG, False),          # static separator
+    ("MONNUM_B",[(0x6B, DIGW, D)], DIG, False),              # MONTH_NUM_B (alt glyphs)
+    ("DAYNUM_B",[(0x6C, DIGW, D)], DIG, False),              # DAY_NUM_B
+    ("YEAR",    [(0x12, DIGW, D)], DIG, False),              # (already in A, re-confirm here for CA/RA context)
+    ("STEP_CA", [(0x63, DIGW, D)], DIG, False),              # STEPS centre-aligned
+    ("STEP_RA", [(0x64, DIGW, D)], DIG, False),              # STEPS right-aligned
+    ("STEP_B",  [(0x72, DIGW, D)], DIG, False),              # STEPS_B (alt glyph)
+    ("HR_CA",   [(0x66, DIGW, D)], DIG, False),
+    ("HR_RA",   [(0x67, DIGW, D)], DIG, False),
+    ("KCAL_B",  [(0x92, DIGW, D)], DIG, False),
+    ("DIST_CA", [(0xA3, DIGW, D)], DIG, False),
+    ("DIST_RA", [(0xA4, DIGW, D)], DIG, False),
+    ("DIST_KM", [(0xA5, 34, ["KM"])], DIG, False),           # unit glyph
+    ("DIST_MI", [(0xA6, 34, ["MI"])], DIG, False),           # unit glyph
+    ("BATT_CA", [(0xD3, DIGW, D)], DIG, False),
+    ("BATT_RA", [(0xD4, DIGW, D)], DIG, False),
+    ("WT_CA*",  [(0xD8, DIGW, WT)], INJ, True),              # WEATHER_TEMP_CA (injectable)
+    ("WT_RA*",  [(0xD9, DIGW, WT)], INJ, True),              # WEATHER_TEMP_RA (injectable)
+]
+import sys
+PAGE = (sys.argv[1] if len(sys.argv) > 1 else "A").upper()
+ROWS = {"A": ROWS_A, "B": ROWS_B}[PAGE]
+FACENUM = {"A": 60099, "B": 60098}[PAGE]
+OUT_BIN = os.path.join(HERE, "solar-debug.bin" if PAGE == "A" else "solar-debug-b.bin")
 
 def build():
     bg = Image.new("RGB", (W, H)); px = bg.load()
