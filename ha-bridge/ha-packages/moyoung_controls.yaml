@@ -40,8 +40,12 @@ script:
       - variables: { dev: "{{ device_id(states('input_select.moyoung_target')) }}" }
       - condition: template
         value_template: "{{ dev not in [none, '', 'unknown'] }}"
+      - action: input_boolean.turn_on            # hold the BLE lock so periodic drivers pause
+        target: { entity_id: input_boolean.moyoung_busy }
       - action: moyoung.upload_face
         data: { device_id: "{{ dev }}", path: /media/moyoung/solar-hero5.bin }
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.moyoung_busy }
   moyoung_ctl_identify:
     alias: "MoYoung: identify (target — flash its name)"
     sequence:
@@ -71,8 +75,12 @@ script:
       - variables: { dev: "{{ device_id(states('input_select.moyoung_target')) }}" }
       - condition: template
         value_template: "{{ dev not in [none, '', 'unknown'] and (face_path | default('')) != '' }}"
+      - action: input_boolean.turn_on            # hold the BLE lock so periodic drivers pause
+        target: { entity_id: input_boolean.moyoung_busy }
       - action: moyoung.upload_face
         data: { device_id: "{{ dev }}", path: "{{ face_path }}" }
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.moyoung_busy }
 
 automation:
   # Keep the target picker's options == the current moyoung watch names (auto-adds new watches).

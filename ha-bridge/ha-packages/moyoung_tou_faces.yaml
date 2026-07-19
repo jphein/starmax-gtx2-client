@@ -35,6 +35,9 @@ script:
       # only run when the period is valid AND the fleet isn't already on it
       - condition: template
         value_template: "{{ period in face_map and states('input_text.moyoung_displayed_tou') != period }}"
+      # hold the BLE lock across the flash loop so the /5s watts + SoC drivers pause (no contention)
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.moyoung_busy }
       - repeat:
           for_each: "{{ watches }}"
           sequence:
@@ -54,6 +57,9 @@ script:
                   data: { device_id: "{{ repeat.item }}", temp: "{{ soc }}" }
                 - action: moyoung.set_goal
                   data: { device_id: "{{ repeat.item }}", steps: "{{ watts }}" }
+      # release the BLE lock so the periodic drivers resume
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.moyoung_busy }
       # record the fleet's applied period so we don't re-flash it every self-heal tick
       - action: input_text.set_value
         target:

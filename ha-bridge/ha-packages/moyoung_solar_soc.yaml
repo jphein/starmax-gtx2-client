@@ -38,6 +38,15 @@ input_number:
     icon: mdi:history
     mode: box
 
+input_boolean:
+  # BLE serialization lock. A flash (upload_face) holds the watch connection for minutes; the
+  # periodic drivers MUST NOT push during that window or they contend for the radio and can drop the
+  # connection / overload HA (the GTX2 radio-contention failure). Flash scripts set this on/off; the
+  # SoC + watts drivers skip while it's on. A safety automation force-clears it after 8 min.
+  moyoung_busy:
+    name: "MoYoung BLE busy (flashing)"
+    icon: mdi:bluetooth-transfer
+
 input_select:
   # Which sensor drives the SoC hero (WEATHER_TEMP). Auto-populated with device_class=battery sensors.
   moyoung_soc_source:
@@ -118,8 +127,9 @@ automation:
           soc: "{{ [[ states(source) | float(0) | round(0) | int, 127 ] | min, -128 ] | max }}"
           watches: >-
             {{ integration_entities('moyoung') | map('device_id') | reject('none') | unique | list }}
+      # skip if a flash holds the BLE connection (serialization lock) or the source is invalid
       - condition: template
-        value_template: "{{ source not in ['unknown','unavailable','none',''] and states(source) not in ['unknown','unavailable','none',''] }}"
+        value_template: "{{ is_state('input_boolean.moyoung_busy', 'off') and source not in ['unknown','unavailable','none',''] and states(source) not in ['unknown','unavailable','none',''] }}"
       - repeat:
           for_each: "{{ watches }}"
           sequence:
@@ -162,9 +172,10 @@ automation:
           last: "{{ states('input_number.moyoung_watts_last') | int(-1) }}"
           watches: >-
             {{ integration_entities('moyoung') | map('device_id') | reject('none') | unique | list }}
-      # gate: valid source AND the value changed since the last push (else re-check in 5s, no delay)
+      # gate: NOT flashing (BLE lock) AND valid source AND value changed since last push
+      # (else re-check in 5s, no delay). The lock stops the /5s push contending with a flash.
       - condition: template
-        value_template: "{{ source not in ['unknown','unavailable','none',''] and states(source) not in ['unknown','unavailable','none',''] and watts != last }}"
+        value_template: "{{ is_state('input_boolean.moyoung_busy', 'off') and source not in ['unknown','unavailable','none',''] and states(source) not in ['unknown','unavailable','none',''] and watts != last }}"
       - repeat:
           for_each: "{{ watches }}"
           sequence:
@@ -182,3 +193,16 @@ automation:
       # THROTTLE: hold the slot for the configured interval (read live -> slider changes apply at once)
       - delay:
           seconds: "{{ states('input_number.moyoung_watts_interval') | int(5) }}"
+
+  # ── Safety: force-clear the BLE busy lock if a flash left it stuck ON > 8 min ───────────────────
+  - id: moyoung_busy_safety_clear
+    alias: "MoYoung: clear stuck BLE busy lock"
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: input_boolean.moyoung_busy
+        to: "on"
+        for: "00:08:00"
+    action:
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.moyoung_busy }
