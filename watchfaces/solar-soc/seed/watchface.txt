@@ -1,0 +1,130 @@
+fileType        C
+fileID          0x81
+dataCount       18
+blobCount       103
+faceNumber      60004
+
+#               TYPE  INDEX      X    Y    W    H
+faceData        0x01    000      0    0  240  284          # BACKGROUND     
+faceData        0x47    001    192  178   13   17          # UNKNOWN        
+faceData        0x48    001    207  178   13   17          # UNKNOWN        
+faceData        0x43    011    117  155   33   44          # TIME_M1        
+faceData        0x44    011    155  155   33   44          # TIME_M2        
+faceData        0x40    092     16  155   34   44          # TIME_H1        
+faceData        0x41    011     54  155   33   44          # TIME_H2        
+faceData        0x83    021     53  258    9   12          # HR_B_CA        
+faceData        0x93    031    187  258    9   12          # KCAL_B_CA      
+faceData        0x73    031    121  258    9   12          # STEPS_B_CA     
+faceData        0x45    041    193  157   26   18          # TIME_AM        
+faceData        0x46    042    193  157   26   18          # TIME_PM        
+faceData        0xd3    043    207    9   10   14          # BATT_CA        
+faceData        0xd8    053    120   90   24   36          # WEATHER_TEMP_CA
+faceData        0x60    066     54  203   40   16          # DAY_NAME       
+faceData        0x30    073    158  203   12   16          # DAY_NUM        
+faceData        0x11    073    114  203   12   16          # MONTH_NUM      
+faceData        0xd6    083     11  119   19   19          # UNKNOWN        
+
+#             INDEX  CTYPE
+blobCompression 000  RLE_LINE          0      8895
+blobCompression 001  NONE           8895       442
+blobCompression 002  NONE           9337       442
+blobCompression 003  NONE           9779       442
+blobCompression 004  NONE          10221       442
+blobCompression 005  NONE          10663       442
+blobCompression 006  NONE          11105       442
+blobCompression 007  NONE          11547       442
+blobCompression 008  NONE          11989       442
+blobCompression 009  NONE          12431       442
+blobCompression 010  NONE          12873       442
+blobCompression 011  RLE_LINE      13315      1716
+blobCompression 012  RLE_LINE      15031       936
+blobCompression 013  RLE_LINE      15967      1161
+blobCompression 014  RLE_LINE      17128      1368
+blobCompression 015  RLE_LINE      18496      1446
+blobCompression 016  RLE_LINE      19942      1266
+blobCompression 017  RLE_LINE      21208      1626
+blobCompression 018  RLE_LINE      22834      1020
+blobCompression 019  RLE_LINE      23854      1572
+blobCompression 020  RLE_LINE      25426      1461
+blobCompression 021  NONE          26887       216
+blobCompression 022  NONE          27103       216
+blobCompression 023  NONE          27319       216
+blobCompression 024  NONE          27535       216
+blobCompression 025  NONE          27751       216
+blobCompression 026  NONE          27967       216
+blobCompression 027  NONE          28183       216
+blobCompression 028  NONE          28399       216
+blobCompression 029  NONE          28615       216
+blobCompression 030  NONE          28831       216
+blobCompression 031  NONE          29047       216
+blobCompression 032  NONE          29263       216
+blobCompression 033  NONE          29479       216
+blobCompression 034  NONE          29695       216
+blobCompression 035  NONE          29911       216
+blobCompression 036  NONE          30127       216
+blobCompression 037  NONE          30343       216
+blobCompression 038  NONE          30559       216
+blobCompression 039  NONE          30775       216
+blobCompression 040  NONE          30991       216
+blobCompression 041  NONE          31207       936
+blobCompression 042  NONE          32143       936
+blobCompression 043  NONE          33079       280
+blobCompression 044  NONE          33359       280
+blobCompression 045  NONE          33639       280
+blobCompression 046  NONE          33919       280
+blobCompression 047  NONE          34199       280
+blobCompression 048  NONE          34479       280
+blobCompression 049  NONE          34759       280
+blobCompression 050  NONE          35039       280
+blobCompression 051  NONE          35319       280
+blobCompression 052  NONE          35599       280
+blobCompression 053  NONE          35879      1728
+blobCompression 054  NONE          37607      1728
+blobCompression 055  NONE          39335      1728
+blobCompression 056  NONE          41063      1728
+blobCompression 057  NONE          42791      1728
+blobCompression 058  NONE          44519      1728
+blobCompression 059  NONE          46247      1728
+blobCompression 060  NONE          47975      1728
+blobCompression 061  NONE          49703      1728
+blobCompression 062  NONE          51431      1728
+blobCompression 063  NONE          53159      1728
+blobCompression 064  NONE          54887      3456
+blobCompression 065  NONE          58343      3456
+blobCompression 066  NONE          61799      1280
+blobCompression 067  NONE          63079      1280
+blobCompression 068  NONE          64359      1280
+blobCompression 069  NONE          65639      1280
+blobCompression 070  NONE          66919      1280
+blobCompression 071  NONE          68199      1280
+blobCompression 072  NONE          69479      1280
+blobCompression 073  NONE          70759       384
+blobCompression 074  NONE          71143       384
+blobCompression 075  NONE          71527       384
+blobCompression 076  NONE          71911       384
+blobCompression 077  NONE          72295       384
+blobCompression 078  NONE          72679       384
+blobCompression 079  NONE          73063       384
+blobCompression 080  NONE          73447       384
+blobCompression 081  NONE          73831       384
+blobCompression 082  NONE          74215       384
+blobCompression 083  NONE          74599       722
+blobCompression 084  NONE          75321       722
+blobCompression 085  NONE          76043       722
+blobCompression 086  NONE          76765       722
+blobCompression 087  NONE          77487       722
+blobCompression 088  NONE          78209       722
+blobCompression 089  NONE          78931       722
+blobCompression 090  NONE          79653       722
+blobCompression 091  NONE          80375       722
+blobCompression 092  NONE          81097      2992
+blobCompression 093  NONE          84089      2992
+blobCompression 094  NONE          87081      2992
+blobCompression 095  NONE          90073      2992
+blobCompression 096  NONE          93065      2992
+blobCompression 097  NONE          96057      2992
+blobCompression 098  NONE          99049      2992
+blobCompression 099  NONE         102041      2992
+blobCompression 100  NONE         105033      2992
+blobCompression 101  NONE         108025      2992
+blobCompression 102  RLE_LINE     111017      4576

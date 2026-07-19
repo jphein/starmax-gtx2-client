@@ -38,7 +38,7 @@ from PIL import Image, ImageDraw, ImageFont
 import build_hero as bh
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SEED = os.path.join(HERE, "build5")          # hero5 build dir -> source of watchface.txt
+SEED = os.path.join(HERE, "seed")   # recovered 18-field SEED (dawft-dumped from a shipping face; COMMITTED so the pipeline never loses it again)
 DAWFT = "/home/jp/Projects/smartwatch/scratch/moy-probe/dawft/dawft"
 SHIFT = 18                                    # hero5 sun+hero down-shift
 
