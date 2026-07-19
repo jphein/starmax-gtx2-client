@@ -76,6 +76,13 @@ SPARK_IDX = 102                               # HAND_SEC blob (spark variant onl
 AMPM_X, AMPM_Y, AMPM_W, AMPM_H, AMPM_FONT = 193, 157, 26, 18, 14
 # SPARK hand tile: pivot = bottom-centre = face centre (120,142); spark near the top -> orbits rim.
 SPARK_X, SPARK_Y, SPARK_W, SPARK_H = 105, 22, 30, 120
+# --- WATTS (live grid power) via STEPS_GOAL (0x76), injected by moyoung.set_goal (now that GOAL
+# renders clean uncompressed). At the very BOTTOM, below the panel; digits left-aligned, "W" baked
+# to the right. Non-spark only: glyphs repurpose the old preview slot (102..111); preview -> 112.
+GOAL_BASE = 102                               # 10 watts-digit glyphs 102..111 (repurpose old preview slot)
+GOAL_X, GOAL_Y, GOAL_DW, GOAL_H, GOAL_FONT = 70, 264, 14, 17, 15   # EVEN width (stride-safe NONE, per the
+                                              # date-digit alignment fix); left-aligned digits grow right
+WATT_LBL_X = 158                              # baked "W" unit, clear of the digits (≤5 digits) and blank metrics
 FACE_CX, FACE_CY = 120, 142
 
 
@@ -174,6 +181,11 @@ def build_scene_and_motifs(t):
                         fill=t["PILL_FILL"], outline=t["PILL_BORDER"], width=1)
     d.text((120 - tw / 2 - tb[0], LBL_YC - th / 2 - tb[1]), t["label"], font=f, fill=t["LBL_RGB"])
 
+    # baked "W" unit for the live grid-WATTS row (the STEPS_GOAL digits render just left of it @ GOAL_Y)
+    wf = ImageFont.truetype(bh.F_BOLD, 14)
+    wbb = d.textbbox((0, 0), "W", font=wf)
+    d.text((WATT_LBL_X, GOAL_Y + GOAL_H / 2 - (wbb[3] - wbb[1]) / 2 - wbb[1]), "W", font=wf, fill=t["HERO_RGB"])
+
     im.save(os.path.join(bh.BUILD, "000.bmp"))
     bh._bg_cache.clear()                 # bg_col samples col-0 (sky) -> unaffected by centred motifs
 
@@ -214,6 +226,17 @@ def build_h1_set(t):
                                        bh.F_BOLD, bh.CLOCK_FONT, t["CLOCK_RGB"]), H1_BASE + n)
         else:
             bh.save_blob(blank, H1_BASE + n)
+
+
+def build_goal(t):
+    """Live grid-WATTS digits via STEPS_GOAL (0x76), injected by moyoung.set_goal (renders clean
+    uncompressed — the GTX2 live-kW pattern, now on the MoYoung). Left-aligned at the very BOTTOM,
+    below the panel; the "W" unit is baked into the scene. Blobs GOAL_BASE..GOAL_BASE+9 repurpose the
+    old preview slot, so the preview renumbers to the new last index. HERO colour so the watts read
+    as the face's headline metric alongside the SoC hero."""
+    for n in range(10):
+        bh.save_blob(bh.glyph_tile(str(n), GOAL_DW, GOAL_H, GOAL_Y, bh.F_BOLD, GOAL_FONT, t["HERO_RGB"]),
+                     GOAL_BASE + n)
 
 
 def build_spark(t):
@@ -283,13 +306,17 @@ def write_watchface(build_dir, facenum, datacount, blobcount, spark, preview_idx
             out.append(ln)
             if spark:
                 out.append(f"faceData        0xF3    {SPARK_IDX:03d}    {SPARK_X}   {SPARK_Y}   {SPARK_W}  {SPARK_H}          # HAND_SEC (EXPLORATORY spark; pivot=face-centre {FACE_CX},{FACE_CY})")
-        elif tk[:1] == ["blobCompression"] and tk[1] == "092":
-            continue                          # drop old preview line; re-emitted below
+            else:
+                out.append(f"faceData        0x76    {GOAL_BASE:03d}     {GOAL_X}  {GOAL_Y}   {GOAL_DW}   {GOAL_H}          # STEPS_GOAL -> live grid WATTS (moyoung.set_goal); left-aligned, baked 'W'")
+        elif tk[:1] == ["blobCompression"] and tk[1] in ("092", "102"):
+            continue                          # drop seed's 092 + 102 (old preview) lines; re-emitted below
         else:
             out.append(ln)
-    # append new blob compression lines (ascending), preview LAST
-    for i in range(92, 102):
-        out.append(f"blobCompression {i:03d}  NONE")           # H1 set: even width -> NONE (stride-safe), raw exact blank
+    # append new blob compression lines (ascending), preview LAST. H1 set is 092-101 always; the
+    # non-spark path also carries the GOAL watts glyphs 102-111 (spark reuses 102 for HAND_SEC).
+    hi = 102 if spark else GOAL_BASE + 10      # non-spark: 92..111 (H1 + watts); spark: 92..101 (H1 only)
+    for i in range(92, hi):
+        out.append(f"blobCompression {i:03d}  NONE")           # even-width value glyphs -> NONE (stride-safe)
     if spark:
         out.append(f"blobCompression {SPARK_IDX:03d}  RLE_LINE")  # spark: mostly-black flat rows crush under RLE
     out.append(f"blobCompression {preview_idx:03d}  RLE_LINE") # preview (last blob)
@@ -300,9 +327,11 @@ def build_theme(t, spark=False):
     tag = "-spark" if spark else ""
     name = t["name"] + ("_spark" if spark else "")
     facenum = t["spark_facenum"] if spark else t["facenum"]
-    datacount = 19 if spark else 18
-    blobcount = 104 if spark else 103
-    preview_idx = 103 if spark else 102
+    # non-spark: +1 field (GOAL watts) & +10 blobs (watts digits, preview -> last); spark: +1 field
+    # (HAND_SEC) & +1 blob. Both land at dataCount 19.
+    datacount = 19
+    blobcount = 104 if spark else 113
+    preview_idx = 103 if spark else 112
     out_face = t["face"].replace(".bin", f"{tag}.bin")
 
     build_dir = os.path.join(HERE, f"build_{name}")
@@ -323,6 +352,8 @@ def build_theme(t, spark=False):
     build_h1_set(t)                      # 092-101 dedicated H1   (redesign #1)
     if spark:
         build_spark(t)                   # 102 HAND_SEC           (redesign #4, exploratory)
+    else:
+        build_goal(t)                    # 102-111 live grid WATTS (STEPS_GOAL 0x76)
     write_watchface(build_dir, facenum, datacount, blobcount, spark, preview_idx)
 
     out_bin = os.path.join(HERE, out_face)

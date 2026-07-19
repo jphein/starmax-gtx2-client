@@ -27,6 +27,11 @@ __pycache__/
 /watchfaces/*
 # ...except our own authored faces (original source + build recipe, not vendor samples)
 !/watchfaces/solar-soc/
+# ...but NOT the reproducible build-output dirs (regenerated from seed/ + build_*.py; only the
+# committed .bin artifacts + source/recipe are tracked). Keeps `git status` clean.
+/watchfaces/solar-soc/build5/
+/watchfaces/solar-soc/build_*/
+/watchfaces/solar-soc/debug-glyphs/
 
 # Agent working files / reproducible decoders (outputs promoted to docs/)
 /scratch/
