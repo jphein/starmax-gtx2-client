@@ -29,8 +29,9 @@ script:
           period: "{{ states('sensor.pge_tou_tier') }}"
           watches: >-
             {{ integration_entities('moyoung') | map('device_id') | reject('none') | unique | list }}
-          soc: "{{ [[ states('sensor.epever_battery_soc') | float(85) | round | int, 0] | max, 100] | min }}"
-          watts: "{{ [[ states('sensor.total_grid_power') | float(0) | round | int, 0] | max, 100000] | min }}"
+          # read the SAME configurable sources as the live driver (moyoung_solar_soc.yaml pickers)
+          soc: "{{ [[ states(states('input_select.moyoung_soc_source')) | float(85) | round | int, 0] | max, 100] | min }}"
+          watts: "{{ [[ states(states('input_select.moyoung_watts_source')) | float(0) | round | int, 0] | max, 100000] | min }}"
       # only run when the period is valid AND the fleet isn't already on it
       - condition: template
         value_template: "{{ period in face_map and states('input_text.moyoung_displayed_tou') != period }}"

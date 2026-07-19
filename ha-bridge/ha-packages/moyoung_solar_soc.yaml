@@ -1,60 +1,125 @@
-# ── MoYoung "Solar SoC" watch face — live driver (SoC + grid WATTS) ──────────────────
-# Paints the solar-battery State-of-Charge onto the custom Solar SoC / TOU faces (watchfaces/
-# solar-soc/). The face's hero is a WEATHER_TEMP_CA field whose two "unit" glyphs are drawn as "%",
-# so the injected value renders as e.g. "78%". We drive it with `moyoung.weather` (temp ->
-# WEATHER_TEMP), exactly like the grid-kW example in moyoung_inject.yaml.
+# ── MoYoung "Solar SoC" watch face — live driver (SoC + grid WATTS), HA-configurable sources ──────
+# Paints two live numbers onto the custom Solar SoC / TOU faces (watchfaces/solar-soc/):
+#   • SoC%  → WEATHER_TEMP (0xd8), the big hero, via `moyoung.weather` (rendered "NN%").
+#   • WATTS → STEPS_GOAL (0x76), the bottom "NNNN W" row, via `moyoung.set_goal`.
 #
-# SECOND METRIC — live grid WATTS (the GTX2 live-kW pattern, on the MoYoung): the redesigned TOU
-# faces carry a STEPS_GOAL (0x76) field baked at the very bottom ("NNNN W", below the solar panel),
-# painted with `moyoung.set_goal` (steps -> STEPS_GOAL). STEPS_GOAL has no minus glyph, so grid
-# EXPORT clamps to 0 (honest "not burning grid"). TWO automations drive it:
-#   1. `moyoung_solar_soc_live` (below) re-asserts watts alongside SoC on SoC-change / /30 / start —
-#      cheap belt-and-suspenders so the value survives a reconnect, riding the SoC connection.
-#   2. `moyoung_push_grid_watts` (below) FOLLOWS grid-power changes for live watts, throttled to at
-#      most one push per 2 min (mode:single + trailing delay drops intermediate changes) so it never
-#      floods this control-only, signal-weak watch.
+# BOTH sources are CONFIGURABLE from the dashboard — pick any sensor from the auto-populated
+# dropdowns (input_select.moyoung_soc_source / _watts_source), so you can swap the 48V EPEver pack
+# for the GoodWe/BMW-i3 SoC, or grid power for solar production, with no YAML edit. The pickers
+# auto-fill from device_class battery (SoC) and device_class power (watts) sensors.
 #
-# The SoC push fires on every SoC change (live), plus a periodic + on-start re-assert so the values
-# (and the clock) survive a watch reconnect.
-#
-#   ┌── TO CHANGE THE SOURCE SENSOR (e.g. to the GoodWe/BMW-i3 System B SoC): ──────────────┐
-#   │  edit the entity in TWO places below — the state trigger `entity_id` and              │
-#   │  `variables: source`. Keep them identical.                                            │
-#   └───────────────────────────────────────────────────────────────────────────────────────┘
+# Two drivers, by cadence (a state trigger can't watch a templated entity, so both READ the picked
+# source rather than trigger on it):
+#   1. moyoung_solar_soc_live — SoC is a slow integer %, so a /5-min poll (+ start) is plenty; also
+#      re-syncs the clock. One small connection.
+#   2. moyoung_push_grid_watts — watts are live: a /5-s heartbeat reads the picked power sensor and
+#      pushes ONLY when the value changed, then holds for a CONFIGURABLE interval
+#      (input_number.moyoung_watts_interval, dashboard slider, 5-300s) via mode:single + trailing
+#      delay. So it tracks the grid near-live without flooding this control-only, signal-weak watch.
+# STEPS_GOAL has no minus glyph, so grid EXPORT clamps to 0 (honest "not burning grid").
+
+input_number:
+  # Live-watts push interval (seconds) — the MINIMUM seconds between watt pushes. Tunable from the
+  # dashboard: smaller = fresher but more BLE traffic on the signal-weak watch. Floor 5s.
+  moyoung_watts_interval:
+    name: "MoYoung watts push interval"
+    min: 5
+    max: 300
+    step: 5
+    unit_of_measurement: s
+    icon: mdi:timer-sync
+    mode: slider
+  # Internal: last watts value pushed, so the /5s heartbeat only pushes on change (not every tick).
+  moyoung_watts_last:
+    name: "MoYoung last watts pushed"
+    min: 0
+    max: 100000
+    step: 1
+    icon: mdi:history
+    mode: box
+
+input_select:
+  # Which sensor drives the SoC hero (WEATHER_TEMP). Auto-populated with device_class=battery sensors.
+  moyoung_soc_source:
+    name: "MoYoung SoC source"
+    options:
+      - sensor.epever_battery_soc
+    initial: sensor.epever_battery_soc
+    icon: mdi:battery-heart-variant
+  # Which sensor drives the watts row (STEPS_GOAL). Auto-populated with device_class=power sensors.
+  moyoung_watts_source:
+    name: "MoYoung watts source"
+    options:
+      - sensor.total_grid_power
+    initial: sensor.total_grid_power
+    icon: mdi:transmission-tower
+
+template:
+  # Live readout of whatever the watts picker points at — shown on the dashboard next to the slider.
+  - sensor:
+      - name: "MoYoung watts source value"
+        unique_id: moyoung_watts_source_value
+        unit_of_measurement: W
+        icon: mdi:flash
+        state: >-
+          {{ states(states('input_select.moyoung_watts_source')) | float(0) | round(0) | int }}
 
 automation:
-  - id: moyoung_solar_soc_live
-    alias: "MoYoung: push solar SoC% to watch face"
-    description: >-
-      Paint the 48V EPEver battery State-of-Charge onto the Solar SoC watch face's
-      WEATHER_TEMP hero (rendered as "NN%"), and keep the watch clock synced.
+  # ── Populate the source pickers from HA's battery/power sensors (start + hourly) ────────────────
+  - id: moyoung_populate_face_sources
+    alias: "MoYoung: populate face source pickers"
     mode: single
     max_exceeded: silent
     trigger:
-      - platform: state
-        entity_id: sensor.epever_battery_soc      # ◀ SOURCE SENSOR (change here + `source` below)
-        id: soc_change
+      - platform: homeassistant
+        event: start
       - platform: time_pattern
-        minutes: "/30"
+        hours: "/1"
+    action:
+      - variables:
+          # device_class battery = SoC/charge % sensors; always keep the current pick so it's preserved.
+          soc_opts: >-
+            {{ (states.sensor | selectattr('attributes.device_class', 'defined')
+                | selectattr('attributes.device_class', 'eq', 'battery')
+                | map(attribute='entity_id') | list
+                + [states('input_select.moyoung_soc_source')]) | unique | sort }}
+          watt_opts: >-
+            {{ (states.sensor | selectattr('attributes.device_class', 'defined')
+                | selectattr('attributes.device_class', 'eq', 'power')
+                | map(attribute='entity_id') | list
+                + [states('input_select.moyoung_watts_source')]) | unique | sort }}
+      - action: input_select.set_options
+        target: { entity_id: input_select.moyoung_soc_source }
+        data: { options: "{{ soc_opts }}" }
+      - action: input_select.set_options
+        target: { entity_id: input_select.moyoung_watts_source }
+        data: { options: "{{ watt_opts }}" }
+
+  # ── SoC hero (+ clock) — slow poll, reads the picked SoC source ─────────────────────────────────
+  - id: moyoung_solar_soc_live
+    alias: "MoYoung: push solar SoC% to watch face"
+    description: >-
+      Paint the picked battery State-of-Charge onto the Solar SoC face's WEATHER_TEMP hero
+      (rendered "NN%") and keep the watch clock synced. Source = input_select.moyoung_soc_source.
+    mode: single
+    max_exceeded: silent
+    trigger:
+      - platform: time_pattern
+        minutes: "/5"
         id: refresh
       - platform: homeassistant
         event: start
         id: ha_start
-    variables:
-      source: sensor.epever_battery_soc           # ◀ SOURCE SENSOR (keep identical to the trigger)
-    condition:
-      - condition: template
-        value_template: "{{ states(source) not in ['unknown', 'unavailable', 'none', ''] }}"
     action:
-      # clamp into the signed-byte range the protocol accepts (SoC is 0..100, so a no-op guard)
       - variables:
+          source: "{{ states('input_select.moyoung_soc_source') }}"
+          # clamp into the signed-byte range the protocol accepts (SoC 0..100 is a no-op guard, but
+          # this also lets a swapped-in temperature sensor render negatives).
           soc: "{{ [[ states(source) | float(0) | round(0) | int, 127 ] | min, -128 ] | max }}"
-          # live grid WATTS -> STEPS_GOAL (0x76). Clamp to [0, 100000]: STEPS_GOAL is unsigned, so
-          # grid export (negative) reads 0. Change the sensor here to retarget the watts readout.
-          watts: "{{ [[ states('sensor.total_grid_power') | float(0) | round(0) | int, 0 ] | max, 100000 ] | min }}"
           watches: >-
             {{ integration_entities('moyoung') | map('device_id') | reject('none') | unique | list }}
-      # MULTI-WATCH: push SoC (+ clock on refresh/start) to EVERY reachable moyoung watch.
+      - condition: template
+        value_template: "{{ source not in ['unknown','unavailable','none',''] and states(source) not in ['unknown','unavailable','none',''] }}"
       - repeat:
           for_each: "{{ watches }}"
           sequence:
@@ -70,50 +135,50 @@ automation:
                     temp: "{{ soc }}"
                     condition: sunny
                     city: "SoC"
-                # live grid WATTS onto the bottom STEPS_GOAL field ("NNNN W") — same connection
-                - action: moyoung.set_goal
-                  data:
-                    device_id: "{{ repeat.item }}"
-                    steps: "{{ watts }}"
                 - if:
                     - condition: template
-                      value_template: "{{ trigger.id in ['refresh', 'ha_start'] }}"
+                      value_template: "{{ trigger.id == 'ha_start' }}"
                   then:
                     - action: moyoung.set_time
                       data: { device_id: "{{ repeat.item }}" }
 
-  # ── LIVE grid WATTS — follow grid-power changes, throttled to ≤1 push / 2 min ──────────
+  # ── LIVE grid WATTS — /5s heartbeat, push on change, throttled to the configurable interval ──────
   - id: moyoung_push_grid_watts
     alias: "MoYoung: push live grid WATTS to watch face"
     description: >-
-      Live grid watts -> STEPS_GOAL (0x76) on the solar/TOU face, following grid-power changes.
-      mode:single + a trailing 2-min delay throttles it to at most one push per 2 minutes: a new
-      grid change during the delay is dropped (max_exceeded: silent), so it tracks the grid without
-      flooding the BLE-fragile watch. Pushes ONLY the watts (one command), not SoC/clock.
+      Read the picked power sensor (input_select.moyoung_watts_source) every 5s and push it to
+      STEPS_GOAL (0x76) ONLY when the value changed; then hold for input_number.moyoung_watts_interval
+      seconds (mode:single trailing delay drops ticks) so it tracks the grid near-live without
+      flooding the BLE-fragile watch. Pushes only the watts (one command).
     mode: single
     max_exceeded: silent
     trigger:
-      - platform: state
-        entity_id: sensor.total_grid_power        # ◀ WATTS SOURCE (keep identical to `watts` below)
-    condition:
-      - condition: template
-        value_template: "{{ states('sensor.total_grid_power') not in ['unknown', 'unavailable', 'none', ''] }}"
+      - platform: time_pattern
+        seconds: "/5"
     action:
       - variables:
-          watts: "{{ [[ states('sensor.total_grid_power') | float(0) | round(0) | int, 0 ] | max, 100000 ] | min }}"
+          source: "{{ states('input_select.moyoung_watts_source') }}"
+          watts: "{{ [[ states(source) | float(0) | round(0) | int, 0 ] | max, 100000 ] | min }}"
+          last: "{{ states('input_number.moyoung_watts_last') | int(-1) }}"
           watches: >-
             {{ integration_entities('moyoung') | map('device_id') | reject('none') | unique | list }}
+      # gate: valid source AND the value changed since the last push (else re-check in 5s, no delay)
+      - condition: template
+        value_template: "{{ source not in ['unknown','unavailable','none',''] and states(source) not in ['unknown','unavailable','none',''] and watts != last }}"
       - repeat:
           for_each: "{{ watches }}"
           sequence:
             - variables:
                 batt: "{{ device_entities(repeat.item) | select('search', '_battery') | first | default('') }}"
-            # skip watches that aren't reachable right now (one asleep watch isn't fatal)
             - if:
                 - condition: template
                   value_template: "{{ batt != '' and states(batt) not in ['unavailable', 'unknown'] }}"
               then:
                 - action: moyoung.set_goal
                   data: { device_id: "{{ repeat.item }}", steps: "{{ watts }}" }
-      # THROTTLE: hold the slot for 2 min so intermediate grid changes are dropped (mode:single)
-      - delay: "00:02:00"
+      - action: input_number.set_value
+        target: { entity_id: input_number.moyoung_watts_last }
+        data: { value: "{{ watts }}" }
+      # THROTTLE: hold the slot for the configured interval (read live -> slider changes apply at once)
+      - delay:
+          seconds: "{{ states('input_number.moyoung_watts_interval') | int(5) }}"

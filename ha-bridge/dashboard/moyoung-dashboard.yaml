@@ -121,6 +121,27 @@ views:
             name: Live TOU period
           - entity: input_text.moyoung_displayed_tou
             name: Face currently showing
+      - type: entities
+        title: "🔌 Face data sources & live watts"
+        entities:
+          - entity: input_select.moyoung_soc_source
+            name: SoC hero source → WEATHER_TEMP
+          - entity: input_select.moyoung_watts_source
+            name: Watts source → STEPS_GOAL
+          - type: divider
+          - entity: input_number.moyoung_watts_interval
+            name: Watts push interval (min gap)
+          - entity: automation.moyoung_push_live_grid_watts_to_watch_face
+            name: Live watts driver
+          - entity: sensor.moyoung_watts_source_value
+            name: Watts source now
+      - type: markdown
+        content: >
+          _Pick any battery sensor to drive the big **SoC%** hero and any power sensor to drive the
+          bottom **watts** row — the dropdowns auto-fill from HA's `battery`/`power` sensors, so you
+          can swap the EPEver pack for the GoodWe/BMW-i3 SoC (or grid power for solar production) with
+          no re-flash. The **push interval** slider (5–300 s) throttles how often live watts are sent
+          to the BLE-fragile watch._
       - type: grid
         columns: 3
         square: false
