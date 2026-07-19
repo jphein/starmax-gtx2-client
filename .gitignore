@@ -32,6 +32,10 @@ __pycache__/
 /watchfaces/solar-soc/build5/
 /watchfaces/solar-soc/build_*/
 /watchfaces/solar-soc/debug-glyphs/
+# throwaway probe/debug .bins (regenerated from build_debug.py; not shipped faces)
+/watchfaces/solar-soc/solar-probe-*.bin
+/watchfaces/solar-soc/solar-debug*.bin
+/watchfaces/solar-soc/solar-*-rle.bin
 
 # Agent working files / reproducible decoders (outputs promoted to docs/)
 /scratch/

@@ -41,6 +41,15 @@ weather:
       description: Up to 4 characters.
       selector:
         text:
+    pm25:
+      name: PM2.5 / AQI
+      description: Air-quality value (uint16). Sets have_pm25 and inserts pm2.5 into the weather packet.
+      example: 88
+      selector:
+        number:
+          min: 0
+          max: 500
+          mode: box
 
 notify:
   name: Notify

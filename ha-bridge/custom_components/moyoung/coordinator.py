@@ -185,13 +185,13 @@ class MoyoungCoordinator(DataUpdateCoordinator):
             await self._ensure_connected()
             await self._send_command(commands.CMD_SYNC_TIME, commands.time_payload(dt))
 
-    async def set_weather(self, temp: int, condition="sunny", city: str = "") -> None:
+    async def set_weather(self, temp: int, condition="sunny", city: str = "", pm25=None) -> None:
         cid = commands.WEATHER_CONDITIONS.get(condition, condition) if isinstance(condition, str) \
             else condition
         async with self._lock:
             await self._ensure_connected()
             await self._send_command(commands.CMD_SET_WEATHER_TODAY,
-                                     commands.weather_today_payload(temp, int(cid), city))
+                                     commands.weather_today_payload(temp, int(cid), city, pm25=pm25))
 
     async def notify(self, text: str, ntype: int = commands.NOTIFY_OTHER) -> None:
         async with self._lock:

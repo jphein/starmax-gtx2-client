@@ -81,11 +81,17 @@ def _field4(s: str) -> bytes:
 
 
 def weather_today_payload(temp: int, condition: int = WEATHER_CONDITIONS["sunny"],
-                          city: str = "", lunar: str = "") -> bytes:
-    """Today's weather. ``temp`` is a signed °C byte painted into the WEATHER_TEMP field."""
+                          city: str = "", lunar: str = "", pm25: Optional[int] = None) -> bytes:
+    """Today's weather. ``temp`` is a signed °C byte painted into the WEATHER_TEMP field. When
+    ``pm25`` is given, byte0 (have_pm25) is set and a uint16 pm2.5 is inserted after temp — probing
+    whether a face field (candidate 0xd5) displays it."""
     if not -128 <= temp <= 127:
         raise ValueError(f"temp must fit a signed byte (-128..127), got {temp}")
-    return (bytes([0, condition & 0xFF, temp & 0xFF]) + _field4(lunar) + _field4(city))
+    have = 1 if pm25 is not None else 0
+    head = bytes([have, condition & 0xFF, temp & 0xFF])
+    if have:
+        head += int(pm25).to_bytes(2, "big")
+    return head + _field4(lunar) + _field4(city)
 
 
 def notify_payload(text: str, ntype: int = NOTIFY_OTHER) -> bytes:

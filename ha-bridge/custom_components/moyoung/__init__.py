@@ -86,7 +86,8 @@ def _register_services(hass: HomeAssistant) -> None:
 
     async def weather(call: ServiceCall) -> None:
         await _guard(_resolve(hass, call).set_weather(
-            call.data["temp"], call.data.get("condition", "sunny"), call.data.get("city", "")))
+            call.data["temp"], call.data.get("condition", "sunny"), call.data.get("city", ""),
+            pm25=call.data.get("pm25")))
 
     async def notify(call: ServiceCall) -> None:
         title = call.data["title"]
@@ -149,6 +150,7 @@ def _register_services(hass: HomeAssistant) -> None:
         vol.Required("temp"): vol.All(vol.Coerce(int), vol.Range(min=-128, max=127)),
         vol.Optional("condition"): vol.In(list(commands.WEATHER_CONDITIONS)),
         vol.Optional("city"): cv.string,
+        vol.Optional("pm25"): vol.All(vol.Coerce(int), vol.Range(min=0, max=65535)),
     }))
     reg(DOMAIN, SERVICE_NOTIFY, notify, schema=vol.Schema({
         **_TARGET,
