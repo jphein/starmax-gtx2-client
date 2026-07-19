@@ -102,11 +102,22 @@ ROWS_B = [
     ("WT_CA*",  [(0xD8, DIGW, WT)], INJ, True),              # WEATHER_TEMP_CA (injectable)
     ("WT_RA*",  [(0xD9, DIGW, WT)], INJ, True),              # WEATHER_TEMP_RA (injectable)
 ]
+# PAGE C — PROBE: is 0xd6 a conditionId-driven, BLE-injectable WEATHER CONDITION ICON? Give it 8
+# frames = big digits 0..7; flash, then fire moyoung.weather condition=<0-7> and read which digit
+# lights (frame index == conditionId ⇒ 0xd6 is an 8-state injectable graphic). WTEMP+GOAL alongside
+# are the known-injectable sanity controls. faceNumber 60097. (condition map: cloudy0 foggy1
+# overcast2 rainy3 snowy4 sunny5 wind6 haze7)
+D8 = [str(n) for n in range(8)]
+ROWS_C = [
+    ("WICON", [(0xd6, 40, D8)], INJ, True),                  # 0xd6 weather condition icon, 8 frames
+    ("WTEMP", [(0xd7, DIGW, WT)], INJ, True),                # known injectable (weather temp)
+    ("GOAL",  [(0x76, DIGW, D)], INJ, True),                 # known injectable (set_goal)
+]
 import sys
 PAGE = (sys.argv[1] if len(sys.argv) > 1 else "A").upper()
-ROWS = {"A": ROWS_A, "B": ROWS_B}[PAGE]
-FACENUM = {"A": 60099, "B": 60098}[PAGE]
-OUT_BIN = os.path.join(HERE, "solar-debug.bin" if PAGE == "A" else "solar-debug-b.bin")
+ROWS = {"A": ROWS_A, "B": ROWS_B, "C": ROWS_C}[PAGE]
+FACENUM = {"A": 60099, "B": 60098, "C": 60097}[PAGE]
+OUT_BIN = os.path.join(HERE, {"A": "solar-debug.bin", "B": "solar-debug-b.bin", "C": "solar-probe-c.bin"}[PAGE])
 
 def build():
     bg = Image.new("RGB", (W, H)); px = bg.load()
@@ -122,7 +133,7 @@ def build():
     bg.save(os.path.join(OUT, "bg000.bmp"))
 
     blobs, fi = 1, 0
-    face = ["fileType       C", "fileID         0x81", "", "faceNumber     60099", "",
+    face = ["fileType       C", "fileID         0x81", "", f"faceNumber     {FACENUM}", "",
             "#              TYPE  INDEX      X    Y    W    H    FILENAME",
             "faceData       0x01    000      0    0  240  284    bg000.bmp   # BACKGROUND"]
     for i, (label, fields, color, inj) in enumerate(ROWS):
@@ -145,7 +156,7 @@ def build():
     with open(os.path.join(OUT, "watchface.txt"), "w") as f:
         f.write("\n".join(face) + "\n")
 
-    out_bin = os.path.join(HERE, "solar-debug.bin")
+    out_bin = OUT_BIN
     r = subprocess.run([DAWFT, "create", f"folder={OUT}", "fileType=C", out_bin], capture_output=True, text=True)
     if r.stderr.strip(): print(r.stderr[-300:])
     print("fields:", ndata - 1, "| blobs:", blobs, "| ->", os.path.getsize(out_bin) if os.path.exists(out_bin) else "FAILED", "bytes")
