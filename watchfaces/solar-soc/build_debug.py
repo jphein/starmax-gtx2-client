@@ -35,8 +35,8 @@ BG_TOP, BG_BOT = (14, 20, 34), (6, 9, 16)
 DIG_RGB, INJ_RGB, LBL_RGB, STAR_RGB = (226, 236, 248), (255, 201, 74), (120, 150, 190), (255, 150, 90)
 POSTERIZE = 8
 
-ROW_Y0, ROW_H, ROW_GAP = 8, 24, 3           # 9 rows -> 8 + 9*27 = 251 < 284
-DIGW, FIELD_X = 17, 108                       # digit cell width; fields start here
+ROW_Y0, ROW_H, ROW_GAP = 8, 34, 4            # 7 rows -> 8 + 7*38 = 274 < 284
+DIGW, FIELD_X, DIG_FONT = 28, 104, 30         # BIG digit cells (tiny glyphs mis-decode on ERJ3)
 
 def _clamp(v): return max(0, min(255, int(round(v))))
 def bg_col(y):
@@ -60,16 +60,16 @@ def _tile(text, w, h, y0, font_path, size, color):
 
 # (type, label, glyph_texts, color)  — glyph_texts drives how many blobs + what they render
 DIGITS = [str(n) for n in range(10)]
+# Trimmed to 7 rows so the digits are BIG (small glyphs render as colored pixels on the ERJ3).
+# Covers the two injectables + the main sensors + clock; add DATE/DIST back once these render.
 ROWS = [
     ("TIME",   [(0x40, DIGITS), (0x41, DIGITS), (0x43, DIGITS), (0x44, DIGITS)], DIG_RGB, False),
-    ("DATE",   [(0x30, DIGITS), (0x11, DIGITS)], DIG_RGB, False),
     ("STEPS",  [(0x62, DIGITS)], DIG_RGB, False),
     ("HR",     [(0x65, DIGITS)], DIG_RGB, False),
     ("KCAL",   [(0x68, DIGITS)], DIG_RGB, False),
-    ("DIST",   [(0xA2, DIGITS)], DIG_RGB, False),
     ("BATT",   [(0xD2, DIGITS)], DIG_RGB, False),
     ("WTEMP",  [(0xD7, DIGITS + ["-", "°", "°"])], INJ_RGB, True),   # 13 glyphs; injectable
-    ("GOAL",   [(0x76, DIGITS)], INJ_RGB, True),                                # injectable (test)
+    ("GOAL",   [(0x76, DIGITS)], INJ_RGB, True),                     # injectable (known-corrupt test)
 ]
 
 def build():
@@ -102,7 +102,7 @@ def build():
             oidx = blobs
             base = "z" + chr(ord('a') + fi)    # za, zb, zc, … (letters only so the NNN counter is clean)
             for k, t in enumerate(texts):
-                _tile(t, DIGW, ROW_H, y, F_BOLD, 20, color).save(os.path.join(OUT, f"{base}{k:03d}.bmp"))
+                _tile(t, DIGW, ROW_H, y, F_BOLD, DIG_FONT, color).save(os.path.join(OUT, f"{base}{k:03d}.bmp"))
             face.append(f"faceData       0x{ftype:02x}    {oidx:03d}    {fx:>3}  {y:>3}   {DIGW}   {ROW_H}    {base}000.bmp   # {label}")
             blobs += len(texts)
             fx += DIGW * 2 + 2                 # room for ~2 digits per numeric field in-row
@@ -110,7 +110,9 @@ def build():
                 fx += 8
             fi += 1
     face += ["", "#             INDEX  CTYPE"]
-    face += [f"blobCompression {j:03d}  TRY_RLE" for j in range(blobs)]
+    # bg (blob 0) renders fine compressed (titles are clean); the small VALUE glyphs garbled under
+    # RLE, so keep those UNCOMPRESSED. Halves the flash size vs all-uncompressed.
+    face += [f"blobCompression {j:03d}  {'TRY_RLE' if j == 0 else 'NONE'}" for j in range(blobs)]
     face.insert(3, f"dataCount      {sum(len(f[1]) for f in ROWS) + 0 + 1 - 0}")  # placeholder fixed below
     # recompute dataCount (# faceData lines) + blobCount properly
     face = [l for l in face if not l.startswith("dataCount")]
