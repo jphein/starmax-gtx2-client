@@ -5,15 +5,17 @@
 # WEATHER_TEMP), exactly like the grid-kW example in moyoung_inject.yaml.
 #
 # SECOND METRIC — live grid WATTS (the GTX2 live-kW pattern, on the MoYoung): the redesigned TOU
-# faces carry a STEPS_GOAL (0x76) field baked at the very bottom ("NNNN W", below the solar panel).
-# We paint it with `moyoung.set_goal` (steps -> STEPS_GOAL) IN THE SAME per-watch loop, so ONE
-# connect pushes both SoC and watts — no extra BLE traffic on this control-only, signal-weak watch
-# (pushing on every grid-power change would spam connects + drain it; watts rides the SoC cadence).
-# STEPS_GOAL has no minus glyph, so grid EXPORT clamps to 0 (honest "not burning grid").
+# faces carry a STEPS_GOAL (0x76) field baked at the very bottom ("NNNN W", below the solar panel),
+# painted with `moyoung.set_goal` (steps -> STEPS_GOAL). STEPS_GOAL has no minus glyph, so grid
+# EXPORT clamps to 0 (honest "not burning grid"). TWO automations drive it:
+#   1. `moyoung_solar_soc_live` (below) re-asserts watts alongside SoC on SoC-change / /30 / start —
+#      cheap belt-and-suspenders so the value survives a reconnect, riding the SoC connection.
+#   2. `moyoung_push_grid_watts` (below) FOLLOWS grid-power changes for live watts, throttled to at
+#      most one push per 2 min (mode:single + trailing delay drops intermediate changes) so it never
+#      floods this control-only, signal-weak watch.
 #
-# It fires on every SoC change (live), plus a periodic + on-start re-assert so the values (and the
-# clock) survive a watch reconnect. SoC is an integer %, so state changes are infrequent → light
-# BLE traffic. To make watts fresher, tighten the `minutes: "/30"` trigger below.
+# The SoC push fires on every SoC change (live), plus a periodic + on-start re-assert so the values
+# (and the clock) survive a watch reconnect.
 #
 #   ┌── TO CHANGE THE SOURCE SENSOR (e.g. to the GoodWe/BMW-i3 System B SoC): ──────────────┐
 #   │  edit the entity in TWO places below — the state trigger `entity_id` and              │
@@ -79,3 +81,39 @@ automation:
                   then:
                     - action: moyoung.set_time
                       data: { device_id: "{{ repeat.item }}" }
+
+  # ── LIVE grid WATTS — follow grid-power changes, throttled to ≤1 push / 2 min ──────────
+  - id: moyoung_push_grid_watts
+    alias: "MoYoung: push live grid WATTS to watch face"
+    description: >-
+      Live grid watts -> STEPS_GOAL (0x76) on the solar/TOU face, following grid-power changes.
+      mode:single + a trailing 2-min delay throttles it to at most one push per 2 minutes: a new
+      grid change during the delay is dropped (max_exceeded: silent), so it tracks the grid without
+      flooding the BLE-fragile watch. Pushes ONLY the watts (one command), not SoC/clock.
+    mode: single
+    max_exceeded: silent
+    trigger:
+      - platform: state
+        entity_id: sensor.total_grid_power        # ◀ WATTS SOURCE (keep identical to `watts` below)
+    condition:
+      - condition: template
+        value_template: "{{ states('sensor.total_grid_power') not in ['unknown', 'unavailable', 'none', ''] }}"
+    action:
+      - variables:
+          watts: "{{ [[ states('sensor.total_grid_power') | float(0) | round(0) | int, 0 ] | max, 100000 ] | min }}"
+          watches: >-
+            {{ integration_entities('moyoung') | map('device_id') | reject('none') | unique | list }}
+      - repeat:
+          for_each: "{{ watches }}"
+          sequence:
+            - variables:
+                batt: "{{ device_entities(repeat.item) | select('search', '_battery') | first | default('') }}"
+            # skip watches that aren't reachable right now (one asleep watch isn't fatal)
+            - if:
+                - condition: template
+                  value_template: "{{ batt != '' and states(batt) not in ['unavailable', 'unknown'] }}"
+              then:
+                - action: moyoung.set_goal
+                  data: { device_id: "{{ repeat.item }}", steps: "{{ watts }}" }
+      # THROTTLE: hold the slot for 2 min so intermediate grid changes are dropped (mode:single)
+      - delay: "00:02:00"
