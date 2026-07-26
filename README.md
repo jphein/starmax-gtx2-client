@@ -209,6 +209,7 @@ Teardown: [`docs/hardware-teardown-guide.md`](docs/hardware-teardown-guide.md).
 | [`docs/watchface-install.md`](docs/watchface-install.md) · [`watchface-format.md`](docs/watchface-format.md) | Custom watch-face build + install |
 | [`docs/firmware-dfu.md`](docs/firmware-dfu.md) | Firmware image + `0xD2` DFU transfer + CFW feasibility |
 | [`docs/hardware-teardown-guide.md`](docs/hardware-teardown-guide.md) | Silicon, board, teardown shot-list |
+| [`docs/hardware-comparison-esp32c6.md`](docs/hardware-comparison-esp32c6.md) | GTX2 vs. Waveshare ESP32-C6 watch — side-by-side BOM |
 | [`docs/gadgetbridge-architecture.md`](docs/gadgetbridge-architecture.md) · [`gadgetbridge-patterns.md`](docs/gadgetbridge-patterns.md) | GB coordinator design + patterns |
 | [`docs/runmefit-sdk-opcodes.md`](docs/runmefit-sdk-opcodes.md) | Runmefit SDK header opcode map (the "Rosetta stone") |
 | [`docs/capture-guide.md`](docs/capture-guide.md) | How the BLE captures were taken |
