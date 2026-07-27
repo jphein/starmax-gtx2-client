@@ -227,9 +227,14 @@ starmax-client/               the standalone `starmax` Python client (pipx-insta
   tests/                      414 offline tests (no BLE, real captured frames)
 scripts/                      capture helpers (non-root btsnoop pull, dial/OTA (un)pack)
 gtx2-gadgetbridge-brief.md    original task briefing
+ha-bridge/                    HA-side gtx2 integration (custom_components/gtx2) + ESPHome proxy fleet
 Gadgetbridge/  (gitignored)   the GB coordinator clone (branch feat/starmax-gtx2)
 captures/, firmware/  (gitignored)  raw btsnoop + recovered OTA — LOCAL ONLY (personal data)
 ```
+
+> **Moved out:** the MoYoung-v2 / Da Fit watch work (TG38 — client, HA integration, custom faces,
+> face-builder site) now lives in its own project: [jphein/moyoung-watch](https://github.com/jphein/moyoung-watch)
+> (`~/Projects/moyoung-watch`). History up to the split remains in this repo's log.
 
 ---
 
