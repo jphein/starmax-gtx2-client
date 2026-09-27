@@ -247,3 +247,7 @@ captures/, firmware/  (gitignored)  raw btsnoop + recovered OTA — LOCAL ONLY (
 - The **Gadgetbridge lane is strict clean-room**: captures + observed behaviour only, never the
   vendor APK/decompile/SDK schema.
 </content>
+
+## License
+
+AGPL-3.0-or-later © 2026 Jeffrey Pine Hein. See [LICENSE](LICENSE).
