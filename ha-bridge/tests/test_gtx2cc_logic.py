@@ -419,3 +419,14 @@ def test_every_registered_service_is_documented():
                           / "custom_components/gtx2/services.yaml").read_text())
     assert set(ALL_SERVICES) <= set(doc), set(ALL_SERVICES) - set(doc)
     assert doc["delete_dial"]["fields"]["dial_id"]["required"] is True
+
+
+def test_confirms_room_needs_positive_evidence():
+    ok = {"custom_count": 4, "slots_free": 3, "custom_ids": [1, 2, 3, 4]}
+    assert logic.confirms_room(ok, 25041, 5)
+    assert not logic.confirms_room(None, 25041, 5)
+    assert not logic.confirms_room({**ok, "custom_count": None}, 25041, 5)       # unknown != room
+    assert not logic.confirms_room({**ok, "custom_ids": None}, 25041, 5)
+    assert not logic.confirms_room({**ok, "custom_ids": [1, 25041]}, 25041, 5)   # still there
+    assert not logic.confirms_room({**ok, "custom_count": 5}, 25041, 5)          # still full
+    assert not logic.confirms_room({**ok, "slots_free": 0}, 25041, 5)

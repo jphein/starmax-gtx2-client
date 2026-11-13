@@ -75,6 +75,7 @@ bool PbReader::get_bytes(uint32_t field, const uint8_t *&out, size_t &out_len) c
   while (pos < len_) {
     uint64_t tag;
     if (!read_varint(data_, len_, pos, tag)) break;
+    if ((tag >> 3) == 0 || (tag >> 3) > 0x1FFFFFFF) break;   // illegal field number (#56 review)
     uint32_t f = static_cast<uint32_t>(tag >> 3);
     uint32_t wire = static_cast<uint32_t>(tag & 0x7);
     if (wire == 0) {  // varint
@@ -514,6 +515,7 @@ static bool pb_well_formed(const uint8_t *d, size_t len) {
   while (pos < len) {
     uint64_t tag, v;
     if (!read_varint(d, len, pos, tag)) return false;
+    if ((tag >> 3) == 0 || (tag >> 3) > 0x1FFFFFFF) return false;   // illegal field number
     switch (tag & 0x7) {
       case 0: if (!read_varint(d, len, pos, v)) return false; break;
       case 2: if (!read_varint(d, len, pos, v) || v > len - pos) return false; pos += v; break;
@@ -531,6 +533,7 @@ DialInventory parse_dial_inventory(const uint8_t *payload, size_t len) {
   while (pos < len) {
     uint64_t tag;
     if (!read_varint(payload, len, pos, tag)) return inv;   // truncated: ok stays false
+    if ((tag >> 3) == 0 || (tag >> 3) > 0x1FFFFFFF) return inv;   // illegal field number
     uint32_t f = static_cast<uint32_t>(tag >> 3);
     uint32_t wire = static_cast<uint32_t>(tag & 0x7);
     if (wire == 0) {

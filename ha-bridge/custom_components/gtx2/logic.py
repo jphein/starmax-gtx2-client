@@ -224,6 +224,18 @@ def read_dial_capacity(holder: str, watch: str,
     return cap
 
 
+def confirms_room(cap: Optional[dict], dial_id: int, custom_cap: int) -> bool:
+    """POSITIVE evidence that `dial_id` is gone and the custom category has room. Unknown is not
+    room: plan_face_push treats missing numbers as 'no reason to stop', which is right BEFORE a
+    push (pre-reflash nodes) but never good enough to confirm a delete."""
+    if not cap or cap.get("custom_ids") is None or cap.get("custom_count") is None:
+        return False
+    if dial_id in cap["custom_ids"] or cap["custom_count"] >= custom_cap:
+        return False
+    free = cap.get("slots_free")
+    return free is None or free > 0
+
+
 def plan_face_push(cap: Optional[dict], dial_id: int, custom_cap: int) -> tuple:
     """(decision, reason) for pushing `dial_id` given the holder's capacity `cap`.
 

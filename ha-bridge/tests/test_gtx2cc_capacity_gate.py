@@ -4,6 +4,7 @@ facepush imports homeassistant.core at module top; the repo runs without homeass
 module stands in for that one import (restored afterwards). Everything else is the real code.
 """
 import asyncio
+import datetime as dt
 import importlib
 import sys
 import types
@@ -26,6 +27,7 @@ def facepush():
     try:
         fp = importlib.import_module("custom_components.gtx2.facepush")
         fp.DELETE_CONFIRM_POLL_S, fp.DELETE_CONFIRM_TIMEOUT_S = 0.001, 0.05   # fast, still polled
+        fp.ROAM_LOCK_TIMEOUT_S = 0.05
         yield fp
     finally:
         for k, v in saved.items():
@@ -35,9 +37,13 @@ def facepush():
                 sys.modules[k] = v
 
 
+_LONG_AGO = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+
+
 class _St:
-    def __init__(self, state):
+    def __init__(self, state, last_updated=_LONG_AGO):
         self.state = state
+        self.last_updated = last_updated
 
 
 class FakeHass:
@@ -46,8 +52,10 @@ class FakeHass:
         self.calls = []
         self._fail = fail_delete
         self._after_delete = after_delete     # the node's refreshed inventory, if it ever comes
-        self.states = types.SimpleNamespace(get=lambda eid: (_St(self._states[eid])
-                                                             if eid in self._states else None))
+        self._updated = {}
+        self.states = types.SimpleNamespace(get=lambda eid: (
+            _St(self._states[eid], self._updated.get(eid, _LONG_AGO))
+            if eid in self._states else None))
         self.services = types.SimpleNamespace(async_call=self._call)
 
     async def async_add_executor_job(self, fn, *args):
@@ -59,7 +67,11 @@ class FakeHass:
             if self._fail:
                 raise RuntimeError("service not found")
             if self._after_delete is not None:
-                self._states.update(self._after_delete)
+                now = dt.datetime.now(dt.timezone.utc)
+                for eid, v in self._after_delete.items():
+                    if self._states.get(eid) != v:        # HA bumps last_updated on a CHANGE only
+                        self._updated[eid] = now
+                    self._states[eid] = v
 
 
 class _Roaming(dict):
@@ -82,7 +94,9 @@ class FakeHub:
         self.last_result = None
 
     def node_lock(self, node):
-        return asyncio.Lock()
+        if not hasattr(self, "_locks"):
+            self._locks = {}
+        return self._locks.setdefault(node, asyncio.Lock())
 
     def set_last_result(self, text):
         self.last_result = text
@@ -158,3 +172,36 @@ def test_room_on_the_holder_streams_the_chunks_to_it(facepush):
     asyncio.run(facepush.push_face(hass, hub, "daily", 1158, 25041, 12000))
     chunks = [c for c in hass.calls if c[1].endswith("push_dial_chunk")]
     assert chunks and all(c[1] == "gtx2_office_daily_push_dial_chunk" for c in chunks)
+
+
+def test_unknown_after_a_delete_is_not_room(facepush):
+    # review r2-1: the delete returned, the numbers went unavailable, the id list did not change
+    p = "sensor.gtx2_shed_daily_"
+    hass = FakeHass(_caps(5, 4, "25041,1,2,3,4"),
+                    after_delete={p + "dial_custom_count": "unavailable",
+                                  p + "dial_slots_free": "unavailable"})
+    hub = FakeHub()
+    assert _gate(facepush, hass, hub) is False and "not confirmed" in hub.last_result
+
+
+def test_a_fresh_list_still_holding_our_dial_is_not_room(facepush):
+    hass = FakeHass(_caps(5, 4, "25041,1,2,3,4"), after_delete=_caps(5, 4, "1,2,3,4,25041"))
+    assert _gate(facepush, hass, FakeHub()) is False
+
+
+def test_a_roam_waits_for_the_receiving_nodes_lock(facepush):
+    # review r2-2: B's radio is busy (another push holds its lock); a push that roams A->B must
+    # not stream into B concurrently. With B's lock held past the timeout: no chunk, "busy".
+    st = {**_caps(2, 6, "", node="gtx2_shed"), **_caps(2, 6, "", node="gtx2_office")}
+    hass, hub = FakeHass(st), FakeHub(holder="gtx2_shed", roam_to="gtx2_office")
+
+    async def run():
+        b = hub.node_lock("gtx2_office")
+        await b.acquire()
+        try:
+            await facepush.push_face(hass, hub, "daily", 1158, 25041, 12000)
+        finally:
+            b.release()
+    asyncio.run(run())
+    assert not [c for c in hass.calls if c[1].endswith("push_dial_chunk")], hass.calls
+    assert "busy after roam" in hub.last_result

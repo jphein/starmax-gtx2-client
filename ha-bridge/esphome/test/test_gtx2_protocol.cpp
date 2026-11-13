@@ -223,6 +223,12 @@ int main() {
     const uint8_t fixed_cut[] = {0x0d, 0x01, 0x02};    // f1 fixed32 with only 2 of 4 bytes
     check("dial inventory: a short fixed32 is not ok",
           !gtx2_proto::parse_dial_inventory(fixed_cut, sizeof(fixed_cut)).ok);
+    const uint8_t field0[] = {0x52, 0x02, 0x00, 0x00};   // f10 { field 0 — illegal }
+    check("dial inventory: a field-0 tag inside an entry is not ok",
+          !gtx2_proto::parse_dial_inventory(field0, sizeof(field0)).ok);
+    const uint8_t field0_top[] = {0x00, 0x00};
+    check("dial inventory: a top-level field-0 tag is not ok",
+          !gtx2_proto::parse_dial_inventory(field0_top, sizeof(field0_top)).ok);
     const uint8_t *o;
     size_t olen;
     gtx2_proto::PbReader pr(huge, sizeof(huge));
