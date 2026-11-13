@@ -31,8 +31,8 @@ not connected" and no notification.** HCI forensics (`pairing` + `notif-real`) e
 * The vendor app talks to the watch **entirely over CLASSIC BR/EDR** — **zero LE connections**
   (no LE Create-Connection, no LE meta events). The command/notification data (ATT incl. `0x11`)
   rides **ATT-over-BR/EDR** (fixed L2CAP CID `0x0004`) on the classic ACL.
-* The watch is a **dual-mode** device with different addresses: classic `60:3a:af:59:3f:6c`,
-  LE `fe:32:c8:fd:4e:f4`.
+* The watch is a **dual-mode** device with **two different addresses**, one classic and one LE
+  (values redacted: a watch MAC is personal data, see the README's privacy rules).
 * "App connected" = a **classic companion link**: SSP bond (Just Works, persistent link key) →
   RFCOMM → **HFP Service-Level Connection on RFCOMM channel 1** (watch = HFP Hands-Free `0x111e`,
   phone = Audio Gateway; `+BRSF/+CIND/+CMER/+CHLD/+COPS`). Maintained/re-paged continuously

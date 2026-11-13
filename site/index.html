@@ -126,6 +126,7 @@
   th,td{text-align:left;padding:10px 16px;border-bottom:1px solid var(--border);white-space:nowrap}
   th{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);font-weight:600}
   td.op{color:var(--accent)} td .muted{color:var(--faint)} tr:last-child td{border-bottom:none}
+  .matrix{min-width:760px} .matrix td{white-space:normal;vertical-align:top} .matrix td:first-child{font-weight:600} .matrix .chip{display:inline-block;margin:0 4px 2px 0}
   .enum{font-family:var(--font-mono);font-size:12.5px;color:var(--muted);margin-top:12px;line-height:1.9}
   .enum b{color:var(--text)}
   .specs{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:1px;background:var(--border);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;margin-top:18px}
@@ -173,7 +174,7 @@
         <button class="ctl" data-act="find"><span class="t">📳 Find watch</span><span class="cmd">starmax find</span></button>
         <button class="ctl" data-act="time"><span class="t">🕓 Set time</span><span class="cmd">starmax set-time</span></button>
       </div>
-      <div class="echo" id="echo"><span class="p">$</span> starmax scan &nbsp;<span style="color:var(--faint)">→ GTX2 F4:…:FE  rssi −57</span></div>
+      <div class="echo" id="echo"><span class="p">$</span> starmax scan &nbsp;<span style="color:var(--faint)">→ GTX2-xxxx  rssi −57</span></div>
     </div>
   </section>
 
@@ -211,6 +212,32 @@
       <div class="metric"><span><b>41</b> tests</span><span><b>2</b> commits staged</span><span>push: gated</span></div>
     </div>
   </div>
+
+  <h2>Four surfaces · who can do what</h2>
+  <p class="sub">The same watch, driven four ways: the vendor's <b>stock app</b> (Runmefit), the standalone <b>CLI</b> (<code>starmax</code> + <code>gtx2-bridge</code>), the <b>Gadgetbridge</b> fork, and the <b>Home Assistant</b> dashboard with its ESP32-C3 room nodes. The gaps between them are the interesting part. Every row is backed by a capture (<b>CAP</b>) or a live test on the watch (<b>LIVE</b>); nothing here comes from the vendor SDK. <b>In flight</b> means started, not done.</p>
+  <div class="scroll">
+    <table class="matrix">
+      <thead><tr><th>Capability</th><th>Stock app</th><th>CLI</th><th>Gadgetbridge</th><th>HA + nodes</th><th>Basis</th></tr></thead>
+      <tbody>
+        <tr><td>Bind · activate · set time</td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">On phone</span></td><td><span class="chip c-ok">Yes</span> <span class="muted">node binds on connect · re-sync every 30 min</span></td><td class="op">LIVE</td></tr>
+        <tr><td>Steps · distance · calories</td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">On phone</span></td><td><span class="chip c-ok">Yes</span> <span class="muted">node sensors</span></td><td class="op">LIVE</td></tr>
+        <tr><td>Heart rate</td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">Yes</span> <span class="muted">daily + workout curve</span></td><td><span class="chip c-ok">On phone</span></td><td><span class="chip c-ok">Yes</span> <span class="muted">latest bpm</span></td><td class="op">LIVE</td></tr>
+        <tr><td>SpO₂</td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">On phone</span></td><td><span class="chip c-ok">Yes</span> <span class="muted">latest %</span></td><td class="op">LIVE</td></tr>
+        <tr><td>Stress · HRV</td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">On phone</span></td><td><span class="chip c-warn">Last resort</span> <span class="muted">host-bridge read</span></td><td class="op">LIVE</td></tr>
+        <tr><td>Workouts <span class="muted">summary + HR trail</span></td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">On phone</span></td><td><span class="chip c-warn">Last resort</span> <span class="muted">summary line</span></td><td class="op">LIVE</td></tr>
+        <tr><td>Weather push</td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">Yes</span></td><td><span class="muted">—</span></td><td><span class="chip c-ok">Yes</span> <span class="muted">node · every 30 min</span></td><td class="op">LIVE</td></tr>
+        <tr><td>Custom watch faces</td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">Build + install</span></td><td><span class="chip c-held">In flight</span> <span class="muted">#47</span></td><td><span class="chip c-held">In flight</span> <span class="muted">node dial-push #38</span></td><td class="op">CAP</td></tr>
+        <tr><td>Dial capacity · delete</td><td><span class="muted">—</span></td><td><span class="chip c-ok">Yes</span></td><td><span class="muted">—</span></td><td><span class="chip c-held">In flight</span> <span class="muted">#56 merged · live after node reflash</span></td><td class="op">LIVE</td></tr>
+        <tr><td>Find / buzz the watch</td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">On phone</span></td><td><span class="chip c-ok">Yes</span></td><td class="op">LIVE</td></tr>
+        <tr><td>Text notifications</td><td><span class="chip c-ok">Yes</span> <span class="muted">classic-BT companion</span></td><td><span class="chip c-closed">No</span> <span class="muted">LE-only · #5</span></td><td><span class="chip c-warn">Expected</span> <span class="muted">Android holds the classic link · display unverified</span></td><td><span class="chip c-closed">No</span> <span class="muted">LE-only node</span></td><td class="op">LIVE</td></tr>
+        <tr><td>Rendered-face notification <span class="muted">the LE workaround</span></td><td><span class="muted">—</span></td><td><span class="chip c-ok">Yes</span> <span class="muted">gtx2-bridge render</span></td><td><span class="muted">—</span></td><td><span class="chip c-ok">Yes</span> <span class="muted">host render → watch</span></td><td class="op">CAP</td></tr>
+        <tr><td>Alarms</td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">Yes</span></td><td><span class="muted">—</span></td><td><span class="chip c-ok">Yes</span> <span class="muted">node only</span></td><td class="op">CAP</td></tr>
+        <tr><td>Media buttons → player</td><td><span class="muted">—</span></td><td><span class="chip c-ok">Decoded</span></td><td><span class="chip c-ok">Yes</span></td><td><span class="chip c-ok">Yes</span> <span class="muted">dispatch to a media_player</span></td><td class="op">CAP</td></tr>
+        <tr><td>Room presence</td><td><span class="muted">—</span></td><td><span class="muted">—</span></td><td><span class="muted">—</span></td><td><span class="chip c-ok">Yes</span> <span class="muted">HA only · holder node + RSSI</span></td><td class="op">LIVE</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="enum"><b>the load-bearing asymmetries</b> · text notifications need a <b>classic-Bluetooth companion</b>, which only the stock app and Android (Gadgetbridge) can be — the LE-only CLI and nodes render a notification <i>face</i> instead · <b>room presence</b> exists only in Home Assistant · the stock app's health data lives in its cloud; the other three keep it on your hardware.</p>
 
   <h2>Standalone client · capabilities</h2>
   <div class="cols">
