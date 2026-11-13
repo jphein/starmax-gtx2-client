@@ -43,7 +43,7 @@ trusting a command against real hardware.**
 | `set-time` | `0x02` | [CAP] | Set the watch clock to now (local timezone) |
 | `notify` | `0x11`/`0x13` | [CAP] | Push a notification (`--body` for detailed; `--summary` for a count line) |
 | `find` | `0x18` | [CAP] | Ring/buzz the watch (`--duration N`, `--stop`) |
-| `sync-health` | `0x0e` f1 | [CAP] | Pull health/history records (`--category N`, `--raw`) — see [findings](#health-sync-findings) |
+| `sync-health` | `0x0e` f1 | [CAP] | Pull health/history records (`--category N`, `--raw`, `--json` = one `starmax.sync-health/1` document, see the client README) — see [findings](#health-sync-findings) |
 | `monitor` | `0x0e` | [SCHEMA] | Poll loop over health categories + link RSSI/MTU — the watch has **no** live sensor stream (all data is polled; see `../../docs/health-metrics.md`) |
 | **watch-face verbs** | `0x16` / bulk | [CAP] | `dial-list` · `dial-build` · `dial-push` · `dial-activate`/`dial-switch` — see [Watch faces](#watch-faces--bulk-transfers) |
 | `weather` | `0x12` | [CAP] | Push current weather ([PR #3]) — see [weather group](#weather-group-1--0x12-push) |
@@ -60,6 +60,8 @@ trusting a command against real hardware.**
 ./venv/bin/python -m starmax_client notify "Build green" --body "142 tests passed"
 ./venv/bin/python -m starmax_client find --duration 5
 ./venv/bin/python -m starmax_client sync-health --category 2 # SpO2 only
+./venv/bin/python -m starmax_client sync-health --json       # every category, decoded, as JSON
+./venv/bin/python -m starmax_client dial-list --json         # inventory + capacity as JSON
 ```
 
 ### The `activate` handshake (what it sends)

@@ -438,7 +438,8 @@ SMOKE_ARGS = {
 
 
 # --------------------------------------------------------------------------- CLI wiring
-def _mk_handler(build, opcode: int, *, expect_reply: bool = False):
+def _mk_handler(build, opcode: int, *, expect_reply: bool = False, name: str = "",
+                parse=None):
     """Wrap a per-command builder into an async CLI handler.
 
     On ``--dry-run`` it prints the hex frame and returns without transmitting. Otherwise it
@@ -453,6 +454,15 @@ def _mk_handler(build, opcode: int, *, expect_reply: bool = False):
         client = args._client
         if expect_reply:
             fr = await client.request(frame, opcode, timeout=5.0)
+            if getattr(args, "json", False):
+                # #46: one JSON document — named fields when we have a parser, else the generic
+                # protobuf fields (meaning not asserted)
+                import json
+                from starmax_client.export import reply_document
+                payload = fr.payload if fr is not None else None
+                parsed = parse(payload) if (parse is not None and payload is not None) else None
+                print(json.dumps(reply_document(name, payload, parsed), indent=2))
+                return 0 if fr is not None else 2
             print(fr.payload.hex() if fr is not None else "(no reply)")
         else:
             await client.send_raw(frame)
@@ -518,12 +528,16 @@ def register(subparsers, client=None) -> None:
 
     sp = _add("setting-query", "read a generic setting value (wire 0x22) [CAP]")
     sp.add_argument("--key", type=int, default=1)
+    sp.add_argument("--json", action="store_true", help="print the reply as one JSON document")
     sp.set_defaults(func=_mk_handler(lambda a: build_setting_query(a.key, seq=a.seq),
-                                     OP_SETTING_KV, expect_reply=True))
+                                     OP_SETTING_KV, expect_reply=True, name="setting-query",
+                                     parse=parse_setting_reply))
 
     sp = _add("alarm-get", "read alarms (wire 0x07) [CAP]")
+    sp.add_argument("--json", action="store_true",
+                    help="print the reply as one JSON document (generic protobuf fields)")
     sp.set_defaults(func=_mk_handler(lambda a: build_alarm_get(seq=a.seq), OP_ALARM,
-                                     expect_reply=True))
+                                     expect_reply=True, name="alarm-get"))
 
     sp = _add("alarm-set", "set one alarm (wire 0x07) [CAP]")
     sp.add_argument("--index", type=int, default=0)

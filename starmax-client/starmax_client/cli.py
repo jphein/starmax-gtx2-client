@@ -196,31 +196,48 @@ async def cmd_sync_health(args) -> int:
         return 1
     client = await _connect_and_bind(address)
     cats = [args.category] if args.category is not None else list(C.SYNC_CATEGORIES)
+    # Fetch first, render second: the table and --json (#46) read the very same replies.
+    replies = {}
+    for cat in cats:
+        fr = await client.request(C.build_health_sync(cat, seq=client.next_seq()),
+                                  C.OP_HEALTH_SYNC, timeout=5.0)
+        replies[cat] = fr.payload if fr is not None else None
+    await client.disconnect()
+    if getattr(args, "json", False):
+        import json
+        from .export import health_document
+        print(json.dumps(health_document(replies, raw=args.raw), indent=2))
+        return 0
+    _print_health_table(replies, raw=args.raw)
+    return 0
+
+
+def _print_health_table(replies, *, raw: bool) -> None:
+    """The human table for sync-health: one line per category, plus the decoded activity and
+    workout lines. Output is unchanged from before the --json split (#46)."""
     # AUTHORITATIVE syncType labels (nebula creek decompile + live poll 2026-07-12).
     labels = {0: "HR/activity", 1: "stress", 2: "SpO2", 3: "sleep",
               4: "workout", 5: "activity/steps", 7: "HRV"}
     from .records import extract_activity, CAT_ACTIVITY, CAT_WORKOUT
     from .workout import parse_workout_klv
     print(f"{'CAT':<4} {'LABEL':<14} {'DATE':<12} {'BYTES':<6} PRESENT")
-    for cat in cats:
-        fr = await client.request(C.build_health_sync(cat, seq=client.next_seq()),
-                                  C.OP_HEALTH_SYNC, timeout=5.0)
-        if fr is None:
+    for cat, payload in replies.items():
+        if payload is None:
             print(f"{cat:<4} {labels.get(cat, '?'):<14} {'-':<12} {'-':<6} no-reply")
             continue
-        h = parse_health_record_header(fr.payload)
+        h = parse_health_record_header(payload)
         date = (f"{h.year:04d}-{h.month:02d}-{h.day:02d}"
                 if h.year else "-")
         print(f"{cat:<4} {labels.get(cat, '?'):<14} {date:<12} {h.length:<6} {h.present}")
         if cat == CAT_ACTIVITY:
             # cat-5 ActivityDataModel: decode the daily totals (steps/distance/calories).
-            act = extract_activity(fr.payload)
+            act = extract_activity(payload)
             if act is not None:
                 print(f"      steps={act.steps}  distance={act.distance_m} m  "
                       f"calories={act.calories}")
         if cat == CAT_WORKOUT:
             # cat-4 workout: decode the SportHead summary (pinned fields).
-            w = parse_workout_klv(fr.payload)
+            w = parse_workout_klv(payload)
             if w.head is not None:
                 s = w.head
                 print(f"      {s.start_time}  {s.duration_s}s  steps={s.total_step}  "
@@ -228,11 +245,9 @@ async def cmd_sync_health(args) -> int:
                       f"HR avg/max/min={s.avg_hr}/{s.max_hr}/{s.min_hr}  stride={s.stride_cm} cm")
                 if not w.trail:
                     print("      (no GPS route on this firmware — trailData empty)")
-        if args.raw:
+        if raw:
             # Biometric bytes: only dumped on explicit --raw (privacy).
-            print(f"      raw: {fr.payload.hex()}")
-    await client.disconnect()
-    return 0
+            print(f"      raw: {payload.hex()}")
 
 
 # --------------------------------------------------------------------------- monitor
@@ -591,6 +606,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="single category (default: all)")
     sp.add_argument("--raw", action="store_true",
                     help="also hex-dump raw record bytes (may include biometrics)")
+    sp.add_argument("--json", action="store_true",
+                    help="print ONE JSON document (schema starmax.sync-health/1) instead of the "
+                         "table: every category, decoded; --raw adds the record hex")
     sp.set_defaults(func=cmd_sync_health)
 
     sp = sub.add_parser("monitor",
