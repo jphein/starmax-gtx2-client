@@ -213,6 +213,20 @@ int main() {
           inv.custom_ids == GV_INV_CUSTOM_IDS);
     auto cut = gtx2_proto::parse_dial_inventory(GV_rec_dialinv, sizeof(GV_rec_dialinv) - 2);   // mid-varint (f18 = 3 B)
     check("dial inventory: a truncated reply is not ok", !cut.ok);
+    // #56 review: hostile/corrupt BLE input must never overread or count a malformed entry.
+    const uint8_t huge[] = {0x52, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01};
+    auto h = gtx2_proto::parse_dial_inventory(huge, sizeof(huge));
+    check("dial inventory: a 2^64-1 length is rejected (no wrap, no overread)", !h.ok && h.count == 0);
+    const uint8_t nested_bad[] = {0x52, 0x01, 0x22};   // f10 { f4: <length missing> }
+    auto nb = gtx2_proto::parse_dial_inventory(nested_bad, sizeof(nested_bad));
+    check("dial inventory: a malformed nested entry is not ok", !nb.ok);
+    const uint8_t fixed_cut[] = {0x0d, 0x01, 0x02};    // f1 fixed32 with only 2 of 4 bytes
+    check("dial inventory: a short fixed32 is not ok",
+          !gtx2_proto::parse_dial_inventory(fixed_cut, sizeof(fixed_cut)).ok);
+    const uint8_t *o;
+    size_t olen;
+    gtx2_proto::PbReader pr(huge, sizeof(huge));
+    check("PbReader::get_bytes: a 2^64-1 length is rejected", !pr.get_bytes(10, o, olen));
   }
 
   // --- base64 decode (API-direct chunk transport) ---

@@ -37,6 +37,8 @@ INSTALL_SENSOR_FMT = "sensor.gtx2_{node}_{watch}_last_install"
 CONFIRM_TIMEOUT_S = 10.0
 CONFIRM_POLL_S = 0.5
 MAX_PUSH_ATTEMPTS = 3               # total delivery+confirm attempts before giving up (we own retry)
+DELETE_CONFIRM_TIMEOUT_S = 10.0     # #56: wait for the node's refreshed inventory after a delete
+DELETE_CONFIRM_POLL_S = 0.5
 
 
 class _Roamed(Exception):
@@ -45,7 +47,7 @@ class _Roamed(Exception):
 
 
 async def _deliver_chunks(hass: HomeAssistant, hub, watch: str, dial_id: int, chunks: list,
-                          max_restarts: int) -> str | None:
+                          max_restarts: int, gate=None) -> str | None:
     """Roam-safe sequenced delivery. Returns the node prefix all chunks reached, or None on failure
     (no holder / gave up roaming / node service error) — last_result is set on failure."""
     for attempt in range(max_restarts + 1):
@@ -53,6 +55,10 @@ async def _deliver_chunks(hass: HomeAssistant, hub, watch: str, dial_id: int, ch
         if not pinned:
             hub.set_last_result("push_face: no online holder")
             return None
+        # #56: the capacity gate runs against the node that will ACTUALLY receive the chunks, on
+        # every attempt and every roam restart — never a decision made for a different holder.
+        if gate is not None and not await gate(pinned):
+            return None                                    # reason already in last_result
         service = f"{pinned}_{watch}_push_dial_chunk"
         try:
             for c in chunks:
@@ -124,7 +130,19 @@ async def capacity_gate(hass: HomeAssistant, hub, watch: str, node: str, dial_id
                             node, err)
             hub.set_last_result(f"push_face: not pushed — full and delete_dial failed ({err})")
             return False
-        _LOGGER.info("push_face %s: %s", watch, reason)
+        # A dispatched delete is not a freed slot: the node re-reads the list after the delete, so
+        # wait for an inventory that shows ROOM before pushing (#56 review).
+        for _ in range(max(1, int(DELETE_CONFIRM_TIMEOUT_S / DELETE_CONFIRM_POLL_S))):
+            await asyncio.sleep(DELETE_CONFIRM_POLL_S)
+            d2, _r2 = logic.plan_face_push(logic.read_dial_capacity(node, watch, state_of),
+                                           dial_id, custom_cap)
+            if d2 == logic.PUSH:
+                _LOGGER.info("push_face %s: %s — slot freed", watch, reason)
+                return True
+        _LOGGER.warning("push_face %s: deleted %s on %s but no fresh inventory showed room", watch,
+                        dial_id, node)
+        hub.set_last_result(f"push_face: not pushed — delete of dial {dial_id} not confirmed")
+        return False
     elif decision == logic.PUSH_UNKNOWN:
         _LOGGER.debug("push_face %s: %s — pushing as before", watch, reason)
     return True
@@ -153,11 +171,11 @@ async def push_face(hass: HomeAssistant, hub, watch: str, watts: int, dial_id: i
     # (Keyed by the holder at start; a mid-push roam is rare and streams to the new node under the
     # retry loop — the common same-node contention is what this serializes.)
     async with hub.node_lock(holder0):
-        if not await capacity_gate(hass, hub, watch, holder0, dial_id):
-            return
+        gate = partial(capacity_gate, hass, hub, watch, dial_id=dial_id)
         outcome = "timeout"
         for attempt in range(MAX_PUSH_ATTEMPTS):
-            node = await _deliver_chunks(hass, hub, watch, dial_id, chunks, max_restarts)
+            node = await _deliver_chunks(hass, hub, watch, dial_id, chunks, max_restarts,
+                                         gate=lambda n: gate(node=n))
             if node is None:
                 return                                    # delivery failure already reported
             outcome = await confirm_install_gate(hass, node, watch, dial_id)

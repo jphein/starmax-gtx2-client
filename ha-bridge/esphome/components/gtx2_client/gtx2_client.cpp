@@ -1,4 +1,6 @@
 #include "gtx2_client.h"
+
+#include <cmath>   // NAN: an unknown dial_slots_free (#56)
 #ifdef USE_ESP32
 
 #include <string>
@@ -330,8 +332,10 @@ void GTX2Client::handle_frame_(const gtx2_proto::Frame &f) {
 #ifdef USE_SENSOR
           if (this->dial_count_ != nullptr)
             this->dial_count_->publish_state(inv.count);
-          if (this->dial_slots_free_ != nullptr && inv.max_dials >= 0)
-            this->dial_slots_free_->publish_state(inv.max_dials - inv.count);
+          // No f18 in THIS reply -> unknown (NAN), never a stale earlier number (#56 review)
+          if (this->dial_slots_free_ != nullptr)
+            this->dial_slots_free_->publish_state(inv.max_dials >= 0 ? inv.max_dials - inv.count
+                                                                     : NAN);
           if (this->dial_custom_count_ != nullptr)
             this->dial_custom_count_->publish_state(inv.custom_count);
 #endif

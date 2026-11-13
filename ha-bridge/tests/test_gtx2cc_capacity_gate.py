@@ -24,7 +24,9 @@ def facepush():
         sys.modules["homeassistant.core"] = core
     sys.modules.pop("custom_components.gtx2.facepush", None)
     try:
-        yield importlib.import_module("custom_components.gtx2.facepush")
+        fp = importlib.import_module("custom_components.gtx2.facepush")
+        fp.DELETE_CONFIRM_POLL_S, fp.DELETE_CONFIRM_TIMEOUT_S = 0.001, 0.05   # fast, still polled
+        yield fp
     finally:
         for k, v in saved.items():
             if v is None:
@@ -39,10 +41,11 @@ class _St:
 
 
 class FakeHass:
-    def __init__(self, states, fail_delete=False):
+    def __init__(self, states, fail_delete=False, after_delete=None):
         self._states = states
         self.calls = []
         self._fail = fail_delete
+        self._after_delete = after_delete     # the node's refreshed inventory, if it ever comes
         self.states = types.SimpleNamespace(get=lambda eid: (_St(self._states[eid])
                                                              if eid in self._states else None))
         self.services = types.SimpleNamespace(async_call=self._call)
@@ -52,13 +55,30 @@ class FakeHass:
 
     async def _call(self, domain, service, data, blocking=False):
         self.calls.append((domain, service, dict(data)))
-        if self._fail and service.endswith("_delete_dial"):
-            raise RuntimeError("service not found")
+        if service.endswith("_delete_dial"):
+            if self._fail:
+                raise RuntimeError("service not found")
+            if self._after_delete is not None:
+                self._states.update(self._after_delete)
+
+
+class _Roaming(dict):
+    """hub.data[watch] whose "holder" reads `first` once, then `then` forever (a roam)."""
+
+    def __init__(self, first, then):
+        super().__init__()
+        self._seq = [first]
+        self._then = then
+
+    def __getitem__(self, key):
+        if key == "holder":
+            return self._seq.pop(0) if self._seq else self._then
+        return super().__getitem__(key)
 
 
 class FakeHub:
-    def __init__(self, holder=None):
-        self.data = {"daily": {"holder": holder}}
+    def __init__(self, holder=None, roam_to=None):
+        self.data = {"daily": (_Roaming(holder, roam_to) if roam_to else {"holder": holder})}
         self.last_result = None
 
     def node_lock(self, node):
@@ -68,14 +88,28 @@ class FakeHub:
         self.last_result = text
 
 
-def _caps(custom, free, ids):
-    p = "sensor.gtx2_shed_daily_"
+def _caps(custom, free, ids, node="gtx2_shed"):
+    p = f"sensor.{node}_daily_"
     return {p + "dial_custom_count": str(custom), p + "dial_slots_free": str(free),
             p + "dial_custom_ids": ids}
 
 
 def _gate(fp, hass, hub):
     return asyncio.run(fp.capacity_gate(hass, hub, "daily", "gtx2_shed", 25041, custom_cap=5))
+
+
+def test_full_with_our_dial_waits_for_the_refreshed_inventory(facepush):
+    hass = FakeHass(_caps(5, 4, "1,2,25041,3,4"), after_delete=_caps(4, 5, "1,2,3,4"))
+    hub = FakeHub()
+    assert _gate(facepush, hass, hub) is True
+    assert hass.calls == [("esphome", "gtx2_shed_daily_delete_dial", {"dial_id": 25041})]
+
+
+def test_a_delete_the_node_never_confirms_does_not_push(facepush):
+    # review r1-5: the service call returned, but no fresh inventory ever showed room
+    hass, hub = FakeHass(_caps(5, 4, "1,2,25041,3,4")), FakeHub()
+    assert _gate(facepush, hass, hub) is False
+    assert "not confirmed" in hub.last_result
 
 
 def test_room_pushes_without_deleting(facepush):
@@ -86,12 +120,6 @@ def test_room_pushes_without_deleting(facepush):
 def test_unknown_capacity_pushes_as_before(facepush):
     hass, hub = FakeHass({}), FakeHub()                     # pre-reflash: no capacity sensors
     assert _gate(facepush, hass, hub) is True and hass.calls == []
-
-
-def test_full_with_our_dial_deletes_it_on_the_holder_then_pushes(facepush):
-    hass, hub = FakeHass(_caps(5, 4, "1,2,25041,3,4")), FakeHub()
-    assert _gate(facepush, hass, hub) is True
-    assert hass.calls == [("esphome", "gtx2_shed_daily_delete_dial", {"dial_id": 25041})]
 
 
 def test_full_without_our_dial_does_not_push_and_says_why(facepush):
@@ -113,3 +141,20 @@ def test_push_face_runs_the_gate_before_sending_any_chunk(facepush):
     asyncio.run(facepush.push_face(hass, hub, "daily", 1158, 25041, 12000))
     assert not [c for c in hass.calls if c[1].endswith("push_dial_chunk")], hass.calls
     assert hub.last_result.startswith("push_face: not pushed")
+
+
+def test_the_gate_judges_the_node_that_receives_the_chunks(facepush):
+    # review r1-6: the push STARTS on gtx2_shed (room) and the watch roams to gtx2_office (full,
+    # nothing of ours) before the chunks are pinned. The decision must be made for gtx2_office.
+    st = {**_caps(2, 6, "25041", node="gtx2_shed"), **_caps(5, 3, "1,2,3,4,5", node="gtx2_office")}
+    hass, hub = FakeHass(st), FakeHub(holder="gtx2_shed", roam_to="gtx2_office")
+    asyncio.run(facepush.push_face(hass, hub, "daily", 1158, 25041, 12000))
+    assert not [c for c in hass.calls if c[1].endswith("push_dial_chunk")], hass.calls
+    assert hub.last_result.startswith("push_face: not pushed")
+
+
+def test_room_on_the_holder_streams_the_chunks_to_it(facepush):
+    hass, hub = FakeHass(_caps(2, 6, "25023", node="gtx2_office")), FakeHub(holder="gtx2_office")
+    asyncio.run(facepush.push_face(hass, hub, "daily", 1158, 25041, 12000))
+    chunks = [c for c in hass.calls if c[1].endswith("push_dial_chunk")]
+    assert chunks and all(c[1] == "gtx2_office_daily_push_dial_chunk" for c in chunks)

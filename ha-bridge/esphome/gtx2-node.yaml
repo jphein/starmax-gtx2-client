@@ -141,16 +141,17 @@ gtx2_client:
     active_face:
       name: "GTX2 Active Face"
     # #56 dial capacity, refreshed on every 0x16 read (each delete + read_state ends in one). HA's
-    # gtx2 component reads these as sensor.<node>_<watch>_<key> on the HOLDER before a face push:
-    # name them so the entity ids come out that way on a real node (e.g. "daily dial_slots_free").
+    # gtx2 component reads these on the HOLDER before a face push as sensor.<node>_<watch>_<key>,
+    # so the NAME must be "<watch> <key>": with friendly_name gtx2-node, "daily dial_custom_count"
+    # becomes sensor.gtx2_node_daily_dial_custom_count. Any other name and HA sees "unknown".
     dial_count:
-      name: "GTX2 Dial Count"
+      name: "daily dial_count"
     dial_slots_free:
-      name: "GTX2 Dial Slots Free"
+      name: "daily dial_slots_free"
     dial_custom_count:
-      name: "GTX2 Dial Custom Count"
+      name: "daily dial_custom_count"
     dial_custom_ids:
-      name: "GTX2 Dial Custom IDs"
+      name: "daily dial_custom_ids"
 
 # Link RSSI + weak-link release (the iTag proximity-handoff pattern).
 sensor:

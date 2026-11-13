@@ -83,7 +83,7 @@ bool PbReader::get_bytes(uint32_t field, const uint8_t *&out, size_t &out_len) c
     } else if (wire == 2) {  // length-delimited
       uint64_t l;
       if (!read_varint(data_, len_, pos, l)) break;
-      if (pos + l > len_) break;
+      if (l > len_ - pos) break;   // NOT pos + l > len_: a huge l wraps (BLE input, #56 review)
       if (f == field) {
         out = data_ + pos;
         out_len = static_cast<size_t>(l);
@@ -91,8 +91,10 @@ bool PbReader::get_bytes(uint32_t field, const uint8_t *&out, size_t &out_len) c
       }
       pos += static_cast<size_t>(l);
     } else if (wire == 5) {  // 32-bit
+      if (len_ - pos < 4) break;
       pos += 4;
     } else if (wire == 1) {  // 64-bit
+      if (len_ - pos < 8) break;
       pos += 8;
     } else {
       break;  // groups / unknown
@@ -505,6 +507,24 @@ static int custom_dial_id(const uint8_t *name, size_t n) {
   return id;
 }
 
+// True only if [d, d+len) is a sequence of complete, well-formed protobuf fields (varint,
+// length-delimited, fixed32/64). Used so a malformed entry can never be counted as "not custom".
+static bool pb_well_formed(const uint8_t *d, size_t len) {
+  size_t pos = 0;
+  while (pos < len) {
+    uint64_t tag, v;
+    if (!read_varint(d, len, pos, tag)) return false;
+    switch (tag & 0x7) {
+      case 0: if (!read_varint(d, len, pos, v)) return false; break;
+      case 2: if (!read_varint(d, len, pos, v) || v > len - pos) return false; pos += v; break;
+      case 5: if (len - pos < 4) return false; pos += 4; break;
+      case 1: if (len - pos < 8) return false; pos += 8; break;
+      default: return false;
+    }
+  }
+  return true;
+}
+
 DialInventory parse_dial_inventory(const uint8_t *payload, size_t len) {
   DialInventory inv;
   size_t pos = 0;
@@ -519,8 +539,9 @@ DialInventory parse_dial_inventory(const uint8_t *payload, size_t len) {
       if (f == 18) inv.max_dials = static_cast<int>(v);      // last-wins, like the Python
     } else if (wire == 2) {
       uint64_t l;
-      if (!read_varint(payload, len, pos, l) || pos + l > len) return inv;
+      if (!read_varint(payload, len, pos, l) || l > len - pos) return inv;   // overflow-safe
       if (f == 10) {
+        if (!pb_well_formed(payload + pos, static_cast<size_t>(l))) return inv;   // ok stays false
         inv.count++;
         PbReader sub(payload + pos, static_cast<size_t>(l));
         const uint8_t *name;
@@ -535,8 +556,10 @@ DialInventory parse_dial_inventory(const uint8_t *payload, size_t len) {
       }
       pos += static_cast<size_t>(l);
     } else if (wire == 5) {
+      if (len - pos < 4) return inv;
       pos += 4;
     } else if (wire == 1) {
+      if (len - pos < 8) return inv;
       pos += 8;
     } else {
       return inv;
