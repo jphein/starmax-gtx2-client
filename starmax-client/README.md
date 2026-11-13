@@ -294,6 +294,7 @@ the other. (See [`../docs/health-metrics.md`](../docs/health-metrics.md).)
 ./venv/bin/python -m starmax_client find --stop            # stop buzzing
 ./venv/bin/python -m starmax_client sync-health            # all categories
 ./venv/bin/python -m starmax_client sync-health --category 2   # SpO2 only
+./venv/bin/python -m starmax_client sync-health --json > health.json   # one JSON document
 
 # -v adds debug logging (frame-level recv traces)
 ./venv/bin/python -m starmax_client -v pair
@@ -301,6 +302,26 @@ the other. (See [`../docs/health-metrics.md`](../docs/health-metrics.md).)
 
 `sync-health` prints one line per category (date, byte size, present flag) and **does not**
 dump biometric sample bytes unless you pass `--raw`.
+
+**`--json`** (#46) prints **one JSON document per sync** instead of the table — a stable
+contract for scripts and HA. Schema `starmax.sync-health/1`:
+
+```json
+{"schema": "starmax.sync-health/1", "generated_at": "2026-11-13T20:51:00+00:00",
+ "categories": [
+   {"category": 5, "label": "activity/steps", "reply": true, "date": "2026-07-12",
+    "bytes": 42, "present": true, "decoded": {"steps": 162, "distance_m": 115, "calories": 397}},
+   {"category": 3, "label": "sleep", "reply": false}]}
+```
+
+Every requested category appears, in request order. `decoded` per category: `0` →
+`heart_rates` + `daily_curve` (`total_slots`, `samples[{slot_index, bpm}]`) · `1`/`7` → `values[{date,
+value}]` · `2` → `spo2` · `3` → `sleep_samples` + `sleep_minutes` · `4` → `summary` (SportHead) +
+`trail_points` · `5` → `steps`/`distance_m`/`calories`. A record that fails to decode carries
+`error` instead of `decoded`; a category with no reply is `"reply": false`. The watch's address
+is never written. `--raw` adds each record's hex as `raw`. `dial-list`, `alarm-get` and
+`setting-query` take `--json` too (schema `starmax.reply/1`: `payload` hex + `fields` — named for
+`dial-list`/`setting-query`, the generic protobuf fields for `alarm-get`).
 
 ## Architecture
 

@@ -94,10 +94,11 @@ These are the durable wins. Each notes whether it accrues to **GB** (Android coo
 - **Runmefit** = cloud + account; health data lives in the vendor cloud. **[INFER]**
 - **GB** = local **SQLite** DB, user-exportable. Full data ownership. **[GB by design]**
 - **Standalone CLI** = decodes on-device and prints parsed values to stdout; workouts export as
-  **GPX** (`gpstrack.py`). **No structured DB/CSV/JSON export flag exists yet** — an ergonomics
-  gap, not an ownership gap (nothing ever leaves the machine). **[CAP — code-audited]**
+  **GPX** (`gpstrack.py`), and since #46 `sync-health --json` emits **one JSON document per
+  sync** (schema `starmax.sync-health/1`, every category decoded; `dial-list`/`alarm-get`/
+  `setting-query` take `--json` too). No CSV/SQLite exporter yet. **[CAP — code-audited]**
 - **⇒ Advantage (both): the data never leaves your hardware.** Note honestly: the CLI's export
-  ergonomics are basic today (stdout + GPX); a `--json`/SQLite exporter is an open opportunity.
+  ergonomics are now stdout + GPX + `--json`; a CSV/SQLite exporter remains an open opportunity.
 
 ### A3. Offline / no-account / no-telemetry — **both; strongest on the standalone client.**
 
@@ -232,7 +233,7 @@ categories decode to exactly what the watch enumerates.
   `CAT_*`/`SYNC_CATEGORIES`); the realtime opcode is UNRESOLVED and `build_realtime_open`/`monitor`
   are SCHEMA-flagged experimental (`health.py:166-192`, `cli.py cmd_monitor`); the client's only
   runtime dep is `bleak` with **no** network/telemetry code path (full-tree grep); no
-  `--json`/SQLite/CSV export flag exists (workouts→GPX only); the notification classic-BT display
+  SQLite/CSV export flag exists (workouts→GPX; health/dials→`--json` since #46); the notification classic-BT display
   gate is LIVE-confirmed (`notifications.md`).
 - **Inferred:** that the Runmefit app greys-out the stub metrics *because* of the watch capability
   bitmap (strong, but the app-side logic wasn't decompiled here); that realtime streaming of real

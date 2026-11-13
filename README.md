@@ -135,6 +135,7 @@ starmax scan                                   # find the GTX2-**** watch
 starmax pair --address <MAC>                   # bind + print the device descriptor
 starmax activate                               # full setup handshake (enables features)
 starmax sync-health                            # pull HR / SpO₂ / steps / sleep / workouts …
+starmax sync-health --json > health.json       # the same, as one machine-readable JSON document
 starmax weather --temp 22 --condition 6        # push weather (shows on the watch)
 starmax dial-build myface.zip myface.bin       # transcode a dial ZIP → native container
 starmax dial-push myface.bin                   # install a custom watch face + auto-activate

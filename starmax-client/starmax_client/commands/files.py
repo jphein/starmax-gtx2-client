@@ -718,6 +718,13 @@ def register(subparsers, client=None) -> None:
                 return 1
             return 0
         reply = await conn.request(frame, OP_DIAL_LIST, timeout=5.0)
+        if getattr(args, "json", False):                     # #46: one JSON document
+            import json
+            from starmax_client.export import reply_document
+            payload = reply.payload if reply is not None else None
+            parsed = parse_dial_list_reply(payload) if payload is not None else None
+            print(json.dumps(reply_document("dial-list", payload, parsed), indent=2))
+            return 0 if reply is not None else 2
         if reply is None:
             print("(no 0x16 reply)")
             return 2
@@ -855,6 +862,8 @@ def register(subparsers, client=None) -> None:
     sp.add_argument("--dry-run", action="store_true", help="print the request frame hex, don't send")
     sp.add_argument("--force", action="store_true",
                     help="send even if the wire opcode/payload is unverified (docs/command-audit.md)")
+    sp.add_argument("--json", action="store_true",
+                    help="print the inventory as one JSON document (schema starmax.reply/1)")
     sp.set_defaults(func=_dial_list, _files_builder=build_dial_list_request,
                     _files_preview=None, _client=client)
 
