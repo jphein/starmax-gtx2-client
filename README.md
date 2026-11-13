@@ -97,6 +97,32 @@ on a phone (2026-07-12)**.
 **Category map** (the watch's `syncType` enum): `0`=HR · `1`=stress · `2`=SpO₂ · `3`=sleep ·
 `4`=workout · `5`=activity · `7`=HRV. Full per-metric decode: [`docs/health-metrics.md`](docs/health-metrics.md).
 
+### Four surfaces
+
+The same watch, four ways to drive it: the vendor's **stock app** (Runmefit), the **CLI**
+(`starmax` + `gtx2-bridge`), the **Gadgetbridge** fork, and **Home Assistant** with its ESP32-C3
+room nodes. Every row is capture- (`CAP`) or live-backed (`LIVE`), never SDK-derived.
+⏳ = in flight, not done.
+
+| Capability | Stock app | CLI | Gadgetbridge | HA + nodes | Basis |
+|---|:---:|:---:|:---:|:---:|:---:|
+| Bind · activate · set time | ✅ | ✅ | ✅ | ✅ re-sync every 30 min | LIVE |
+| Steps · HR · SpO₂ | ✅ | ✅ | ✅ | ✅ node sensors | LIVE |
+| Stress · HRV · workouts | ✅ | ✅ | ✅ | ⚠️ host-bridge last resort | LIVE |
+| Weather push | ✅ | ✅ | — | ✅ | LIVE |
+| Custom watch faces | ✅ | ✅ | ⏳ #47 | ⏳ node dial-push #38 | CAP |
+| Dial capacity · delete | — | ✅ | — | ⏳ #56, after node reflash | LIVE |
+| Find / buzz | ✅ | ✅ | ✅ | ✅ | LIVE |
+| Text notifications | ✅ | ❌ LE-only (#5) | ⚠️ expected, unverified | ❌ LE-only | LIVE |
+| Rendered-face notification | — | ✅ | — | ✅ | CAP |
+| Alarms | ✅ | ✅ | — | ✅ node only | CAP |
+| Room presence | — | — | — | ✅ HA only | LIVE |
+
+The asymmetries that matter: **text notifications need a classic-Bluetooth companion**, which only
+the stock app and Android can be, so the LE-only CLI and nodes push a rendered notification *face*
+instead; **room presence** exists only in Home Assistant. The full matrix, with notes, is on the
+[dashboard page](site/index.html).
+
 ---
 
 ## Investigated &amp; closed
@@ -247,7 +273,6 @@ captures/, firmware/  (gitignored)  raw btsnoop + recovered OTA — LOCAL ONLY (
 - Committed tests use **synthetic / PII-free** vectors only.
 - The **Gadgetbridge lane is strict clean-room**: captures + observed behaviour only, never the
   vendor APK/decompile/SDK schema.
-</content>
 
 ## License
 
