@@ -50,6 +50,13 @@ api:
         b64: string
       then:
         - lambda: 'id(gtx2)->push_dial_chunk(dial_id, seq, total_len, b64);'
+    # #56: free a custom-face slot. HA calls esphome.<node>_<watch>_delete_dial {dial_id}; the
+    # component deletes custom_id_<dial_id>.bin and re-reads the list (capacity sensors refresh).
+    - service: delete_dial
+      variables:
+        dial_id: int
+      then:
+        - lambda: 'id(gtx2)->delete_dial(dial_id);'
 
 ota:
   - platform: esphome
@@ -133,6 +140,17 @@ gtx2_client:
       name: "GTX2 Firmware"
     active_face:
       name: "GTX2 Active Face"
+    # #56 dial capacity, refreshed on every 0x16 read (each delete + read_state ends in one). HA's
+    # gtx2 component reads these as sensor.<node>_<watch>_<key> on the HOLDER before a face push:
+    # name them so the entity ids come out that way on a real node (e.g. "daily dial_slots_free").
+    dial_count:
+      name: "GTX2 Dial Count"
+    dial_slots_free:
+      name: "GTX2 Dial Slots Free"
+    dial_custom_count:
+      name: "GTX2 Dial Custom Count"
+    dial_custom_ids:
+      name: "GTX2 Dial Custom IDs"
 
 # Link RSSI + weak-link release (the iTag proximity-handoff pattern).
 sensor:

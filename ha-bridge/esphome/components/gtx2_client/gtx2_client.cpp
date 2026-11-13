@@ -318,6 +318,29 @@ void GTX2Client::handle_frame_(const gtx2_proto::Frame &f) {
       if (!face.empty() && this->active_face_ts_ != nullptr)
         this->active_face_ts_->publish_state(face);
 #endif
+      // #56: capacity. Published only from a reply that parsed WHOLE — a short read must never
+      // look like free slots. slots_free is against the GLOBAL f18 cap; the custom-face category
+      // (custom_count) can bite first, so HA judges both.
+      {
+        gtx2_proto::DialInventory inv =
+            gtx2_proto::parse_dial_inventory(f.payload.data(), f.payload.size());
+        if (inv.ok) {
+          ESP_LOGI(TAG, "[%s] dials: %d installed, max %d, custom %d [%s]", this->node_(), inv.count,
+                   inv.max_dials, inv.custom_count, inv.custom_ids.c_str());
+#ifdef USE_SENSOR
+          if (this->dial_count_ != nullptr)
+            this->dial_count_->publish_state(inv.count);
+          if (this->dial_slots_free_ != nullptr && inv.max_dials >= 0)
+            this->dial_slots_free_->publish_state(inv.max_dials - inv.count);
+          if (this->dial_custom_count_ != nullptr)
+            this->dial_custom_count_->publish_state(inv.custom_count);
+#endif
+#ifdef USE_TEXT_SENSOR
+          if (this->dial_custom_ids_ts_ != nullptr)
+            this->dial_custom_ids_ts_->publish_state(inv.custom_ids);
+#endif
+        }
+      }
       break;
     }
     default:

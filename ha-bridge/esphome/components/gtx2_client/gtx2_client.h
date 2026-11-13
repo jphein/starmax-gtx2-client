@@ -64,6 +64,9 @@ class GTX2Client : public Component,
   void set_steps_sensor(sensor::Sensor *s) { this->steps_ = s; }
   void set_distance_sensor(sensor::Sensor *s) { this->distance_ = s; }
   void set_calories_sensor(sensor::Sensor *s) { this->calories_ = s; }
+  void set_dial_count_sensor(sensor::Sensor *s) { this->dial_count_ = s; }
+  void set_dial_slots_free_sensor(sensor::Sensor *s) { this->dial_slots_free_ = s; }
+  void set_dial_custom_count_sensor(sensor::Sensor *s) { this->dial_custom_count_ = s; }
 #endif
 #ifdef USE_BINARY_SENSOR
   void set_connected_sensor(binary_sensor::BinarySensor *s) { this->connected_bs_ = s; }
@@ -71,6 +74,7 @@ class GTX2Client : public Component,
 #ifdef USE_TEXT_SENSOR
   void set_firmware_sensor(text_sensor::TextSensor *s) { this->firmware_ts_ = s; }
   void set_active_face_sensor(text_sensor::TextSensor *s) { this->active_face_ts_ = s; }
+  void set_dial_custom_ids_sensor(text_sensor::TextSensor *s) { this->dial_custom_ids_ts_ = s; }
 #endif
 
   // --- SAFE commands (call from YAML lambdas: id(gtx2)->find(true); …) ---
@@ -212,6 +216,9 @@ class GTX2Client : public Component,
   sensor::Sensor *steps_{nullptr};
   sensor::Sensor *distance_{nullptr};
   sensor::Sensor *calories_{nullptr};
+  sensor::Sensor *dial_count_{nullptr};
+  sensor::Sensor *dial_slots_free_{nullptr};
+  sensor::Sensor *dial_custom_count_{nullptr};
 #endif
 #ifdef USE_BINARY_SENSOR
   binary_sensor::BinarySensor *connected_bs_{nullptr};
@@ -219,6 +226,7 @@ class GTX2Client : public Component,
 #ifdef USE_TEXT_SENSOR
   text_sensor::TextSensor *firmware_ts_{nullptr};
   text_sensor::TextSensor *active_face_ts_{nullptr};
+  text_sensor::TextSensor *dial_custom_ids_ts_{nullptr};
 #endif
 };
 

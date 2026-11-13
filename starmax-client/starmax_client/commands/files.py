@@ -28,6 +28,7 @@ import argparse
 import asyncio
 import hashlib
 import os
+import re
 import struct
 import sys
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
@@ -394,6 +395,9 @@ def _ascii(v) -> Optional[str]:
     return v.decode("ascii", "replace") if isinstance(v, (bytes, bytearray)) else None
 
 
+_CUSTOM_DIAL_RE = re.compile(r"^custom_id_(\d{1,5})\.bin$")
+
+
 def parse_dial_list_reply(payload: bytes) -> Dict[str, object]:
     """[CAP] Decode the 0x16 dial/resource-inventory reply (§3.10).
 
@@ -433,8 +437,15 @@ def parse_dial_list_reply(payload: bytes) -> Dict[str, object]:
         "plate_photo_pic_support_num": _iv(17),
         "all_plate_support_max": max_dials,
     }
+    # Custom faces WE push are installed as ``custom_id_<id>.bin`` (dials.dial_wire_filename). The
+    # custom-face category is the cap that silently discards a push when full (#56: ~5 slots on the
+    # daily unit, 2026-07-15), so its occupancy is surfaced separately from the global count.
+    custom_ids = [int(m.group(1)) for m in
+                  (_CUSTOM_DIAL_RE.match(e["filename"] or "") for e in entries) if m]
     return {
         "count": count,
+        "custom_ids": custom_ids,
+        "custom_count": len(custom_ids),
         "filenames": [e["filename"] for e in entries if e["filename"]],
         "entries": entries,
         "active_dial": _ascii(top.get(14)),                     # f14 = current face (§3.10)

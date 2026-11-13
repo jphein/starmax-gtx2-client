@@ -1,6 +1,7 @@
 #include "gtx2_protocol.h"
 
 #include <cstdio>
+#include <cstring>   // memcmp (custom_dial_id)
 #include <utility>   // std::move (ChunkAssembler::take)
 
 namespace gtx2_proto {
@@ -487,6 +488,62 @@ std::string parse_active_dial(const uint8_t *payload, size_t len) {
   size_t f14len;
   if (!r.get_bytes(14, f14, f14len)) return "";
   return std::string(reinterpret_cast<const char *>(f14), f14len);
+}
+
+// "custom_id_<1-5 digits>.bin" -> id, else -1 (files._CUSTOM_DIAL_RE).
+static int custom_dial_id(const uint8_t *name, size_t n) {
+  static const char PRE[] = "custom_id_";
+  static const char SUF[] = ".bin";
+  const size_t pre = sizeof(PRE) - 1, suf = sizeof(SUF) - 1;
+  if (n <= pre + suf || n > pre + suf + 5) return -1;
+  if (memcmp(name, PRE, pre) != 0 || memcmp(name + n - suf, SUF, suf) != 0) return -1;
+  int id = 0;
+  for (size_t i = pre; i < n - suf; i++) {
+    if (name[i] < '0' || name[i] > '9') return -1;
+    id = id * 10 + (name[i] - '0');
+  }
+  return id;
+}
+
+DialInventory parse_dial_inventory(const uint8_t *payload, size_t len) {
+  DialInventory inv;
+  size_t pos = 0;
+  while (pos < len) {
+    uint64_t tag;
+    if (!read_varint(payload, len, pos, tag)) return inv;   // truncated: ok stays false
+    uint32_t f = static_cast<uint32_t>(tag >> 3);
+    uint32_t wire = static_cast<uint32_t>(tag & 0x7);
+    if (wire == 0) {
+      uint64_t v;
+      if (!read_varint(payload, len, pos, v)) return inv;
+      if (f == 18) inv.max_dials = static_cast<int>(v);      // last-wins, like the Python
+    } else if (wire == 2) {
+      uint64_t l;
+      if (!read_varint(payload, len, pos, l) || pos + l > len) return inv;
+      if (f == 10) {
+        inv.count++;
+        PbReader sub(payload + pos, static_cast<size_t>(l));
+        const uint8_t *name;
+        size_t nlen;
+        if (sub.get_bytes(4, name, nlen)) {
+          int id = custom_dial_id(name, nlen);
+          if (id >= 0) {
+            if (inv.custom_count++) inv.custom_ids += ",";
+            inv.custom_ids += std::to_string(id);
+          }
+        }
+      }
+      pos += static_cast<size_t>(l);
+    } else if (wire == 5) {
+      pos += 4;
+    } else if (wire == 1) {
+      pos += 8;
+    } else {
+      return inv;
+    }
+  }
+  inv.ok = pos == len;
+  return inv;
 }
 
 // =============================================================================

@@ -265,4 +265,16 @@ int decode_latest_spo2(const uint8_t *record, size_t len);         // cat 2 -> %
 std::string parse_firmware_stamp(const uint8_t *payload, size_t len);
 std::string parse_active_dial(const uint8_t *payload, size_t len);
 
+// 0x16 inventory (#56), mirroring files.parse_dial_list_reply: count = installed entries (f10),
+// max_dials = f18 all_plate_support_max (-1 if absent), custom = the faces WE push
+// (custom_id_<id>.bin) — the category whose cap silently discards a push when full.
+struct DialInventory {
+  bool ok = false;
+  int count = 0;
+  int max_dials = -1;
+  int custom_count = 0;
+  std::string custom_ids;   // comma-separated, wire order (e.g. "25041,25023"); "" when none
+};
+DialInventory parse_dial_inventory(const uint8_t *payload, size_t len);
+
 }  // namespace gtx2_proto

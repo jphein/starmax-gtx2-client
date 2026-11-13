@@ -196,6 +196,25 @@ int main() {
           gtx2_proto::parse_active_dial(GV_rec_diallist, sizeof(GV_rec_diallist)) == GV_ACTIVE_DIAL);
   }
 
+  // --- 0x16 inventory (#56): parity with files.parse_dial_list_reply ---
+  {
+    auto cap = gtx2_proto::parse_dial_inventory(GV_rec_dialcap, sizeof(GV_rec_dialcap));
+    check("dial inventory (capture): parsed whole", cap.ok);
+    check_eq("dial inventory (capture): count", cap.count, GV_CAP_COUNT);
+    check_eq("dial inventory (capture): max_dials f18", cap.max_dials, GV_CAP_MAX);
+    check_eq("dial inventory (capture): custom count", cap.custom_count, GV_CAP_CUSTOM_COUNT);
+    check("dial inventory (capture): custom ids", cap.custom_ids == GV_CAP_CUSTOM_IDS);
+    auto inv = gtx2_proto::parse_dial_inventory(GV_rec_dialinv, sizeof(GV_rec_dialinv));
+    check("dial inventory (mixed): parsed whole", inv.ok);
+    check_eq("dial inventory (mixed): count", inv.count, GV_INV_COUNT);
+    check_eq("dial inventory (mixed): max_dials f18", inv.max_dials, GV_INV_MAX);
+    check_eq("dial inventory (mixed): custom count", inv.custom_count, GV_INV_CUSTOM_COUNT);
+    check("dial inventory (mixed): custom ids, wire order, malformed skipped",
+          inv.custom_ids == GV_INV_CUSTOM_IDS);
+    auto cut = gtx2_proto::parse_dial_inventory(GV_rec_dialinv, sizeof(GV_rec_dialinv) - 2);   // mid-varint (f18 = 3 B)
+    check("dial inventory: a truncated reply is not ok", !cut.ok);
+  }
+
   // --- base64 decode (API-direct chunk transport) ---
   {
     auto b64eq = [](const std::string &in, const Bytes &want) {

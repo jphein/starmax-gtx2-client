@@ -27,6 +27,7 @@ from functools import partial
 from homeassistant.core import HomeAssistant
 
 from . import logic
+from .const import DIAL_CUSTOM_CAP_DEFAULT
 from .render import build_grid_static_blob
 
 _LOGGER = logging.getLogger(__name__)
@@ -102,6 +103,33 @@ async def confirm_install_gate(hass: HomeAssistant, node: str, watch: str, dial_
     return "timeout"
 
 
+async def capacity_gate(hass: HomeAssistant, hub, watch: str, node: str, dial_id: int,
+                        custom_cap: int = DIAL_CUSTOM_CAP_DEFAULT) -> bool:
+    """Run the #56 capacity pre-check on `node`. True = go ahead and push; False = do not (the
+    reason is already in last_result). Caller holds the node's radio lock."""
+    state_of = lambda eid: (lambda st: st.state if st is not None else None)(hass.states.get(eid))  # noqa: E731
+    cap = logic.read_dial_capacity(node, watch, state_of)   # fresh, not the coordinator's cache
+    decision, reason = logic.plan_face_push(cap, dial_id, custom_cap)
+    if decision == logic.SKIP_FULL:
+        _LOGGER.warning("push_face %s: %s — not pushed", watch, reason)
+        hub.set_last_result(f"push_face: not pushed — {reason}")
+        return False
+    if decision == logic.DELETE_THEN_PUSH:
+        try:
+            await hass.services.async_call("esphome", f"{node}_{watch}_delete_dial",
+                                           {"dial_id": int(dial_id)}, blocking=True)
+        except Exception as err:  # noqa: BLE001 — e.g. delete_dial not on this node yet
+            # Pushing into a full category would be silently discarded: stop instead.
+            _LOGGER.warning("push_face %s: %s, but delete_dial on %s failed: %s", watch, reason,
+                            node, err)
+            hub.set_last_result(f"push_face: not pushed — full and delete_dial failed ({err})")
+            return False
+        _LOGGER.info("push_face %s: %s", watch, reason)
+    elif decision == logic.PUSH_UNKNOWN:
+        _LOGGER.debug("push_face %s: %s — pushing as before", watch, reason)
+    return True
+
+
 async def push_face(hass: HomeAssistant, hub, watch: str, watts: int, dial_id: int,
                     max_w: int, max_restarts: int = 1) -> None:
     """Render the gauge -> chunk -> deliver roam-safe -> confirm install (re-push on fail/timeout).
@@ -125,6 +153,8 @@ async def push_face(hass: HomeAssistant, hub, watch: str, watts: int, dial_id: i
     # (Keyed by the holder at start; a mid-push roam is rare and streams to the new node under the
     # retry loop — the common same-node contention is what this serializes.)
     async with hub.node_lock(holder0):
+        if not await capacity_gate(hass, hub, watch, holder0, dial_id):
+            return
         outcome = "timeout"
         for attempt in range(MAX_PUSH_ATTEMPTS):
             node = await _deliver_chunks(hass, hub, watch, dial_id, chunks, max_restarts)

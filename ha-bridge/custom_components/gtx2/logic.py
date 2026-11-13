@@ -8,7 +8,7 @@ from __future__ import annotations
 import base64
 from typing import Callable, List, Optional
 
-from .const import (COND_DEFAULT, COND_MAP, GRIDWATTS_DEADBAND_W, GRIDWATTS_HEARTBEAT_S,
+from .const import (COND_DEFAULT, COND_MAP, DIAL_CUSTOM_CAP_DEFAULT, GRIDWATTS_DEADBAND_W, GRIDWATTS_HEARTBEAT_S,
                     GRIDWATTS_MIN_INTERVAL_S, RAW_CHUNK_BYTES, UNAVAILABLE_STATES)
 
 IsOn = Callable[[str], bool]
@@ -182,3 +182,79 @@ def classify_install(value, expected_dial: int) -> str:
     if dial == expected_dial and status == INSTALL_FAIL:
         return INSTALL_FAIL
     return INSTALL_PENDING
+
+
+# ---- dial capacity (#56) -----------------------------------------------------------------------
+# A push into a FULL custom-face category is silently discarded by the watch, and the delivery
+# path still reports success. So before a gauge push we read the holder's capacity sensors and
+# decide. "Unknown" (pre-reflash node, sensor unavailable) is NOT "full": it pushes as before.
+PUSH = "push"                          # room in the category
+DELETE_THEN_PUSH = "delete_then_push"  # full, but the face we are about to replace is ours: free it
+SKIP_FULL = "skip_full"                # full, and nothing of ours to replace — do NOT push blind
+PUSH_UNKNOWN = "push_unknown"          # capacity unreadable: today's behaviour, flagged
+
+
+def read_dial_capacity(holder: str, watch: str,
+                       state_of: Callable[[str], Optional[str]]) -> Optional[dict]:
+    """The holder node's view of the watch's dial inventory, or None when it publishes none.
+
+    Reads sensor.<holder>_<watch>_{dial_custom_count, dial_slots_free, dial_custom_ids}. A field
+    that is absent/unavailable comes back None; all three None -> None (capacity unknown)."""
+    def num(key: str) -> Optional[int]:
+        v = state_of(f"sensor.{holder}_{watch}_{key}")
+        if v in UNAVAILABLE_STATES:
+            return None
+        try:
+            return int(float(v))
+        except (TypeError, ValueError):
+            return None
+
+    raw_ids = state_of(f"sensor.{holder}_{watch}_dial_custom_ids")
+    ids: Optional[List[int]] = None
+    if raw_ids not in ("unknown", "unavailable", None):
+        ids = []
+        for part in str(raw_ids).split(","):
+            part = part.strip()
+            if part.isdigit():
+                ids.append(int(part))
+    cap = {"custom_count": num("dial_custom_count"), "slots_free": num("dial_slots_free"),
+           "custom_ids": ids}
+    if all(v is None for v in cap.values()):
+        return None
+    return cap
+
+
+def plan_face_push(cap: Optional[dict], dial_id: int, custom_cap: int) -> tuple:
+    """(decision, reason) for pushing `dial_id` given the holder's capacity `cap`.
+
+    Only OUR face is ever deleted: the dial we are about to replace. Deleting some other custom
+    face to make room would destroy a face the user installed, which HA cannot put back."""
+    if cap is None:
+        return PUSH_UNKNOWN, "dial capacity unknown (node publishes no capacity sensors)"
+    custom = cap.get("custom_count")
+    free = cap.get("slots_free")
+    ids = cap.get("custom_ids")
+    reasons = []
+    if custom is not None and custom >= custom_cap:
+        reasons.append(f"custom faces {custom}/{custom_cap}")
+    if free is not None and free <= 0:
+        reasons.append("no free slots")
+    if not reasons:
+        return PUSH, "room for the face"
+    if ids is not None and dial_id in ids:
+        return DELETE_THEN_PUSH, f"full ({', '.join(reasons)}); replacing our dial {dial_id}"
+    return SKIP_FULL, (f"full ({', '.join(reasons)}) and dial {dial_id} is not installed; "
+                       "free a slot with gtx2.delete_dial")
+
+
+def custom_slots_free(cap, custom_cap: int = DIAL_CUSTOM_CAP_DEFAULT):
+    """Free custom-face slots (#56): the tighter of the custom-category cap and the global free
+    count. None when the holder publishes no capacity (pre-reflash) — unknown, not zero."""
+    if not cap:
+        return None
+    frees = []
+    if cap.get("custom_count") is not None:
+        frees.append(max(0, custom_cap - cap["custom_count"]))
+    if cap.get("slots_free") is not None:
+        frees.append(max(0, cap["slots_free"]))
+    return min(frees) if frees else None

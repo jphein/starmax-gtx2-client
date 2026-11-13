@@ -238,13 +238,17 @@ Run each and eyeball the watch + dashboard:
    custom-face *category* holds ~5 slots, and when it's full new face pushes are **silently
    discarded** (no error). Delete an installed custom face and retry (lucid's PR #54 dial-delete is
    the durable fix). The `push_face` service/route can be working fine while the frame never lands.
+   **After the #56 reflash** the holder publishes its dial capacity and `push_face` checks it first:
+   full with the gauge (25041) installed → it deletes and replaces the gauge; full without it → it
+   does NOT push and `sensor.gtx2_last_result` says why (free a slot with `gtx2.delete_dial`).
+   `sensor.gtx2_<watch>_dial_slots` shows the free custom-face slots (`unknown` = node not reflashed).
 5. **notify** — set `text.gtx2_notify_title` / `_body`, fire `gtx2.push_notification {watch: daily}`.
 6. **screen-break** — toggle `switch.gtx2_daily_screen_break` on → break sequence; off → restore.
 
 **Live-system notes (recon 2026-07-15) — read before you panic at a walk test:**
 
-- **Contract size**: the integration provides **58 entities (53 watch+hub + 5 node) + 19 services** (Step-6 gate proves them
-  live). That is the canonical count — 12 per watch ×3 (2 binary + room/holder + 8 metrics) + hub
+- **Contract size**: the integration provides **61 entities (56 watch+hub + 5 node) + 20 services** (Step-6 gate proves them
+  live). That is the canonical count — 13 per watch ×3 (2 binary + room/holder + 8 metrics + dial_slots, #56) + hub
   (any_present, bridge_online, detected_watches, last_result, 6 switches, 3 text, 2 select, 1 number,
   1 time).
 - **Only 2 of 5 roaming nodes are LIVE**: `gtx2_bedroom` and `gtx2_office`. The kitchen / luna / shed
@@ -346,6 +350,6 @@ restore is ever incomplete.
 3. 8 packages retired + `gtx2_lights.yaml` **and `gtx2_compat.yaml`** deployed; `check_config` OK (Step 3).
 4. Orphaned CARRIED registry ids deleted — no `gtx2_*` aggregate shows "restored / not provided" (Step 4).
 5. Config entry created; watches have MACs (Step 5).
-6. **`contract_diff.py` exits 0** — all **58 entities (53 watch+hub + 5 node) + 19 services** live, **zero `_2` collisions**, **compat shim present** (Step 6).
+6. **`contract_diff.py` exits 0** — all **61 entities (56 watch+hub + 5 node) + 20 services** live, **zero `_2` collisions**, **compat shim present** (Step 6).
 7. Stale `/local/` card storage resource deleted; new card auto-loads (Step 7b).
 8. All Step-8 smoke checks pass on the physical watch.
