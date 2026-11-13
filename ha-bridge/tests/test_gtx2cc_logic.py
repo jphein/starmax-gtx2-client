@@ -86,14 +86,15 @@ def test_node_suffix_parity():
     # Engine parity with gtx2_command_routing.yaml — sync_time drives the node's set_time service.
     assert NODE_SUFFIX["sync_time"] == "set_time"
     for a in ("buzz", "stop_buzz", "set_time_custom", "read_health", "read_state", "release_link",
-              "push_weather", "activate", "set_alarm", "switch_dial", "push_face"):
+              "push_weather", "activate", "set_alarm", "switch_dial", "push_face", "delete_dial"):
         assert NODE_SUFFIX[a] == a
 
 
 def test_all_services_is_stable_set():
     from custom_components.gtx2.const import ALL_SERVICES
-    assert len(ALL_SERVICES) == len(set(ALL_SERVICES)) == 19
+    assert len(ALL_SERVICES) == len(set(ALL_SERVICES)) == 20
     for s in ("buzz", "sync_time", "set_time_custom", "push_weather", "set_alarm", "switch_dial",
+              "delete_dial",
               "push_text", "push_text_label", "push_notification", "push_face",
               "media_play_pause", "media_next", "media_prev", "find_my_phone"):
         assert s in ALL_SERVICES
@@ -354,3 +355,78 @@ def test_gridkw_owns_rtc_multi_target():
     assert logic.gridkw_owns_rtc("daily", False, targets) is False  # gate off -> normal sync
     assert logic.gridkw_owns_rtc("daily", True, ()) is False        # empty collection -> nobody owned
     assert logic.gridkw_owns_rtc("watch3", True, ["daily", "watch3"]) is True  # list works too
+
+
+# ---- #56 dial capacity ---------------------------------------------------------------------------
+
+def _states(d):
+    return lambda eid: d.get(eid)
+
+
+def test_read_dial_capacity_reads_the_holders_sensors():
+    st = {"sensor.gtx2_shed_daily_dial_custom_count": "3",
+          "sensor.gtx2_shed_daily_dial_slots_free": "5.0",
+          "sensor.gtx2_shed_daily_dial_custom_ids": "25041, 25023,x"}
+    cap = logic.read_dial_capacity("gtx2_shed", "daily", _states(st))
+    assert cap == {"custom_count": 3, "slots_free": 5, "custom_ids": [25041, 25023]}
+
+
+def test_read_dial_capacity_unknown_is_none_not_zero():
+    # pre-reflash node: no capacity entities at all -> None (unknown), never "0 free"
+    assert logic.read_dial_capacity("gtx2_shed", "daily", _states({})) is None
+    st = {"sensor.gtx2_shed_daily_dial_custom_count": "unavailable",
+          "sensor.gtx2_shed_daily_dial_slots_free": "unknown"}
+    assert logic.read_dial_capacity("gtx2_shed", "daily", _states(st)) is None
+    # an EMPTY id list is a real answer (no custom faces), not unknown
+    st = {"sensor.gtx2_shed_daily_dial_custom_ids": ""}
+    assert logic.read_dial_capacity("gtx2_shed", "daily", _states(st))["custom_ids"] == []
+
+
+@pytest.mark.parametrize("cap,decision", [
+    (None, logic.PUSH_UNKNOWN),                                               # pre-reflash
+    ({"custom_count": 2, "slots_free": 5, "custom_ids": [25023, 25001]}, logic.PUSH),
+    ({"custom_count": 5, "slots_free": 3, "custom_ids": [25041, 1, 2, 3, 4]},
+     logic.DELETE_THEN_PUSH),                                                 # full, ours: replace
+    ({"custom_count": 5, "slots_free": 3, "custom_ids": [1, 2, 3, 4, 5]}, logic.SKIP_FULL),
+    ({"custom_count": 1, "slots_free": 0, "custom_ids": [25041]}, logic.DELETE_THEN_PUSH),
+    ({"custom_count": 1, "slots_free": 0, "custom_ids": [7]}, logic.SKIP_FULL),   # global cap
+    ({"custom_count": 5, "slots_free": None, "custom_ids": None}, logic.SKIP_FULL),  # ids unknown
+])
+def test_plan_face_push(cap, decision):
+    got, reason = logic.plan_face_push(cap, 25041, 5)
+    assert got == decision, reason
+
+
+def test_plan_face_push_never_deletes_someone_elses_face():
+    # full with five faces the USER installed: we stop and say so; we never pick one to delete
+    d, reason = logic.plan_face_push({"custom_count": 5, "slots_free": 2,
+                                      "custom_ids": [25001, 25002, 25003, 25004, 25005]}, 25041, 5)
+    assert d == logic.SKIP_FULL and "gtx2.delete_dial" in reason
+
+
+def test_dial_slots_sensor_value():
+    _custom_slots_free = logic.custom_slots_free
+    assert _custom_slots_free(None) is None
+    assert _custom_slots_free({"custom_count": 3, "slots_free": 5, "custom_ids": []}) == 2
+    assert _custom_slots_free({"custom_count": 1, "slots_free": 0, "custom_ids": []}) == 0
+    assert _custom_slots_free({"custom_count": None, "slots_free": 4, "custom_ids": None}) == 4
+
+
+def test_every_registered_service_is_documented():
+    import yaml
+    from custom_components.gtx2.const import ALL_SERVICES
+    doc = yaml.safe_load((Path(__file__).resolve().parents[1]
+                          / "custom_components/gtx2/services.yaml").read_text())
+    assert set(ALL_SERVICES) <= set(doc), set(ALL_SERVICES) - set(doc)
+    assert doc["delete_dial"]["fields"]["dial_id"]["required"] is True
+
+
+def test_confirms_room_needs_positive_evidence():
+    ok = {"custom_count": 4, "slots_free": 3, "custom_ids": [1, 2, 3, 4]}
+    assert logic.confirms_room(ok, 25041, 5)
+    assert not logic.confirms_room(None, 25041, 5)
+    assert not logic.confirms_room({**ok, "custom_count": None}, 25041, 5)       # unknown != room
+    assert not logic.confirms_room({**ok, "custom_ids": None}, 25041, 5)
+    assert not logic.confirms_room({**ok, "custom_ids": [1, 25041]}, 25041, 5)   # still there
+    assert not logic.confirms_room({**ok, "custom_count": 5}, 25041, 5)          # still full
+    assert not logic.confirms_room({**ok, "slots_free": 0}, 25041, 5)

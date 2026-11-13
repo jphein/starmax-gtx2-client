@@ -57,7 +57,7 @@ def _watch_entities(w: str) -> set[str]:
     ents = {
         f"sensor.gtx2_{w}_room", f"sensor.gtx2_{w}_holder",
         f"binary_sensor.gtx2_{w}_connected", f"binary_sensor.gtx2_{w}_present",
-        f"switch.gtx2_{w}_screen_break",
+        f"switch.gtx2_{w}_screen_break", f"sensor.gtx2_{w}_dial_slots",   # #56
     }
     ents |= {f"sensor.gtx2_{w}_{m}" for m in METRICS}
     return ents

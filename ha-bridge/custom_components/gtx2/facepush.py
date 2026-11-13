@@ -22,11 +22,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 from functools import partial
 
 from homeassistant.core import HomeAssistant
 
 from . import logic
+from .const import DIAL_CUSTOM_CAP_DEFAULT
 from .render import build_grid_static_blob
 
 _LOGGER = logging.getLogger(__name__)
@@ -36,6 +38,10 @@ INSTALL_SENSOR_FMT = "sensor.gtx2_{node}_{watch}_last_install"
 CONFIRM_TIMEOUT_S = 10.0
 CONFIRM_POLL_S = 0.5
 MAX_PUSH_ATTEMPTS = 3               # total delivery+confirm attempts before giving up (we own retry)
+DELETE_CONFIRM_TIMEOUT_S = 10.0     # #56: wait for the node's refreshed inventory after a delete
+DELETE_CONFIRM_POLL_S = 0.5
+INVENTORY_REFRESH_TIMEOUT_S = 6.0  # #56: wait for the node's fresh 0x16 after read_state
+ROAM_LOCK_TIMEOUT_S = 30.0          # #56: a roam restart waits this long for the new node's lock
 
 
 class _Roamed(Exception):
@@ -44,7 +50,7 @@ class _Roamed(Exception):
 
 
 async def _deliver_chunks(hass: HomeAssistant, hub, watch: str, dial_id: int, chunks: list,
-                          max_restarts: int) -> str | None:
+                          max_restarts: int, gate=None, held: str | None = None) -> str | None:
     """Roam-safe sequenced delivery. Returns the node prefix all chunks reached, or None on failure
     (no holder / gave up roaming / node service error) — last_result is set on failure."""
     for attempt in range(max_restarts + 1):
@@ -52,25 +58,51 @@ async def _deliver_chunks(hass: HomeAssistant, hub, watch: str, dial_id: int, ch
         if not pinned:
             hub.set_last_result("push_face: no online holder")
             return None
-        service = f"{pinned}_{watch}_push_dial_chunk"
+        # #56: the capacity gate runs against the node that will ACTUALLY receive the chunks, on
+        # every attempt and every roam restart, under THAT node's radio lock (the caller holds
+        # `held`'s; a roam to another node takes the new node's, bounded so two crossing roams
+        # cannot deadlock).
+        extra = None
+        if pinned != held:
+            extra = hub.node_lock(pinned)
+            try:
+                await asyncio.wait_for(extra.acquire(), ROAM_LOCK_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                hub.set_last_result(f"push_face: {pinned} busy after roam — not pushed")
+                return None
         try:
-            for c in chunks:
-                if hub.data[watch]["holder"] != pinned:
-                    raise _Roamed(pinned, hub.data[watch]["holder"])
-                await hass.services.async_call(
-                    "esphome", service, {"dial_id": int(dial_id), **c}, blocking=True)
+            if gate is not None and not await gate(pinned):
+                return None                                # reason already in last_result
+            return await _stream(hass, hub, watch, dial_id, chunks, pinned, attempt, max_restarts)
         except _Roamed as r:
             _LOGGER.warning("push_face %s roamed %s->%s mid-push (attempt %d/%d) — restarting",
                             watch, r.frm, r.to, attempt + 1, max_restarts + 1)
             continue
-        except Exception as err:  # noqa: BLE001 — e.g. push_dial_chunk not on this node yet
-            _LOGGER.warning("push_face %s: chunk stream to %s failed: %s", watch, pinned, err)
-            hub.set_last_result(f"push_face: delivery failed via {pinned} ({err})")
-            return None
-        else:
-            return pinned
+        finally:
+            if extra is not None:
+                extra.release()
     hub.set_last_result("push_face: gave up (roaming)")
     return None
+
+
+async def _stream(hass: HomeAssistant, hub, watch: str, dial_id: int, chunks: list, pinned: str,
+                  attempt: int, max_restarts: int) -> str | None:
+    """Stream every chunk to `pinned`. Returns `pinned`, or None on a delivery error (reported in
+    last_result). Raises _Roamed if the holder moves mid-stream (the caller restarts)."""
+    service = f"{pinned}_{watch}_push_dial_chunk"
+    try:
+        for c in chunks:
+            if hub.data[watch]["holder"] != pinned:
+                raise _Roamed(pinned, hub.data[watch]["holder"])
+            await hass.services.async_call(
+                "esphome", service, {"dial_id": int(dial_id), **c}, blocking=True)
+    except _Roamed:
+        raise
+    except Exception as err:  # noqa: BLE001 — e.g. push_dial_chunk not on this node yet
+        _LOGGER.warning("push_face %s: chunk stream to %s failed: %s", watch, pinned, err)
+        hub.set_last_result(f"push_face: delivery failed via {pinned} ({err})")
+        return None
+    return pinned
 
 
 async def confirm_install_gate(hass: HomeAssistant, node: str, watch: str, dial_id: int) -> str:
@@ -102,6 +134,73 @@ async def confirm_install_gate(hass: HomeAssistant, node: str, watch: str, dial_
     return "timeout"
 
 
+def _reported_since(st, t) -> bool:
+    """Did the node publish this entity at or after `t`? last_reported (HA >= 2024.3) moves on
+    every write, even an unchanged value; last_updated only on a change — the fallback."""
+    if st is None:
+        return False
+    when = getattr(st, "last_reported", None) or getattr(st, "last_updated", None)
+    return when is not None and when >= t
+
+
+async def capacity_gate(hass: HomeAssistant, hub, watch: str, node: str, dial_id: int,
+                        custom_cap: int = DIAL_CUSTOM_CAP_DEFAULT) -> bool:
+    """Run the #56 capacity pre-check on `node`. True = go ahead and push; False = do not (the
+    reason is already in last_result). Caller holds the node's radio lock."""
+    state_of = lambda eid: (lambda st: st.state if st is not None else None)(hass.states.get(eid))  # noqa: E731
+    ids_eid = f"sensor.{node}_{watch}_dial_custom_ids"
+    # The capacity sensors are CACHED state: after a roam A->B->A, A's last inventory can be
+    # stale either way (#56 review r3). Ask THIS node for a fresh 0x16 (read_state ends in one)
+    # and use capacity only if the node reports again after the ask; otherwise capacity is
+    # unknown and we push as before.
+    asked_at = datetime.now(timezone.utc)
+    cap = None
+    try:
+        await hass.services.async_call("esphome", f"{node}_{watch}_read_state", {}, blocking=True)
+    except Exception as err:  # noqa: BLE001 — a node without read_state: capacity stays unknown
+        _LOGGER.debug("push_face %s: read_state on %s failed (%s); capacity unknown", watch, node,
+                      err)
+    else:
+        for _ in range(max(1, int(INVENTORY_REFRESH_TIMEOUT_S / DELETE_CONFIRM_POLL_S))):
+            if _reported_since(hass.states.get(ids_eid), asked_at):
+                cap = logic.read_dial_capacity(node, watch, state_of)
+                break
+            await asyncio.sleep(DELETE_CONFIRM_POLL_S)
+    decision, reason = logic.plan_face_push(cap, dial_id, custom_cap)
+    if decision == logic.SKIP_FULL:
+        _LOGGER.warning("push_face %s: %s — not pushed", watch, reason)
+        hub.set_last_result(f"push_face: not pushed — {reason}")
+        return False
+    if decision == logic.DELETE_THEN_PUSH:
+        sent_at = datetime.now(timezone.utc)
+        try:
+            await hass.services.async_call("esphome", f"{node}_{watch}_delete_dial",
+                                           {"dial_id": int(dial_id)}, blocking=True)
+        except Exception as err:  # noqa: BLE001 — e.g. delete_dial not on this node yet
+            # Pushing into a full category would be silently discarded: stop instead.
+            _LOGGER.warning("push_face %s: %s, but delete_dial on %s failed: %s", watch, reason,
+                            node, err)
+            hub.set_last_result(f"push_face: not pushed — full and delete_dial failed ({err})")
+            return False
+        # A dispatched delete is not a freed slot (#56 review). The node re-reads the list after a
+        # delete; push only on POSITIVE evidence from an inventory published AFTER the delete:
+        # the id list changed since `sent_at`, no longer holds our dial, and the count has room.
+        for _ in range(max(1, int(DELETE_CONFIRM_TIMEOUT_S / DELETE_CONFIRM_POLL_S))):
+            await asyncio.sleep(DELETE_CONFIRM_POLL_S)
+            fresh = _reported_since(hass.states.get(ids_eid), sent_at)
+            if fresh and logic.confirms_room(logic.read_dial_capacity(node, watch, state_of),
+                                             dial_id, custom_cap):
+                _LOGGER.info("push_face %s: %s — slot freed", watch, reason)
+                return True
+        _LOGGER.warning("push_face %s: deleted %s on %s but no fresh inventory showed room", watch,
+                        dial_id, node)
+        hub.set_last_result(f"push_face: not pushed — delete of dial {dial_id} not confirmed")
+        return False
+    elif decision == logic.PUSH_UNKNOWN:
+        _LOGGER.debug("push_face %s: %s — pushing as before", watch, reason)
+    return True
+
+
 async def push_face(hass: HomeAssistant, hub, watch: str, watts: int, dial_id: int,
                     max_w: int, max_restarts: int = 1) -> None:
     """Render the gauge -> chunk -> deliver roam-safe -> confirm install (re-push on fail/timeout).
@@ -125,9 +224,11 @@ async def push_face(hass: HomeAssistant, hub, watch: str, watts: int, dial_id: i
     # (Keyed by the holder at start; a mid-push roam is rare and streams to the new node under the
     # retry loop — the common same-node contention is what this serializes.)
     async with hub.node_lock(holder0):
+        gate = partial(capacity_gate, hass, hub, watch, dial_id=dial_id)
         outcome = "timeout"
         for attempt in range(MAX_PUSH_ATTEMPTS):
-            node = await _deliver_chunks(hass, hub, watch, dial_id, chunks, max_restarts)
+            node = await _deliver_chunks(hass, hub, watch, dial_id, chunks, max_restarts,
+                                         gate=lambda n: gate(node=n), held=holder0)
             if node is None:
                 return                                    # delivery failure already reported
             outcome = await confirm_install_gate(hass, node, watch, dial_id)

@@ -143,6 +143,25 @@ def test_parse_dial_list_reply_exposes_capacity():
     assert c["user_photo_plate_num"] is None  # absent in this capture
 
 
+def test_parse_dial_list_reply_custom_ids():
+    # #56: the custom-face category is the cap that silently discards a push when full, so the
+    # faces WE own (custom_id_<id>.bin) are counted apart from the global total. The captured
+    # daily reply holds only market/stock faces -> 0 custom; a synthetic reply mixes both.
+    rasm = framing.Reassembler(direction=framing.DIR_WATCH_TO_APP)
+    out = rasm.feed(bytes.fromhex(F.DIAL_LIST_C1)) + rasm.feed(bytes.fromhex(F.DIAL_LIST_C3))
+    cap = FL.parse_dial_list_reply(out[0].payload)
+    assert cap["custom_ids"] == [] and cap["custom_count"] == 0
+    from starmax_client.protobuf import ProtobufWriter as W
+    def entry(name):
+        return W().varint(1, 1).varint(2, 1).varint(3, 4096).string(4, name).to_bytes()
+    payload = (W().message(10, entry("custom_id_25041.bin")).message(10, entry("YHZN_1021@LC.bin"))
+               .message(10, entry("custom_id_25023.bin")).message(10, entry("custom_id_x.bin"))
+               .message(10, entry("custom_id_250410.bin")).varint(18, 12).to_bytes())
+    r = FL.parse_dial_list_reply(payload)
+    assert r["custom_ids"] == [25041, 25023]          # wire order; malformed names are not ours
+    assert r["custom_count"] == 2 and r["count"] == 5 and r["slots_free"] == 7
+
+
 def test_build_dial_delete_structure():
     # DELETE = 0x16 operate {f1=DELETE(2), f2=dial_name}. Enum value + field layout are [FW]
     # (byte-exact from the firmware protobuf-c tables — see delete-opcode-RE.md).

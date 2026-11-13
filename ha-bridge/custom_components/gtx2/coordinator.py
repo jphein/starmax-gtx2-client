@@ -15,7 +15,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.event import async_track_state_change_event
 
 from . import logic
-from .const import METRICS
+from .const import DIAL_CAP_METRICS, METRICS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ class Gtx2Hub:
         # derived state: {watch: {"room":…, "present":bool, "holder":str|None, metrics:{m:val}}}
         self.data: dict[str, dict] = {
             w: {"room": "Away", "present": False, "holder": None,
-                "metrics": {m: None for m in METRICS}} for w in watches}
+                "metrics": {m: None for m in METRICS}, "dial_capacity": None} for w in watches}
         # per-node derived state: {node: {"online":bool, "room":str, "holding":[watch,…]}}
         self.node_data: dict[str, dict] = {
             n: {"online": False, "room": room, "holding": []} for n, room in nodes.items()}
@@ -62,6 +62,8 @@ class Gtx2Hub:
                    for n in self.node_rooms for w in self.watches]
         tracked += [f"sensor.{n}_{w}_{m}"
                     for n in self.node_rooms for w in self.watches for m in METRICS]
+        tracked += [f"sensor.{n}_{w}_{m}"            # #56 capacity, published by the holder
+                    for n in self.node_rooms for w in self.watches for m in DIAL_CAP_METRICS]
         self._unsub = async_track_state_change_event(self.hass, tracked, self._on_change)
         self._recompute_all()
 
@@ -82,6 +84,9 @@ class Gtx2Hub:
             d["holder"] = logic.resolve_holder(w, self._is_on, list(self.node_rooms))
             d["room"] = logic.room_for(w, self._is_on, self.node_rooms)
             d["present"] = d["holder"] is not None
+            # #56: capacity as the HOLDER sees it (it is the node that would push); None = unknown
+            d["dial_capacity"] = (logic.read_dial_capacity(d["holder"], w, self._state_of)
+                                  if d["holder"] else None)
             for m in METRICS:
                 src = logic.metric_source(w, d["room"], m, self.node_rooms)
                 if src:

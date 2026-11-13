@@ -1,6 +1,7 @@
 #include "gtx2_protocol.h"
 
 #include <cstdio>
+#include <cstring>   // memcmp (custom_dial_id)
 #include <utility>   // std::move (ChunkAssembler::take)
 
 namespace gtx2_proto {
@@ -74,6 +75,7 @@ bool PbReader::get_bytes(uint32_t field, const uint8_t *&out, size_t &out_len) c
   while (pos < len_) {
     uint64_t tag;
     if (!read_varint(data_, len_, pos, tag)) break;
+    if ((tag >> 3) == 0 || (tag >> 3) > 0x1FFFFFFF) break;   // illegal field number (#56 review)
     uint32_t f = static_cast<uint32_t>(tag >> 3);
     uint32_t wire = static_cast<uint32_t>(tag & 0x7);
     if (wire == 0) {  // varint
@@ -82,7 +84,7 @@ bool PbReader::get_bytes(uint32_t field, const uint8_t *&out, size_t &out_len) c
     } else if (wire == 2) {  // length-delimited
       uint64_t l;
       if (!read_varint(data_, len_, pos, l)) break;
-      if (pos + l > len_) break;
+      if (l > len_ - pos) break;   // NOT pos + l > len_: a huge l wraps (BLE input, #56 review)
       if (f == field) {
         out = data_ + pos;
         out_len = static_cast<size_t>(l);
@@ -90,8 +92,10 @@ bool PbReader::get_bytes(uint32_t field, const uint8_t *&out, size_t &out_len) c
       }
       pos += static_cast<size_t>(l);
     } else if (wire == 5) {  // 32-bit
+      if (len_ - pos < 4) break;
       pos += 4;
     } else if (wire == 1) {  // 64-bit
+      if (len_ - pos < 8) break;
       pos += 8;
     } else {
       break;  // groups / unknown
@@ -487,6 +491,85 @@ std::string parse_active_dial(const uint8_t *payload, size_t len) {
   size_t f14len;
   if (!r.get_bytes(14, f14, f14len)) return "";
   return std::string(reinterpret_cast<const char *>(f14), f14len);
+}
+
+// "custom_id_<1-5 digits>.bin" -> id, else -1 (files._CUSTOM_DIAL_RE).
+static int custom_dial_id(const uint8_t *name, size_t n) {
+  static const char PRE[] = "custom_id_";
+  static const char SUF[] = ".bin";
+  const size_t pre = sizeof(PRE) - 1, suf = sizeof(SUF) - 1;
+  if (n <= pre + suf || n > pre + suf + 5) return -1;
+  if (memcmp(name, PRE, pre) != 0 || memcmp(name + n - suf, SUF, suf) != 0) return -1;
+  int id = 0;
+  for (size_t i = pre; i < n - suf; i++) {
+    if (name[i] < '0' || name[i] > '9') return -1;
+    id = id * 10 + (name[i] - '0');
+  }
+  return id;
+}
+
+// True only if [d, d+len) is a sequence of complete, well-formed protobuf fields (varint,
+// length-delimited, fixed32/64). Used so a malformed entry can never be counted as "not custom".
+static bool pb_well_formed(const uint8_t *d, size_t len) {
+  size_t pos = 0;
+  while (pos < len) {
+    uint64_t tag, v;
+    if (!read_varint(d, len, pos, tag)) return false;
+    if ((tag >> 3) == 0 || (tag >> 3) > 0x1FFFFFFF) return false;   // illegal field number
+    switch (tag & 0x7) {
+      case 0: if (!read_varint(d, len, pos, v)) return false; break;
+      case 2: if (!read_varint(d, len, pos, v) || v > len - pos) return false; pos += v; break;
+      case 5: if (len - pos < 4) return false; pos += 4; break;
+      case 1: if (len - pos < 8) return false; pos += 8; break;
+      default: return false;
+    }
+  }
+  return true;
+}
+
+DialInventory parse_dial_inventory(const uint8_t *payload, size_t len) {
+  DialInventory inv;
+  size_t pos = 0;
+  while (pos < len) {
+    uint64_t tag;
+    if (!read_varint(payload, len, pos, tag)) return inv;   // truncated: ok stays false
+    if ((tag >> 3) == 0 || (tag >> 3) > 0x1FFFFFFF) return inv;   // illegal field number
+    uint32_t f = static_cast<uint32_t>(tag >> 3);
+    uint32_t wire = static_cast<uint32_t>(tag & 0x7);
+    if (wire == 0) {
+      uint64_t v;
+      if (!read_varint(payload, len, pos, v)) return inv;
+      if (f == 18) inv.max_dials = static_cast<int>(v);      // last-wins, like the Python
+    } else if (wire == 2) {
+      uint64_t l;
+      if (!read_varint(payload, len, pos, l) || l > len - pos) return inv;   // overflow-safe
+      if (f == 10) {
+        if (!pb_well_formed(payload + pos, static_cast<size_t>(l))) return inv;   // ok stays false
+        inv.count++;
+        PbReader sub(payload + pos, static_cast<size_t>(l));
+        const uint8_t *name;
+        size_t nlen;
+        if (sub.get_bytes(4, name, nlen)) {
+          int id = custom_dial_id(name, nlen);
+          if (id >= 0) {
+            if (inv.custom_count++) inv.custom_ids += ",";
+            inv.custom_ids += std::to_string(id);
+          }
+        }
+      }
+      pos += static_cast<size_t>(l);
+    } else if (wire == 5) {
+      if (len - pos < 4) return inv;
+      pos += 4;
+    } else if (wire == 1) {
+      if (len - pos < 8) return inv;
+      pos += 8;
+    } else {
+      return inv;
+    }
+  }
+  inv.ok = pos == len;
+  return inv;
 }
 
 // =============================================================================

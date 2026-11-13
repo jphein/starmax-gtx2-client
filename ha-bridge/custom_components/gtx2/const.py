@@ -91,7 +91,15 @@ NODE_SUFFIX = {
     "read_state": "read_state", "release_link": "release_link",
     "push_weather": "push_weather", "activate": "activate", "set_alarm": "set_alarm",
     "switch_dial": "switch_dial", "push_face": "push_face",
+    "delete_dial": "delete_dial",
 }
+
+# Dial capacity (#56). The custom-face category holds ~5 faces on the daily unit (rune, 2026-07-15),
+# and a push into a FULL category is SILENTLY DISCARDED — the delivery path still reports success.
+# The holder node publishes sensor.<node>_<watch>_{dial_custom_count,dial_slots_free,
+# dial_custom_ids} after every 0x16 read (gtx2_client, post-#54 reflash).
+DIAL_CUSTOM_CAP_DEFAULT = 5
+DIAL_CAP_METRICS = ("dial_custom_count", "dial_slots_free", "dial_custom_ids")
 
 # Weather source (°F; converted to °C on the wire). Hardcoded per gtx2_periodic_sync.yaml.
 WEATHER_ENTITY = "weather.home"
@@ -139,6 +147,7 @@ SERVICE_PUSH_WEATHER = "push_weather"
 SERVICE_ACTIVATE = "activate"
 SERVICE_SET_ALARM = "set_alarm"
 SERVICE_SWITCH_DIAL = "switch_dial"
+SERVICE_DELETE_DIAL = "delete_dial"
 SERVICE_PUSH_FACE = "push_face"
 SERVICE_PUSH_TEXT = "push_text"
 SERVICE_PUSH_TEXT_LABEL = "push_text_label"
@@ -152,7 +161,8 @@ SERVICE_FIND_MY_PHONE = "find_my_phone"
 ALL_SERVICES: tuple[str, ...] = (
     SERVICE_BUZZ, SERVICE_STOP_BUZZ, SERVICE_SYNC_TIME, SERVICE_SET_TIME_CUSTOM,
     SERVICE_READ_HEALTH, SERVICE_READ_STATE, SERVICE_RELEASE_LINK, SERVICE_PUSH_WEATHER,
-    SERVICE_ACTIVATE, SERVICE_SET_ALARM, SERVICE_SWITCH_DIAL, SERVICE_PUSH_FACE,
+    SERVICE_ACTIVATE, SERVICE_SET_ALARM, SERVICE_SWITCH_DIAL, SERVICE_DELETE_DIAL,
+    SERVICE_PUSH_FACE,
     SERVICE_PUSH_TEXT, SERVICE_PUSH_TEXT_LABEL, SERVICE_PUSH_NOTIFICATION,
     SERVICE_MEDIA_PLAY_PAUSE, SERVICE_MEDIA_NEXT, SERVICE_MEDIA_PREV, SERVICE_FIND_MY_PHONE,
 )

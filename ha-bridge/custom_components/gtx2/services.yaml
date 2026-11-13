@@ -176,6 +176,25 @@ switch_dial:
       example: 25023
       selector: { number: { min: 1, max: 65535, mode: box } }
 
+delete_dial:
+  name: Delete dial
+  description: >-
+    Delete an installed custom watch face (custom_id_<dial_id>.bin) to free a slot — 0x16
+    operate=DELETE, then the node re-reads the list so sensor.<node>_<watch>_dial_slots_free
+    refreshes. The custom-face category holds ~5; a push into a FULL category is silently
+    discarded. NODE-ONLY (warns + no-op if no holder).
+  fields:
+    watch:
+      name: Watch
+      required: true
+      example: daily
+      selector: { select: { options: [daily, spare, watch3] } }
+    dial_id:
+      name: Dial ID
+      required: true
+      example: 25041
+      selector: { number: { min: 1, max: 65535, mode: box } }
+
 push_text:
   name: Push text (rendered face)
   description: >-

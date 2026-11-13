@@ -211,6 +211,13 @@ def _register_services(hass: HomeAssistant, entry: ConfigEntry, hub: Gtx2Hub) ->
             return
         await router.route(hass, hub, w, "switch_dial", node_data={"dial_id": int(dial_id)})
 
+    async def delete_dial(call: ServiceCall) -> None:
+        # #56: free a custom-face slot (0x16 operate=DELETE on the holder). NODE-ONLY: the
+        # host-bridge cannot reach a watch a node holds, and dial ops are node-only by design (#21).
+        w = call.data["watch"]
+        await router.route(hass, hub, w, "delete_dial",
+                           node_data={"dial_id": int(call.data["dial_id"])}, allow_fallback=False)
+
     async def push_text(call: ServiceCall) -> None:
         w = _resolve_watch(hass, call, hub)
         if w is None:
@@ -295,6 +302,8 @@ def _register_services(hass: HomeAssistant, entry: ConfigEntry, hub: Gtx2Hub) ->
         vol.Optional("enabled"): cv.boolean}))
     reg(DOMAIN, "switch_dial", switch_dial, schema=vol.Schema({
         vol.Optional("watch"): vol.In(watches), vol.Optional("dial_id"): vol.Coerce(int)}))
+    reg(DOMAIN, "delete_dial", delete_dial, schema=req_watch.extend({
+        vol.Required("dial_id"): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))}))
     reg(DOMAIN, "push_text", push_text, schema=vol.Schema({
         vol.Optional("watch"): vol.In(watches), vol.Optional("text"): cv.string}))
     reg(DOMAIN, "push_text_label", push_text_label, schema=vol.Schema({

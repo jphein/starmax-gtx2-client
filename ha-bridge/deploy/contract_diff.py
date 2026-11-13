@@ -51,9 +51,9 @@ FALLBACK_WATCHES = ("daily", "spare", "watch3")
 FALLBACK_METRICS = ("heart_rate", "spo2", "steps", "distance", "calories",
                     "link_rssi", "firmware", "active_face")
 FALLBACK_SERVICES = (
-    # routed services (plan Task 6) — 14
+    # routed services (plan Task 6 + #56 delete_dial) — 15
     "buzz", "stop_buzz", "sync_time", "read_health", "read_state", "release_link",
-    "activate", "set_alarm", "switch_dial", "push_weather", "push_text_label",
+    "activate", "set_alarm", "switch_dial", "delete_dial", "push_weather", "push_text_label",
     "push_text", "push_notification", "push_face",
     # media / find-phone dispatch services (plan Task 9 + 11) — 4
     "media_play_pause", "media_next", "media_prev", "find_my_phone",
@@ -95,7 +95,7 @@ SHIMMED_REFS = (
 # retires" diff is reproducible from the repo. Override with --baseline PATH.
 DEFAULT_BASELINE = os.path.join(HERE, "pre-migration-baseline.txt")
 
-# NOTE ON COUNT: this is the 53-entity contract the *integration provides* and the dashboards
+# NOTE ON COUNT: this is the 56-entity contract (53 + one #56 dial_slots sensor per watch) the *integration provides* and the dashboards
 # *bind to* (per-watch aggregates + hub controls). It deliberately does NOT include the per-node
 # ESPHome source entities the coordinator consumes (binary_sensor.gtx2_<node>_<watch>_connected,
 # sensor.gtx2_<node>_<watch>_<metric>) — those are inputs, not the contract the dashboard reads.
@@ -156,6 +156,7 @@ def watch_entities(watch: str, metrics) -> set[str]:
         f"binary_sensor.gtx2_{watch}_connected",
         f"binary_sensor.gtx2_{watch}_present",
         f"switch.gtx2_{watch}_screen_break",
+        f"sensor.gtx2_{watch}_dial_slots",         # #56 free custom-face slots (holder view)
     }
     ents |= {f"sensor.gtx2_{watch}_{m}" for m in metrics}
     return ents

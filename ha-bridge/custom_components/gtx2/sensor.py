@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from homeassistant.components.sensor import SensorEntity
 
-from .const import DOMAIN, METRICS
+from . import logic
+from .const import DIAL_CUSTOM_CAP_DEFAULT, DOMAIN, METRICS
 from .entity import Gtx2Entity
 
 # metric key -> (friendly suffix, unit, icon) — from gtx2_presence.yaml.
@@ -26,15 +27,22 @@ METRIC_META: dict[str, tuple[str, str | None, str]] = {
 class Gtx2Sensor(Gtx2Entity, SensorEntity):
     """Sensor whose value is pulled from the hub via a value function (entity -> value)."""
 
-    def __init__(self, hub, watch, key, name, value_fn, *, unit=None, icon=None) -> None:
+    def __init__(self, hub, watch, key, name, value_fn, *, unit=None, icon=None,
+                 attrs_fn=None) -> None:
         super().__init__(hub, watch, key, name, "sensor")
         self._value_fn = value_fn
+        self._attrs_fn = attrs_fn
         self._attr_native_unit_of_measurement = unit
         self._attr_icon = icon
 
     @property
     def native_value(self):
         return self._value_fn(self)
+
+    @property
+    def extra_state_attributes(self):
+        return self._attrs_fn(self) if self._attrs_fn is not None else None
+
 
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
@@ -50,6 +58,12 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
             ents.append(Gtx2Sensor(hub, w, metric, f"GTX2 {wname} {friendly}",
                                    lambda e: e._hub.data[e._watch]["metrics"][e._key],
                                    unit=unit, icon=icon))
+        ents.append(Gtx2Sensor(
+            hub, w, "dial_slots", f"GTX2 {wname} Dial Slots",
+            lambda e: logic.custom_slots_free(e._hub.data[e._watch].get("dial_capacity")),
+            icon="mdi:tray-full",
+            attrs_fn=lambda e: {**(e._hub.data[e._watch].get("dial_capacity") or {}),
+                                "custom_cap": DIAL_CUSTOM_CAP_DEFAULT}))
         ents.append(Gtx2Sensor(hub, w, "holder", f"GTX2 {wname} Holder",
                                lambda e: e._hub.data[e._watch]["holder"] or "none",
                                icon="mdi:access-point"))

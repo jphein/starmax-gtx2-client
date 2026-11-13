@@ -196,6 +196,45 @@ int main() {
           gtx2_proto::parse_active_dial(GV_rec_diallist, sizeof(GV_rec_diallist)) == GV_ACTIVE_DIAL);
   }
 
+  // --- 0x16 inventory (#56): parity with files.parse_dial_list_reply ---
+  {
+    auto cap = gtx2_proto::parse_dial_inventory(GV_rec_dialcap, sizeof(GV_rec_dialcap));
+    check("dial inventory (capture): parsed whole", cap.ok);
+    check_eq("dial inventory (capture): count", cap.count, GV_CAP_COUNT);
+    check_eq("dial inventory (capture): max_dials f18", cap.max_dials, GV_CAP_MAX);
+    check_eq("dial inventory (capture): custom count", cap.custom_count, GV_CAP_CUSTOM_COUNT);
+    check("dial inventory (capture): custom ids", cap.custom_ids == GV_CAP_CUSTOM_IDS);
+    auto inv = gtx2_proto::parse_dial_inventory(GV_rec_dialinv, sizeof(GV_rec_dialinv));
+    check("dial inventory (mixed): parsed whole", inv.ok);
+    check_eq("dial inventory (mixed): count", inv.count, GV_INV_COUNT);
+    check_eq("dial inventory (mixed): max_dials f18", inv.max_dials, GV_INV_MAX);
+    check_eq("dial inventory (mixed): custom count", inv.custom_count, GV_INV_CUSTOM_COUNT);
+    check("dial inventory (mixed): custom ids, wire order, malformed skipped",
+          inv.custom_ids == GV_INV_CUSTOM_IDS);
+    auto cut = gtx2_proto::parse_dial_inventory(GV_rec_dialinv, sizeof(GV_rec_dialinv) - 2);   // mid-varint (f18 = 3 B)
+    check("dial inventory: a truncated reply is not ok", !cut.ok);
+    // #56 review: hostile/corrupt BLE input must never overread or count a malformed entry.
+    const uint8_t huge[] = {0x52, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01};
+    auto h = gtx2_proto::parse_dial_inventory(huge, sizeof(huge));
+    check("dial inventory: a 2^64-1 length is rejected (no wrap, no overread)", !h.ok && h.count == 0);
+    const uint8_t nested_bad[] = {0x52, 0x01, 0x22};   // f10 { f4: <length missing> }
+    auto nb = gtx2_proto::parse_dial_inventory(nested_bad, sizeof(nested_bad));
+    check("dial inventory: a malformed nested entry is not ok", !nb.ok);
+    const uint8_t fixed_cut[] = {0x0d, 0x01, 0x02};    // f1 fixed32 with only 2 of 4 bytes
+    check("dial inventory: a short fixed32 is not ok",
+          !gtx2_proto::parse_dial_inventory(fixed_cut, sizeof(fixed_cut)).ok);
+    const uint8_t field0[] = {0x52, 0x02, 0x00, 0x00};   // f10 { field 0 — illegal }
+    check("dial inventory: a field-0 tag inside an entry is not ok",
+          !gtx2_proto::parse_dial_inventory(field0, sizeof(field0)).ok);
+    const uint8_t field0_top[] = {0x00, 0x00};
+    check("dial inventory: a top-level field-0 tag is not ok",
+          !gtx2_proto::parse_dial_inventory(field0_top, sizeof(field0_top)).ok);
+    const uint8_t *o;
+    size_t olen;
+    gtx2_proto::PbReader pr(huge, sizeof(huge));
+    check("PbReader::get_bytes: a 2^64-1 length is rejected", !pr.get_bytes(10, o, olen));
+  }
+
   // --- base64 decode (API-direct chunk transport) ---
   {
     auto b64eq = [](const std::string &in, const Bytes &want) {

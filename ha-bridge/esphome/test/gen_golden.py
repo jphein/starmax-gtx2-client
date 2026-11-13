@@ -129,6 +129,28 @@ REC_DIALLIST = (ProtobufWriter().message(10, _entry).string(14, _ACTIVE)
 _dl = files.parse_dial_list_reply(REC_DIALLIST)
 assert _dl["active_dial"] == _ACTIVE, _dl
 
+# 0x16 inventory (#56): the C++ parse_dial_inventory must agree with parse_dial_list_reply on
+# (a) the REAL captured daily reply (7 installed, f18=12, no custom faces) and (b) a synthetic
+# reply mixing our custom faces, a market face and two malformed custom-looking names.
+sys.path.insert(0, os.path.join(_SMARTWATCH, "starmax-client"))
+from tests import fixtures as _fx  # noqa: E402
+_rasm = framing.Reassembler(direction=framing.DIR_WATCH_TO_APP)
+REC_DIALCAP = (_rasm.feed(bytes.fromhex(_fx.DIAL_LIST_C1))
+               + _rasm.feed(bytes.fromhex(_fx.DIAL_LIST_C3)))[0].payload
+
+
+def _ent(name):
+    return ProtobufWriter().varint(1, 1).varint(2, 1).varint(3, 4096).string(4, name).to_bytes()
+
+
+REC_DIALINV = (ProtobufWriter().message(10, _ent("custom_id_25041.bin"))
+               .message(10, _ent("YHZN_1021@LC.bin")).message(10, _ent("custom_id_25023.bin"))
+               .message(10, _ent("custom_id_x.bin")).message(10, _ent("custom_id_250410.bin"))
+               .varint(18, 12).to_bytes())
+_cap = files.parse_dial_list_reply(REC_DIALCAP)
+_inv = files.parse_dial_list_reply(REC_DIALINV)
+assert _inv["custom_ids"] == [25041, 25023], _inv
+
 # set-time field breakdown the C++ side recomputes from its own time source:
 _epoch = int(DT.timestamp())
 _tz = base._tz_field(DT)
@@ -174,12 +196,19 @@ print(f"#define GV_HR_LAST {_hr_last}")
 print(f"#define GV_SPO2_LAST {_spo2_last}")
 print(f'#define GV_FW_STAMP "{_fw_stamp}"')
 print(f'#define GV_ACTIVE_DIAL "{_ACTIVE}"')
+for _n, _d in (("CAP", _cap), ("INV", _inv)):
+    print(f"#define GV_{_n}_COUNT {_d['count']}")
+    print(f"#define GV_{_n}_MAX {_d['max_dials'] if _d['max_dials'] is not None else -1}")
+    print(f"#define GV_{_n}_CUSTOM_COUNT {_d['custom_count']}")
+    print(f'#define GV_{_n}_CUSTOM_IDS "{",".join(str(i) for i in _d["custom_ids"])}"')
 print()
 print(_carr("rec_activity", REC_ACTIVITY))
 print(_carr("rec_hr", REC_HR))
 print(_carr("rec_spo2", REC_SPO2))
 print(_carr("rec_state", REC_STATE))
 print(_carr("rec_diallist", REC_DIALLIST))
+print(_carr("rec_dialcap", REC_DIALCAP))
+print(_carr("rec_dialinv", REC_DIALINV))
 print()
 for name, data in VECS:
     print(_carr(name, data))

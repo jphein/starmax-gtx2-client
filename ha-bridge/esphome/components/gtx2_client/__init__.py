@@ -35,6 +35,11 @@ CONF_CALORIES = "calories"
 CONF_CONNECTED = "connected"
 CONF_FIRMWARE = "firmware"
 CONF_ACTIVE_FACE = "active_face"
+# #56: the 0x16 inventory, published on every dial-list reply (each delete + read_state ends in one)
+CONF_DIAL_COUNT = "dial_count"
+CONF_DIAL_SLOTS_FREE = "dial_slots_free"
+CONF_DIAL_CUSTOM_COUNT = "dial_custom_count"
+CONF_DIAL_CUSTOM_IDS = "dial_custom_ids"
 
 CONFIG_SCHEMA = (
     cv.Schema(
@@ -91,6 +96,18 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_ACTIVE_FACE): text_sensor.text_sensor_schema(
                 icon="mdi:watch",
             ),
+            cv.Optional(CONF_DIAL_COUNT): sensor.sensor_schema(
+                accuracy_decimals=0, icon="mdi:watch-import",
+            ),
+            cv.Optional(CONF_DIAL_SLOTS_FREE): sensor.sensor_schema(
+                accuracy_decimals=0, icon="mdi:tray-full",
+            ),
+            cv.Optional(CONF_DIAL_CUSTOM_COUNT): sensor.sensor_schema(
+                accuracy_decimals=0, icon="mdi:palette",
+            ),
+            cv.Optional(CONF_DIAL_CUSTOM_IDS): text_sensor.text_sensor_schema(
+                icon="mdi:format-list-numbered",
+            ),
         }
     )
     .extend(ble_client.BLE_CLIENT_SCHEMA)
@@ -119,6 +136,9 @@ async def to_code(config):
         (CONF_STEPS, var.set_steps_sensor),
         (CONF_DISTANCE, var.set_distance_sensor),
         (CONF_CALORIES, var.set_calories_sensor),
+        (CONF_DIAL_COUNT, var.set_dial_count_sensor),
+        (CONF_DIAL_SLOTS_FREE, var.set_dial_slots_free_sensor),
+        (CONF_DIAL_CUSTOM_COUNT, var.set_dial_custom_count_sensor),
     ):
         if key in config:
             cg.add(setter(await sensor.new_sensor(config[key])))
@@ -129,3 +149,6 @@ async def to_code(config):
         cg.add(var.set_firmware_sensor(await text_sensor.new_text_sensor(config[CONF_FIRMWARE])))
     if CONF_ACTIVE_FACE in config:
         cg.add(var.set_active_face_sensor(await text_sensor.new_text_sensor(config[CONF_ACTIVE_FACE])))
+    if CONF_DIAL_CUSTOM_IDS in config:
+        cg.add(var.set_dial_custom_ids_sensor(
+            await text_sensor.new_text_sensor(config[CONF_DIAL_CUSTOM_IDS])))
