@@ -28,6 +28,7 @@ def facepush():
         fp = importlib.import_module("custom_components.gtx2.facepush")
         fp.DELETE_CONFIRM_POLL_S, fp.DELETE_CONFIRM_TIMEOUT_S = 0.001, 0.05   # fast, still polled
         fp.ROAM_LOCK_TIMEOUT_S = 0.05
+        fp.INVENTORY_REFRESH_TIMEOUT_S = 0.05
         yield fp
     finally:
         for k, v in saved.items():
@@ -41,22 +42,34 @@ _LONG_AGO = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
 
 
 class _St:
-    def __init__(self, state, last_updated=_LONG_AGO):
+    def __init__(self, state, last_updated=_LONG_AGO, last_reported=None):
         self.state = state
         self.last_updated = last_updated
+        self.last_reported = last_reported or last_updated
 
 
 class FakeHass:
-    def __init__(self, states, fail_delete=False, after_delete=None):
+    def __init__(self, states, fail_delete=False, after_delete=None, answers_read=True,
+                 on_read=None):
         self._states = states
         self.calls = []
         self._fail = fail_delete
         self._after_delete = after_delete     # the node's refreshed inventory, if it ever comes
-        self._updated = {}
+        self._answers_read = answers_read     # does read_state produce a fresh 0x16 publish?
+        self._on_read = on_read               # ...and if so, a DIFFERENT inventory than cached
+        self._updated, self._reported = {}, {}
         self.states = types.SimpleNamespace(get=lambda eid: (
-            _St(self._states[eid], self._updated.get(eid, _LONG_AGO))
+            _St(self._states[eid], self._updated.get(eid, _LONG_AGO), self._reported.get(eid))
             if eid in self._states else None))
         self.services = types.SimpleNamespace(async_call=self._call)
+
+    def _publish(self, values):
+        now = dt.datetime.now(dt.timezone.utc)
+        for eid, v in values.items():
+            if self._states.get(eid) != v:        # HA bumps last_updated on a CHANGE only...
+                self._updated[eid] = now
+            self._reported[eid] = now             # ...and last_reported on every write
+            self._states[eid] = v
 
     async def async_add_executor_job(self, fn, *args):
         return fn(*args)
@@ -67,11 +80,11 @@ class FakeHass:
             if self._fail:
                 raise RuntimeError("service not found")
             if self._after_delete is not None:
-                now = dt.datetime.now(dt.timezone.utc)
-                for eid, v in self._after_delete.items():
-                    if self._states.get(eid) != v:        # HA bumps last_updated on a CHANGE only
-                        self._updated[eid] = now
-                    self._states[eid] = v
+                self._publish(self._after_delete)
+        if service.endswith("_read_state") and self._answers_read:
+            node = service[:-len("_daily_read_state")]
+            mine = {k: v for k, v in self._states.items() if k.startswith(f"sensor.{node}_daily_dial")}
+            self._publish(self._on_read if self._on_read is not None else mine)
 
 
 class _Roaming(dict):
@@ -116,7 +129,7 @@ def test_full_with_our_dial_waits_for_the_refreshed_inventory(facepush):
     hass = FakeHass(_caps(5, 4, "1,2,25041,3,4"), after_delete=_caps(4, 5, "1,2,3,4"))
     hub = FakeHub()
     assert _gate(facepush, hass, hub) is True
-    assert hass.calls == [("esphome", "gtx2_shed_daily_delete_dial", {"dial_id": 25041})]
+    assert _non_read(hass.calls) == [("esphome", "gtx2_shed_daily_delete_dial", {"dial_id": 25041})]
 
 
 def test_a_delete_the_node_never_confirms_does_not_push(facepush):
@@ -126,20 +139,25 @@ def test_a_delete_the_node_never_confirms_does_not_push(facepush):
     assert "not confirmed" in hub.last_result
 
 
+def _non_read(calls):
+    return [c for c in calls if not c[1].endswith("_read_state")]
+
+
 def test_room_pushes_without_deleting(facepush):
     hass, hub = FakeHass(_caps(2, 6, "25041,25001")), FakeHub()
-    assert _gate(facepush, hass, hub) is True and hass.calls == []
+    assert _gate(facepush, hass, hub) is True and _non_read(hass.calls) == []
+    assert ("esphome", "gtx2_shed_daily_read_state", {}) in hass.calls   # asked for a fresh 0x16
 
 
 def test_unknown_capacity_pushes_as_before(facepush):
     hass, hub = FakeHass({}), FakeHub()                     # pre-reflash: no capacity sensors
-    assert _gate(facepush, hass, hub) is True and hass.calls == []
+    assert _gate(facepush, hass, hub) is True and _non_read(hass.calls) == []
 
 
 def test_full_without_our_dial_does_not_push_and_says_why(facepush):
     hass, hub = FakeHass(_caps(5, 4, "1,2,3,4,5")), FakeHub()
     assert _gate(facepush, hass, hub) is False
-    assert hass.calls == []                                 # nothing of the user's is deleted
+    assert _non_read(hass.calls) == []                      # nothing of the user's is deleted
     assert hub.last_result.startswith("push_face: not pushed") and "delete_dial" in hub.last_result
 
 
@@ -205,3 +223,22 @@ def test_a_roam_waits_for_the_receiving_nodes_lock(facepush):
     asyncio.run(run())
     assert not [c for c in hass.calls if c[1].endswith("push_dial_chunk")], hass.calls
     assert "busy after roam" in hub.last_result
+
+
+def test_a_stale_cached_inventory_is_refreshed_before_deciding(facepush):
+    # review r3: A's cache says 4 faces (room); since then a 5th was installed elsewhere. The fresh
+    # 0x16 that read_state triggers says FULL without our dial -> do not push.
+    hass = FakeHass(_caps(4, 6, "1,2,3,4"), on_read=_caps(5, 5, "1,2,3,4,5"))
+    hub = FakeHub()
+    assert _gate(facepush, hass, hub) is False and "not pushed" in hub.last_result
+
+
+def test_a_stale_full_cache_does_not_refuse_once_refreshed(facepush):
+    hass = FakeHass(_caps(5, 5, "1,2,3,4,5"), on_read=_caps(3, 7, "1,2,3"))
+    assert _gate(facepush, hass, FakeHub()) is True
+
+
+def test_no_fresh_inventory_means_unknown_and_pushes_as_before(facepush):
+    # the node never answers read_state: the cached FULL inventory must not be trusted either way
+    hass = FakeHass(_caps(5, 5, "1,2,3,4,5"), answers_read=False)
+    assert _gate(facepush, hass, FakeHub()) is True and _non_read(hass.calls) == []

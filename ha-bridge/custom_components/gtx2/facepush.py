@@ -40,6 +40,7 @@ CONFIRM_POLL_S = 0.5
 MAX_PUSH_ATTEMPTS = 3               # total delivery+confirm attempts before giving up (we own retry)
 DELETE_CONFIRM_TIMEOUT_S = 10.0     # #56: wait for the node's refreshed inventory after a delete
 DELETE_CONFIRM_POLL_S = 0.5
+INVENTORY_REFRESH_TIMEOUT_S = 6.0  # #56: wait for the node's fresh 0x16 after read_state
 ROAM_LOCK_TIMEOUT_S = 30.0          # #56: a roam restart waits this long for the new node's lock
 
 
@@ -133,12 +134,38 @@ async def confirm_install_gate(hass: HomeAssistant, node: str, watch: str, dial_
     return "timeout"
 
 
+def _reported_since(st, t) -> bool:
+    """Did the node publish this entity at or after `t`? last_reported (HA >= 2024.3) moves on
+    every write, even an unchanged value; last_updated only on a change — the fallback."""
+    if st is None:
+        return False
+    when = getattr(st, "last_reported", None) or getattr(st, "last_updated", None)
+    return when is not None and when >= t
+
+
 async def capacity_gate(hass: HomeAssistant, hub, watch: str, node: str, dial_id: int,
                         custom_cap: int = DIAL_CUSTOM_CAP_DEFAULT) -> bool:
     """Run the #56 capacity pre-check on `node`. True = go ahead and push; False = do not (the
     reason is already in last_result). Caller holds the node's radio lock."""
     state_of = lambda eid: (lambda st: st.state if st is not None else None)(hass.states.get(eid))  # noqa: E731
-    cap = logic.read_dial_capacity(node, watch, state_of)   # fresh, not the coordinator's cache
+    ids_eid = f"sensor.{node}_{watch}_dial_custom_ids"
+    # The capacity sensors are CACHED state: after a roam A->B->A, A's last inventory can be
+    # stale either way (#56 review r3). Ask THIS node for a fresh 0x16 (read_state ends in one)
+    # and use capacity only if the node reports again after the ask; otherwise capacity is
+    # unknown and we push as before.
+    asked_at = datetime.now(timezone.utc)
+    cap = None
+    try:
+        await hass.services.async_call("esphome", f"{node}_{watch}_read_state", {}, blocking=True)
+    except Exception as err:  # noqa: BLE001 — a node without read_state: capacity stays unknown
+        _LOGGER.debug("push_face %s: read_state on %s failed (%s); capacity unknown", watch, node,
+                      err)
+    else:
+        for _ in range(max(1, int(INVENTORY_REFRESH_TIMEOUT_S / DELETE_CONFIRM_POLL_S))):
+            if _reported_since(hass.states.get(ids_eid), asked_at):
+                cap = logic.read_dial_capacity(node, watch, state_of)
+                break
+            await asyncio.sleep(DELETE_CONFIRM_POLL_S)
     decision, reason = logic.plan_face_push(cap, dial_id, custom_cap)
     if decision == logic.SKIP_FULL:
         _LOGGER.warning("push_face %s: %s — not pushed", watch, reason)
@@ -158,12 +185,9 @@ async def capacity_gate(hass: HomeAssistant, hub, watch: str, node: str, dial_id
         # A dispatched delete is not a freed slot (#56 review). The node re-reads the list after a
         # delete; push only on POSITIVE evidence from an inventory published AFTER the delete:
         # the id list changed since `sent_at`, no longer holds our dial, and the count has room.
-        ids_eid = f"sensor.{node}_{watch}_dial_custom_ids"
         for _ in range(max(1, int(DELETE_CONFIRM_TIMEOUT_S / DELETE_CONFIRM_POLL_S))):
             await asyncio.sleep(DELETE_CONFIRM_POLL_S)
-            ids_st = hass.states.get(ids_eid)
-            fresh = (ids_st is not None and getattr(ids_st, "last_updated", None) is not None
-                     and ids_st.last_updated >= sent_at)
+            fresh = _reported_since(hass.states.get(ids_eid), sent_at)
             if fresh and logic.confirms_room(logic.read_dial_capacity(node, watch, state_of),
                                              dial_id, custom_cap):
                 _LOGGER.info("push_face %s: %s — slot freed", watch, reason)
