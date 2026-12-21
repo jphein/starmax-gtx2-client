@@ -28,10 +28,19 @@ die() { printf '\033[1;31m  ✗ %s\033[0m\n' "$*" >&2; exit 1; }
 
 token() { bw get password ha-llat 2>/dev/null || die "no HA token (bw locked? run 'bw unlock')"; }
 
+# auth_curl ARGS…: curl with the HA token as a config line on stdin, never in curl's argv (a process's argv
+# is world-readable through /proc/<pid>/cmdline and ps); printf is a bash builtin, so no exec gets it as an
+# argument either. That config line is safe only for a JWT (base64url and dots: no quote, backslash or
+# newline), so anything else is refused. Flow 7c094198; test_token_not_in_argv.sh.
+auth_curl() {
+  local t; t="$(token)" || return 1
+  case "$t" in ''|*[!A-Za-z0-9._-]*) echo "HA token is not JWT-shaped (base64url and dots); refusing" >&2; return 2 ;; esac
+  printf 'header = "Authorization: Bearer %s"\n' "$t" | curl -K - "$@"
+}
+
 api() {  # api METHOD PATH  -> body on stdout, fails on non-2xx
   local m="$1" p="$2"; shift 2
-  curl -fsS -m 20 -X "$m" "$HA_URL$p" -H "Authorization: Bearer $(token)" \
-       -H "Content-Type: application/json" "$@"
+  auth_curl -fsS -m 20 -X "$m" "$HA_URL$p" -H "Content-Type: application/json" "$@"
 }
 
 rollback() {
@@ -99,13 +108,12 @@ fi
 say "restarting HA to activate"
 # a 504 / dropped connection here is EXPECTED + normal — HA tears down the API mid-request as it
 # restarts. So do NOT --fail/die on it; the restart still fires. The load-verify below is the real gate.
-curl -sS -m 15 -X POST "$HA_URL/api/services/homeassistant/restart" \
-     -H "Authorization: Bearer $(token)" >/dev/null 2>&1 || true
+auth_curl -sS -m 15 -X POST "$HA_URL/api/services/homeassistant/restart" >/dev/null 2>&1 || true
 ok "restart command sent (a 504/connection-drop is normal here)"
 say "waiting for HA to come back…"
 for i in $(seq 1 40); do
   sleep 3
-  if curl -fsS -m 5 "$HA_URL/api/" -H "Authorization: Bearer $(token)" >/dev/null 2>&1; then break; fi
+  if auth_curl -fsS -m 5 "$HA_URL/api/" >/dev/null 2>&1; then break; fi
 done
 # verify the gtx2 integration reloaded: its hub entity must exist + not be unavailable
 STATE="$(api GET /api/states/binary_sensor.gtx2_bridge_online 2>/dev/null | python3 -c \
